@@ -216,10 +216,10 @@ func TestDashboardSeenUpdatesAnAlreadyWaitingReplica(t *testing.T) {
 	ctx := t.Context()
 	readerWake, err := c.replicas[0].svc.AgentWakePositions(ctx, swarm, "reader")
 	require.NoError(t, err)
-	require.Equal(t, map[string]hcdriver.WakePosition{"#review": {Addressed: message.seq}}, readerWake)
+	require.Equal(t, hcdriver.WakePosition{Addressed: message.seq}, readerWake["#review"])
 	idleWake, err := c.replicas[0].svc.AgentWakePositions(ctx, swarm, "idle")
 	require.NoError(t, err)
-	require.Empty(t, idleWake)
+	require.Zero(t, idleWake["#review"].Addressed)
 
 	// The view subscribes before loading the first stream. Wait for that
 	// read to begin and give the initial request a chance to finish building.

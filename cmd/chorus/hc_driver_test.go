@@ -72,7 +72,7 @@ func TestHCWake(t *testing.T) {
 	})
 	const terminal = "chorus-guard-test"
 	received := filepath.Join(root, "received")
-	const script = `stty -echo; printf '\033]7501;state=idle\033\\'; IFS= read -r message; printf '%s' "$message" > "$1"; printf '\033]7501;state=working\033\\'`
+	const script = `stty -echo; printf '\033]7501;state=working\033\\\033]7501;state=idle\033\\'; IFS= read -r message; printf '%s' "$message" > "$1"; printf '\033]7501;state=working\033\\'`
 	output, err = exec.CommandContext(ctx, program, "run", "--bg", "--name", terminal,
 		"--no-parent",
 		"--", "sh", "-c", script, "sh", received).CombinedOutput()
@@ -82,7 +82,7 @@ func TestHCWake(t *testing.T) {
 	var running hcdriver.Terminal
 	require.Eventually(t, func() bool {
 		terminals, err := hc.Terminals(ctx, false)
-		if err != nil || len(terminals) != 1 || terminals[0].Foreground == nil {
+		if err != nil || len(terminals) != 1 || terminals[0].Foreground == nil || terminals[0].Turn < 1 {
 			return false
 		}
 		running = terminals[0]
@@ -109,7 +109,9 @@ func TestHCWake(t *testing.T) {
 	address := waitHCTerminal(t, ctx, updates)
 	assert.ErrorIs(t, hc.Send(ctx, address, "working", "must never appear"), hcdriver.ErrStatusChanged)
 	const wake = "[Chorus] Read your messages."
-	require.NoError(t, hc.Send(ctx, address, "idle", wake))
+	turn, err := hc.SendWithTurn(ctx, address, "idle", wake)
+	require.NoError(t, err)
+	assert.Equal(t, running.Turn, turn)
 	data, err := os.ReadFile(received)
 	require.NoError(t, err)
 	assert.Equal(t, wake, string(data))

@@ -35,9 +35,10 @@ func TestGuardedWake(t *testing.T) {
 	assert.Contains(t, hc.text, "agent \"guide\"")
 	assert.Equal(t, terminal.Address, hc.address)
 
-	terminal.Turn++
+	bus.reads = map[string]int{"@guide": 1}
 	attemptWake(ctx, d, terminal)
-	assert.Len(t, hc.guards, 3, "stale unread mail must not start an automatic loop")
+	assert.Len(t, hc.guards, 3, "reading the prompt does not wake the same turn again")
+	terminal.Turn++
 	bus.sequences = map[string]int{"#review": 1}
 	terminal.Status = &Status{State: "working"}
 	attemptWake(ctx, d, terminal)
@@ -174,6 +175,130 @@ func TestTerminalWakeAfterDelay(t *testing.T) {
 			now = now.Add(time.Minute)
 			attemptWake(t.Context(), d, terminal)
 			assert.Len(t, hc.guards, 1, "a working terminal must not be interrupted")
+		})
+	}
+}
+
+// TestUnreportedWakeWaitsForRead verifies that new mail in any conversation
+// cannot stack prompts on a terminal that has not reported a completed turn.
+func TestUnreportedWakeWaitsForRead(t *testing.T) {
+	term := trackedTerminal()
+	bus := &testBus{sequences: map[string]int{"#review": 2}, reads: make(map[string]int)}
+	hc := &testHC{}
+	d := &driver{bus: bus, hc: hc, wakes: make(map[string]delivery)}
+	attemptWake(t.Context(), d, term)
+	require.Equal(t, []string{""}, hc.guards)
+
+	// A publisher can set the next mention before committing its head. This
+	// leaves the saved read position unchanged while no mention can be sent.
+	bus.sequences["#review"] = 0
+	bus.sequences["@guide"] = 1
+	attemptWake(t.Context(), d, term)
+	bus.sequences["#review"] = 3
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 1, "new mail cannot stack a second prompt without a read")
+
+	// A limited read can make progress without reading the whole conversation.
+	bus.reads["#review"] = 1
+	attemptWake(t.Context(), d, term)
+	require.Len(t, hc.guards, 2, "read progress lets newer mail wake the terminal")
+	bus.reads["#review"] = 2
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 2, "partial reads do not repeat a prompt for the same mail")
+
+	bus.reads["#review"] = 3
+	bus.sequences["@guide"] = 2
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 3, "a caught-up conversation also records read progress")
+}
+
+// TestReportedWakeAfterMissedRead verifies one retry for ignored mail and
+// further prompts for newer mail after a terminal reports a later turn.
+func TestReportedWakeAfterMissedRead(t *testing.T) {
+	term := trackedTerminal()
+	term.Status = &Status{State: "idle"}
+	bus := &testBus{sequences: map[string]int{"#review": 1}}
+	hc := &testHC{}
+	d := &driver{bus: bus, hc: hc, wakes: make(map[string]delivery)}
+	attemptWake(t.Context(), d, term)
+	attemptWake(t.Context(), d, term)
+	require.Equal(t, []string{"idle"}, hc.guards)
+
+	term.Turn++
+	term.Status = &Status{State: "done"}
+	hc.sendErr = ErrGuardUnsupported
+	attemptWake(t.Context(), d, term)
+	attemptWake(t.Context(), d, term)
+	term.Status = &Status{State: "idle"}
+	hc.sendErr = nil
+	attemptWake(t.Context(), d, term)
+	attemptWake(t.Context(), d, term)
+	assert.Equal(t, []string{"idle", "done", "idle"}, hc.guards, "a refusal leaves the one retry available")
+
+	term.Turn++
+	attemptWake(t.Context(), d, term)
+	term.Status = &Status{State: "working"}
+	bus.sequences["#review"] = 2
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 3, "a completed turn alone cannot repeat again, and working is ineligible")
+	term.Turn++
+	term.Status = &Status{State: "done"}
+	attemptWake(t.Context(), d, term)
+	assert.Equal(t, []string{"idle", "done", "idle", "done"}, hc.guards, "new addressed mail after a later turn can wake")
+	term.Turn++
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 4, "new mail does not reset the retry while nothing has been read")
+}
+
+// TestWakeUsesTurnAtPaste covers a draft that delays the first wake until
+// a later idle turn. That turn cannot also qualify for a recovery prompt.
+func TestWakeUsesTurnAtPaste(t *testing.T) {
+	term := trackedTerminal()
+	term.Status = &Status{State: "idle"}
+	bus := &testBus{sequences: map[string]int{"#review": 1}}
+	hc := &testHC{pasteTurn: term.Turn + 1}
+	d := &driver{bus: bus, hc: hc, wakes: make(map[string]delivery)}
+	attemptWake(t.Context(), d, term)
+	term.Turn = hc.pasteTurn
+	attemptWake(t.Context(), d, term)
+	assert.Equal(t, []string{"idle"}, hc.guards, "the turn at paste is not a later completed turn")
+
+	term.Turn++
+	hc.pasteTurn = term.Turn
+	attemptWake(t.Context(), d, term)
+	assert.Equal(t, []string{"idle", "idle"}, hc.guards, "a completed turn after paste can retry")
+}
+
+// TestWakeWithoutPasteTurn covers an accepted send with no paste turn. Only
+// new addressed mail can wake a later turn while the original mail is unread.
+func TestWakeWithoutPasteTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sendErr error
+	}{
+		{name: "lost reply", sendErr: errors.New("reply lost after submission")},
+		{name: "adapter without paste turn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := trackedTerminal()
+			term.Status = &Status{State: "idle"}
+			bus := &testBus{sequences: map[string]int{"#review": 1}}
+			hc := &testHC{sendErr: tc.sendErr, pasteTurn: term.Turn}
+			var client HCClient = hc
+			if tc.sendErr == nil {
+				client = struct{ HCClient }{hc}
+			}
+			d := &driver{bus: bus, hc: client, wakes: make(map[string]delivery)}
+			attemptWake(t.Context(), d, term)
+			require.Equal(t, []string{"idle"}, hc.guards)
+
+			hc.sendErr = nil
+			term.Turn++
+			attemptWake(t.Context(), d, term)
+			assert.Equal(t, []string{"idle"}, hc.guards, "an unknown paste turn cannot qualify for a retry")
+			bus.sequences["#review"] = 2
+			attemptWake(t.Context(), d, term)
+			assert.Equal(t, []string{"idle", "idle"}, hc.guards, "new mail can wake after a later reported turn")
 		})
 	}
 }
@@ -536,7 +661,7 @@ func TestWakeStateAcrossReconnect(t *testing.T) {
 	}}
 	term := trackedTerminal()
 	term.Status = &Status{State: "idle"}
-	previous := delivery{owner: terminalIdentity(term), turn: 1, sequences: map[string]int{"#review": 1}}
+	previous := delivery{owner: terminalIdentity(term), turn: 1, covered: map[string]WakePosition{"#review": {Addressed: 1}}}
 	d := &driver{bus: bus, hc: hc, wakes: map[string]delivery{term.Address: previous}}
 	done := make(chan error, 1)
 	go func() { done <- d.runSession(ctx, nil) }()
@@ -614,14 +739,15 @@ func trackedTerminal() Terminal {
 // testHC supplies terminal facts and records guarded sends.
 type testHC struct {
 	bindingTerminals
-	updates  chan Update
-	observed chan struct{}
-	sendErr  error
-	guards   []string
-	text     string
-	address  string
-	send     func(context.Context, string, string) error
-	terminal func(context.Context, string) (Terminal, bool, error)
+	updates   chan Update
+	observed  chan struct{}
+	sendErr   error
+	guards    []string
+	text      string
+	address   string
+	pasteTurn uint64
+	send      func(context.Context, string, string) error
+	terminal  func(context.Context, string) (Terminal, bool, error)
 }
 
 // Terminal returns a fresh fixture record independently of the subscription.
@@ -653,12 +779,18 @@ func (hc *testHC) Subscribe(ctx context.Context, emit func(Update)) error {
 }
 
 func (hc *testHC) Send(ctx context.Context, address, guard, text string) error {
+	_, err := hc.SendWithTurn(ctx, address, guard, text)
+	return err
+}
+
+// SendWithTurn records a prompt and reports the fixture's actual paste turn.
+func (hc *testHC) SendWithTurn(ctx context.Context, address, guard, text string) (uint64, error) {
 	if hc.send != nil {
-		return hc.send(ctx, address, guard)
+		return hc.pasteTurn, hc.send(ctx, address, guard)
 	}
 	hc.guards = append(hc.guards, guard)
 	hc.address, hc.text = address, text
-	return hc.sendErr
+	return hc.pasteTurn, hc.sendErr
 }
 
 // testBus exposes one recipient's wake sequence and observes presence updates.
@@ -712,9 +844,11 @@ func (i *unavailableBindingInventory) Terminals(context.Context, bool) ([]Termin
 func (b *testBus) AgentWakePositions(context.Context, string, string) (map[string]WakePosition, error) {
 	positions := make(map[string]WakePosition)
 	for target, sequence := range b.sequences {
-		if b.reads[target] < sequence {
-			positions[target] = WakePosition{Read: b.reads[target], Addressed: sequence}
+		read := b.reads[target]
+		if sequence <= read {
+			sequence = 0
 		}
+		positions[target] = WakePosition{Read: read, Addressed: sequence}
 	}
 	return positions, nil
 }

@@ -90,10 +90,10 @@ func TestManagedPresenceSurvivesSweepBeforeDriver(t *testing.T) {
 			}
 			leadWake, err := fresh.svc.AgentWakePositions(t.Context(), swarm, "lead")
 			require.NoError(t, err)
-			assert.Empty(t, leadWake, "recovery did not wake the pin author about an expiry")
+			assert.Zero(t, leadWake["#work"].Addressed, "recovery did not wake the pin author about an expiry")
 			apiWake, err := fresh.svc.AgentWakePositions(t.Context(), swarm, "api")
 			require.NoError(t, err)
-			assert.Equal(t, map[string]hcdriver.WakePosition{"#work": {Read: 1, Addressed: 2}}, apiWake,
+			assert.Equal(t, hcdriver.WakePosition{Read: 1, Addressed: 2}, apiWake["#work"],
 				"the original unread mention still wakes the agent")
 			newAPI := c.newAgent(1, swarm, "api")
 			assert.Equal(t, "#work#2 @lead: @api please check the cursor", newAPI.call("read", map[string]any{}))
@@ -198,8 +198,8 @@ func TestManagedPresenceFinishesAnInterruptedLeave(t *testing.T) {
 			view, _ := getView(t, base, swarm, "", 0, http.StatusOK)
 			wakes, err := fresh.svc.AgentWakePositions(t.Context(), swarm, "lead")
 			require.NoError(t, err)
-			assert.Len(t, wakes, 1)
 			assert.Equal(t, 2, wakes["#work"].Addressed)
+			assert.Zero(t, wakes["#other"].Addressed)
 			for _, ch := range view.Channels {
 				if ch.Name == "#other" {
 					assert.Len(t, ch.Messages, 1, "no expiry in the channel api did not leave")
@@ -250,7 +250,6 @@ func TestManagedPresenceWaitsForAnInterruptedExpiry(t *testing.T) {
 	fresh.svc.CheckDepartures(t.Context())
 	wakes, err := fresh.svc.AgentWakePositions(t.Context(), swarm, "lead")
 	require.NoError(t, err)
-	assert.Len(t, wakes, 1)
 	assert.Equal(t, 2, wakes["#work"].Addressed, "the interrupted notice still wakes the lead")
 	require.NoError(t, fresh.svc.TouchManagedAgent(t.Context(), swarm, "api", inventory.bindings.ManagedTerminalCheck()))
 	view, _ = getView(t, base, swarm, "", 0, http.StatusOK)

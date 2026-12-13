@@ -379,7 +379,7 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 	if err != nil {
 		return nil, err
 	}
-	if !caller.labeled && !sw.hasActiveWatch(p.Agent) {
+	if caller.noTerminalWake && !sw.hasActiveWatch(p.Agent) {
 		out += "\n! watch: chorus watch " + p.Agent
 	}
 	return textResult(out), nil

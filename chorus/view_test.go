@@ -21,6 +21,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"goa.design/pulse/rmap"
 )
 
 type (
@@ -331,21 +332,39 @@ func TestTerminalActivity(t *testing.T) {
 	writer.send("#work", "passive channel update", 0)
 	positions, err := svc.AgentWakePositions(ctx, swarm, "worker")
 	require.NoError(t, err)
-	assert.Empty(t, positions)
+	assert.Equal(t, hcdriver.WakePosition{}, positions["#work"])
 
 	writer.send("#work", "ready for @worker", 0)
 	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]hcdriver.WakePosition{"#work": {Addressed: 2}}, positions)
+	assert.Equal(t, hcdriver.WakePosition{Addressed: 2}, positions["#work"])
+
+	// A publisher records the mention of #3 before it advances the head.
+	// The driver still needs the saved cursor while the head is at #2.
+	state, err := rmap.Join(ctx, "chorus:"+swarm+":state", cluster.rdb)
+	require.NoError(t, err)
+	t.Cleanup(state.Close)
+	_, err = state.SetAndWait(ctx, "mention:worker:#work", "3")
+	require.NoError(t, err)
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		observed, err := svc.AgentWakePositions(ctx, swarm, "worker")
+		assert.NoError(t, err)
+		assert.Contains(t, observed, "#work", "an uncommitted mention must not remove the saved cursor")
+		assert.Zero(t, observed["#work"].Addressed, "an uncommitted mention cannot wake a terminal")
+	}, time.Second, 10*time.Millisecond)
+	writer.send("#work", "next for @worker", 0)
+	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
+	require.NoError(t, err)
+	assert.Equal(t, hcdriver.WakePosition{Addressed: 3}, positions["#work"])
 	assert.Contains(t, worker.call("read", map[string]any{"mentions_only": true}), "passive channel update")
 	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
 	require.NoError(t, err)
-	assert.Empty(t, positions)
+	assert.Equal(t, hcdriver.WakePosition{Read: 3}, positions["#work"])
 
 	writer.send("@worker", "direct assignment", 0)
 	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]hcdriver.WakePosition{"@worker": {Addressed: 1}}, positions)
+	assert.Equal(t, hcdriver.WakePosition{Addressed: 1}, positions["@worker"])
 
 	cluster.advanceClock(4 * time.Minute)
 	require.NoError(t, svc.TouchAgent(ctx, swarm, "worker"))

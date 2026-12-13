@@ -23,6 +23,7 @@ type (
 	// begins with a snapshot and emits updates until the context or connection
 	// ends. A driver with Bindings may pass an empty status to Send after
 	// verifying a completed turn. The terminal still protects drafts and dialogs.
+	// Clients can also report the paste turn through SendWithTurn for recovery.
 	HCClient interface {
 		Subscribe(ctx context.Context, emit func(Update)) error
 		Send(ctx context.Context, address, status, message string) error
@@ -32,14 +33,17 @@ type (
 	// message history or consuming an agent's unread messages.
 	Chorus interface {
 		TouchAgent(ctx context.Context, swarm, handle string) error
+		// AgentWakePositions returns one position per current conversation.
 		AgentWakePositions(ctx context.Context, swarm, handle string) (map[string]WakePosition, error)
 		WatchSwarm(ctx context.Context, swarm string, changed func()) error
 	}
 
-	// WakePosition reports the agent's read and latest addressed positions in
-	// one conversation. An addressed message stays unread until Read reaches it.
+	// WakePosition reports the agent's saved read position and latest committed
+	// unread message that addresses it in one conversation.
 	WakePosition struct {
-		Read      int
+		// Read is the last sequence the agent has read through.
+		Read int
+		// Addressed is zero when there is no committed unread addressed message.
 		Addressed int
 	}
 
@@ -113,10 +117,12 @@ type (
 	delivery struct {
 		// owner disambiguates reused terminal addresses across snapshots.
 		owner terminalOwner
-		// turn is the reported turn when the request was sent.
+		// turn is the reported turn at paste, or at request if no paste is confirmed.
 		turn uint64
-		// sequences are the unread messages that prompted the request.
-		sequences map[string]int
+		// covered records addressed messages and read positions at submission.
+		covered map[string]WakePosition
+		// recoverySpent rules out a repeat after retry or an unconfirmed paste.
+		recoverySpent bool
 		// unsupported records a definitely refused done guard on older hc.
 		unsupported bool
 	}
@@ -158,6 +164,7 @@ type (
 	// wakeResult hands a completed request back to the session loop.
 	wakeResult struct {
 		attempt *wakeAttempt
+		turn    *uint64
 		err     error
 	}
 )
@@ -474,25 +481,21 @@ func (d *driver) planWake(ctx context.Context, term Terminal) (*wakeAttempt, tim
 		recordFailure(ctx, "wake_positions", err)
 		return nil, time.Time{}
 	}
-	for target, sequence := range previous.sequences {
-		if position, unread := positions[target]; !unread || position.Read >= sequence {
-			delete(previous.sequences, target)
-		}
-	}
 	owner := terminalIdentity(term)
 	pending := d.pending[term.Address]
 	if pending.owner != owner {
 		pending = pendingWake{owner: owner}
 	}
 	for target := range pending.targets {
-		if position, unread := positions[target]; !unread || position.Addressed == previous.sequences[target] {
+		position := positions[target]
+		if position.Addressed == 0 || position.Addressed == previous.covered[target].Addressed {
 			delete(pending.targets, target)
 		}
 	}
 	now := d.wakeNow()
 	var due time.Time
 	for target, position := range positions {
-		if position.Addressed == previous.sequences[target] {
+		if position.Addressed == 0 || position.Addressed == previous.covered[target].Addressed {
 			continue
 		}
 		waiting, tracked := pending.targets[target]
@@ -509,34 +512,74 @@ func (d *driver) planWake(ctx context.Context, term Terminal) (*wakeAttempt, tim
 	}
 	if due.IsZero() {
 		delete(d.pending, term.Address)
-		return nil, time.Time{}
+	} else {
+		if d.pending == nil {
+			d.pending = make(map[string]pendingWake)
+		}
+		d.pending[term.Address] = pending
 	}
-	if d.pending == nil {
-		d.pending = make(map[string]pendingWake)
-	}
-	d.pending[term.Address] = pending
 	guard := term.wakeGuard()
 	if guard != "" && guard != "idle" && guard != "done" {
 		return nil, time.Time{}
 	}
-	if guard != "" && seen && previous.turn == term.Turn && (!previous.unsupported || guard == "done") {
+	// A definitely refused done guard leaves that same turn eligible for an
+	// idle send. Otherwise a reported turn must be newer than the last wake.
+	retryIdle := previous.unsupported && guard == "idle" && term.Turn == previous.turn
+	if guard != "" && seen && term.Turn <= previous.turn && !retryIdle {
 		return nil, time.Time{}
 	}
-	if now.Before(due) {
+	// Without a reported turn boundary, only a read can confirm the agent
+	// acted on a previous wake. New mail alone could stack another queued line.
+	awaitingRead := previous.awaitingRead(positions)
+	if guard == "" && awaitingRead {
+		return nil, time.Time{}
+	}
+	repeat := due.IsZero()
+	if repeat && (!awaitingRead || previous.recoverySpent) {
+		return nil, time.Time{}
+	}
+	if !repeat && now.Before(due) {
 		return nil, due
 	}
-	sequences := make(map[string]int, len(positions))
+	covered := make(map[string]WakePosition)
 	for target, position := range positions {
-		sequences[target] = position.Addressed
+		if position.Addressed > 0 {
+			covered[target] = position
+		}
+	}
+	if len(covered) == 0 {
+		return nil, time.Time{}
 	}
 	attempt := &wakeAttempt{
 		terminal: term,
-		current:  delivery{owner: owner, turn: term.Turn, sequences: sequences},
+		current: delivery{
+			owner:         owner,
+			turn:          term.Turn,
+			covered:       covered,
+			recoverySpent: repeat || awaitingRead && previous.recoverySpent,
+		},
 	}
 	if seen {
 		attempt.prior = &previous
 	}
 	return attempt, time.Time{}
+}
+
+// awaitingRead reports whether any of the conversations covered by the
+// previous prompt remain subscribed and none of their read positions moved.
+func (w delivery) awaitingRead(positions map[string]WakePosition) bool {
+	awaiting := false
+	for target, previous := range w.covered {
+		current, subscribed := positions[target]
+		if !subscribed {
+			continue
+		}
+		if current.Read > previous.Read {
+			return false
+		}
+		awaiting = true
+	}
+	return awaiting
 }
 
 // sendWake can wait for a draft to clear without stopping sibling wakes or
@@ -549,7 +592,7 @@ func (d *driver) sendWake(ctx context.Context, attempt *wakeAttempt, results cha
 	ctx, span := otel.Tracer("goa.design/chorus/hcdriver").Start(ctx, "chorus.hc.send_wake")
 	span.SetAttributes(attribute.String("chorus.swarm", swarm), attribute.String("chorus.agent", handle))
 	guard := term.wakeGuard()
-	err := d.hc.Send(ctx, term.Address, guard, message)
+	turn, err := d.submitWake(ctx, term.Address, guard, message)
 	if guard == "done" && errors.Is(err, ErrGuardUnsupported) && d.bindings != nil {
 		// Older Herdr releases cannot enforce done at the point of paste.
 		// Re-read the terminal before submitting with its draft and dialog checks.
@@ -562,7 +605,7 @@ func (d *driver) sendWake(ctx context.Context, attempt *wakeAttempt, results cha
 			terminalIdentity(current) == attempt.current.owner && boundPID(current) == boundPID(term) &&
 			boundProcessIdentity(current) == boundProcessIdentity(term):
 			span.SetAttributes(attribute.Bool("chorus.hc.unguarded_done_wake", true))
-			err = d.hc.Send(ctx, term.Address, "", message)
+			turn, err = d.submitWake(ctx, term.Address, "", message)
 		}
 	}
 	if err != nil && !errors.Is(err, ErrStatusChanged) && !errors.Is(err, ErrGuardUnsupported) &&
@@ -571,7 +614,19 @@ func (d *driver) sendWake(ctx context.Context, attempt *wakeAttempt, results cha
 		span.SetStatus(codes.Error, err.Error())
 	}
 	span.End()
-	results <- wakeResult{attempt: attempt, err: err}
+	results <- wakeResult{attempt: attempt, turn: turn, err: err}
+}
+
+// submitWake uses the paste turn when the client can return it. An older
+// adapter can still send a wake, but cannot verify when that wake went in.
+func (d *driver) submitWake(ctx context.Context, address, guard, message string) (*uint64, error) {
+	if sender, ok := d.hc.(interface {
+		SendWithTurn(context.Context, string, string, string) (uint64, error)
+	}); ok {
+		turn, err := sender.SendWithTurn(ctx, address, guard, message)
+		return &turn, err
+	}
+	return nil, d.hc.Send(ctx, address, guard, message)
 }
 
 // finishWake keeps a submitted or indeterminate delivery. Confirmed refusal
@@ -583,14 +638,29 @@ func (d *driver) finishWake(result wakeResult) {
 	}
 	address := attempt.terminal.Address
 	switch {
+	case err == nil && result.turn != nil:
+		delivered := attempt.current
+		delivered.turn = max(delivered.turn, *result.turn)
+		d.wakes[address] = delivered
 	case errors.Is(err, ErrGuardUnsupported):
-		d.wakes[address] = delivery{owner: attempt.current.owner, turn: attempt.current.turn, unsupported: true}
+		refusal := delivery{owner: attempt.current.owner, turn: attempt.current.turn, unsupported: true}
+		if attempt.prior != nil {
+			refusal.covered = attempt.prior.covered
+			refusal.recoverySpent = attempt.prior.recoverySpent
+		}
+		d.wakes[address] = refusal
 	case errors.Is(err, ErrStatusChanged) || errors.Is(err, ErrWakeNotSubmitted):
 		if attempt.prior == nil {
 			delete(d.wakes, address)
 			return
 		}
 		d.wakes[address] = *attempt.prior
+	default:
+		// A lost reply can hide a paste on a later turn than the one observed
+		// at request time. Only confirmed turn information qualifies for retry.
+		unconfirmed := attempt.current
+		unconfirmed.recoverySpent = true
+		d.wakes[address] = unconfirmed
 	}
 }
 

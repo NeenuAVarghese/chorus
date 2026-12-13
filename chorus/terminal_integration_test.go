@@ -445,6 +445,17 @@ func TestTerminalClaimsFollowMCPMembership(t *testing.T) {
 	send := map[string]any{"to": "#work", "text": "ready"}
 	assert.NotContains(t, api.call("send", send), "! watch:")
 
+	// A failed lookup cannot establish that the caller needs a watcher.
+	inventory.mu.Lock()
+	inventory.unavailable = true
+	inventory.mu.Unlock()
+	duringOutage := api.call("send", send)
+	assert.Contains(t, duringOutage, "sent #work#2")
+	assert.NotContains(t, duringOutage, "! watch:")
+	inventory.mu.Lock()
+	inventory.unavailable = false
+	inventory.mu.Unlock()
+
 	// An attached client can have an inherited address that Herdr no longer
 	// recognizes. It must not get wake instructions for the owner in t1.
 	selectTerminal("t9")
