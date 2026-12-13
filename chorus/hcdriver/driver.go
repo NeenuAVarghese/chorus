@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type (
@@ -208,7 +209,8 @@ func (d *driver) runSession(ctx context.Context) error {
 		var next time.Time
 		for address, attempt := range inFlight {
 			term, found := inventory.terminals[address]
-			if !found || !sameTerminalProgram(term, attempt.terminal) {
+			if !found || !sameTerminalProgram(term, attempt.terminal) ||
+				attempt.terminal.wakeGuard() == "done" && !sameTerminalTurn(term, attempt.terminal) {
 				attempt.cancel()
 			}
 		}
@@ -371,9 +373,35 @@ func (d *driver) sendWake(ctx context.Context, attempt *wakeAttempt, results cha
 	results <- wakeResult{attempt: attempt, err: err}
 }
 
-// pasteReminder verifies process ownership and sends only the watch
-// instruction. Herdr also checks the program's current status and draft.
+// pasteReminder verifies the owner and uses Herdr's status guard when it is
+// available. Herdr checks drafts and dialogs for either submission.
 func (d *driver) pasteReminder(ctx context.Context, term Terminal, claim string) error {
+	if err := d.checkReminder(ctx, term, claim); err != nil {
+		return err
+	}
+	handle := term.Labels[handleLabel]
+	message := "[Chorus] No Chorus watch is running. " + watchhint.Rearm("chorus watch "+handle+" -wait 24h")
+	guard := term.wakeGuard()
+	err := d.hc.Send(ctx, term.Address, guard, message)
+	if guard != "done" || term.Turn == 0 || !errors.Is(err, ErrGuardUnsupported) {
+		return err
+	}
+
+	// Older Herdr versions refuse the done guard. Recheck this completed
+	// turn and cancel on reported changes while Herdr waits. A prompt the
+	// person submits between the check and the paste can still queue the
+	// reminder. Remove this path when supported Herdr versions enforce
+	// done at paste time (https://github.com/herdrdev/herdr-core/issues/154).
+	if err := d.checkReminder(ctx, term, claim); err != nil {
+		return err
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("chorus.hc.completed_turn_compatibility_send", true))
+	return d.hc.Send(ctx, term.Address, "", message)
+}
+
+// checkReminder verifies that the same program and turn still exist and that
+// the shared claim still needs a reminder. Any failure happens before paste.
+func (d *driver) checkReminder(ctx context.Context, term Terminal, claim string) error {
 	swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
 	terminals, err := d.bindings.hc.Terminals(ctx, false)
 	if err != nil {
@@ -385,8 +413,7 @@ func (d *driver) pasteReminder(ctx context.Context, term Terminal, claim string)
 	}
 	index := slices.IndexFunc(terminals, func(t Terminal) bool { return t.Address == term.Address })
 	current := terminals[index]
-	if !sameTerminalProgram(current, term) ||
-		current.Turn != term.Turn || current.wakeGuard() != term.wakeGuard() {
+	if !sameTerminalProgram(current, term) || !sameTerminalTurn(current, term) {
 		return ErrStatusChanged
 	}
 	state, err := d.watchReminder(ctx, swarm, handle)
@@ -396,8 +423,7 @@ func (d *driver) pasteReminder(ctx context.Context, term Terminal, claim string)
 	if state.Claim != claim || time.Now().Before(state.Due) {
 		return ErrStatusChanged
 	}
-	message := "[Chorus] No Chorus watch is running. " + watchhint.Rearm("chorus watch "+handle+" -wait 24h")
-	return d.hc.Send(ctx, term.Address, term.wakeGuard(), message)
+	return nil
 }
 
 // finishWake makes another attempt possible only after a proven refusal.
@@ -438,6 +464,16 @@ func sameTerminalProgram(a, b Terminal) bool {
 	return a.PID != nil && b.PID != nil && *a.PID == *b.PID &&
 		a.Labels[swarmLabel] == b.Labels[swarmLabel] && a.Labels[handleLabel] == b.Labels[handleLabel] &&
 		boundPID(a) == boundPID(b) && boundProcessIdentity(a) == boundProcessIdentity(b)
+}
+
+// sameTerminalTurn compares reported state, turn, and the foreground program
+// that would receive a reminder for a completed turn.
+func sameTerminalTurn(a, b Terminal) bool {
+	if a.Turn != b.Turn || a.wakeGuard() != b.wakeGuard() {
+		return false
+	}
+	return a.wakeGuard() != "done" ||
+		a.Foreground != nil && b.Foreground != nil && a.Foreground.PID == b.Foreground.PID
 }
 
 // canReceiveReminder accepts genuinely idle or completed reported states.

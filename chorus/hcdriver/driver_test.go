@@ -62,7 +62,7 @@ func TestWatchReminderCancelsDraft(t *testing.T) {
 	bus := &reminderBus{state: Reminder{Due: time.Now().Add(-time.Second), Gap: "gap1"}}
 	hc := newReminderTerminal(term)
 	canceled := make(chan struct{})
-	hc.send = func(ctx context.Context) error {
+	hc.send = func(ctx context.Context, _ string) error {
 		<-ctx.Done()
 		close(canceled)
 		return ctx.Err()
@@ -90,7 +90,7 @@ func TestWatchReminderLostReply(t *testing.T) {
 	term := observableTerminal("t1", 73)
 	bus := &reminderBus{state: Reminder{Due: time.Now().Add(-time.Second), Gap: "gap1"}}
 	hc := newReminderTerminal(term)
-	hc.send = func(context.Context) error { return errors.New("connection lost after submission") }
+	hc.send = func(context.Context, string) error { return errors.New("connection lost after submission") }
 	ctx, done := runReminderSession(t, hc, bus)
 	hc.updates <- Update{Snapshot: true, Terminals: []Terminal{term}}
 	select {
@@ -103,6 +103,133 @@ func TestWatchReminderLostReply(t *testing.T) {
 	state, err := bus.WatchReminder(ctx, "work", "builder")
 	require.NoError(t, err)
 	require.Equal(t, "claim", state.Claim)
+}
+
+// TestCompletedReminderRetriesOnlyUnsupportedGuard verifies that an older
+// Core gets one compatible submission and other refusals type nothing.
+func TestCompletedReminderRetriesOnlyUnsupportedGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		turn    uint64
+		refusal error
+		guards  []string
+	}{
+		{name: "unknown done guard", turn: 2, refusal: ErrGuardUnsupported, guards: []string{"done", ""}},
+		{name: "no completed turn", refusal: ErrGuardUnsupported, guards: []string{"done"}},
+		{name: "draft or dialog", turn: 2, refusal: ErrStatusChanged, guards: []string{"done"}},
+		{name: "program started working", turn: 2, refusal: ErrStatusChanged, guards: []string{"done"}},
+		{name: "unsupported parameter", turn: 2, refusal: errors.New("invalid terminal parameter"), guards: []string{"done"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := observableTerminal("t1", 73)
+			term.Status = &Status{State: "done"}
+			term.Turn = tc.turn
+			hc := newReminderTerminal(term)
+			bus := &reminderBus{state: Reminder{Due: time.Now().Add(-time.Second), Gap: "gap", Claim: "claim"}}
+			d := &driver{hc: hc, bus: bus, bindings: hc.bindings}
+			hc.send = func(_ context.Context, guard string) error {
+				if guard == "done" {
+					return tc.refusal
+				}
+				return nil
+			}
+			err := d.pasteReminder(t.Context(), term, "claim")
+			if len(tc.guards) == 1 {
+				assert.ErrorIs(t, err, tc.refusal)
+			} else {
+				assert.NoError(t, err)
+			}
+			require.Len(t, hc.sent, len(tc.guards))
+			for _, want := range tc.guards {
+				assert.Equal(t, want, (<-hc.sent).guard)
+			}
+		})
+	}
+}
+
+// TestCompletedReminderCancelsOnTurnChange holds a compatibility send before
+// its paste and observes the program starting work or advancing a turn.
+func TestCompletedReminderCancelsOnTurnChange(t *testing.T) {
+	for _, change := range []struct {
+		name   string
+		status *Status
+		turn   uint64
+	}{
+		{name: "starts working", status: &Status{State: "working"}, turn: 2},
+		{name: "new completed turn", status: &Status{State: "done"}, turn: 3},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			term := observableTerminal("t1", 73)
+			term.Status, term.Turn = &Status{State: "done"}, 2
+			bus := &reminderBus{state: Reminder{Due: time.Now().Add(-time.Second), Gap: "gap"}}
+			hc := newReminderTerminal(term)
+			canceled := make(chan struct{})
+			hc.send = func(ctx context.Context, guard string) error {
+				if guard == "done" {
+					return ErrGuardUnsupported
+				}
+				<-ctx.Done()
+				close(canceled)
+				return ctx.Err()
+			}
+			ctx, done := runReminderSession(t, hc, bus)
+			hc.updates <- Update{Snapshot: true, Terminals: []Terminal{term}}
+			for _, guard := range []string{"done", ""} {
+				select {
+				case sent := <-hc.sent:
+					assert.Equal(t, guard, sent.guard)
+				case <-ctx.Done():
+					t.Fatal("the compatibility send did not reach Herdr")
+				}
+			}
+			term.Turn, term.Status = change.turn, change.status
+			hc.setTerminal(term)
+			hc.updates <- Update{Terminals: []Terminal{term}}
+			select {
+			case <-canceled:
+			case <-ctx.Done():
+				t.Fatal("the reported change did not cancel the pending send")
+			}
+			close(hc.updates)
+			require.ErrorIs(t, <-done, io.EOF)
+			assert.Empty(t, hc.sent, "an uncertain paste is never repeated in the same gap")
+		})
+	}
+}
+
+// TestCompletedReminderRechecksAfterRefusal changes the terminal or claim
+// between the guarded refusal and the compatible submission.
+func TestCompletedReminderRechecksAfterRefusal(t *testing.T) {
+	for _, tc := range []string{"working", "replacement process", "rearmed"} {
+		t.Run(tc, func(t *testing.T) {
+			term := observableTerminal("t1", 73)
+			term.Status, term.Turn = &Status{State: "done"}, 2
+			hc := newReminderTerminal(term)
+			bus := &reminderBus{state: Reminder{Due: time.Now().Add(-time.Second), Gap: "gap", Claim: "claim"}}
+			d := &driver{hc: hc, bus: bus, bindings: hc.bindings}
+			hc.send = func(_ context.Context, guard string) error {
+				if guard == "" {
+					return nil
+				}
+				switch tc {
+				case "working":
+					current := term
+					current.Status = &Status{State: "working"}
+					hc.setTerminal(current)
+				case "replacement process":
+					current := observableTerminal("t1", 74)
+					current.Status, current.Turn = term.Status, term.Turn
+					hc.setTerminal(current)
+				case "rearmed":
+					bus.change(Reminder{})
+				}
+				return ErrGuardUnsupported
+			}
+			require.ErrorIs(t, d.pasteReminder(t.Context(), term, "claim"), ErrStatusChanged)
+			require.Len(t, hc.sent, 1, "a changed terminal or claim cannot receive input")
+			assert.Equal(t, "done", (<-hc.sent).guard)
+		})
+	}
 }
 
 // TestDriverDisconnectClearsObservation preserves the dashboard's access
@@ -189,7 +316,7 @@ type reminderTerminal struct {
 	bindings *Bindings
 	updates  chan Update
 	sent     chan reminderSend
-	send     func(context.Context) error
+	send     func(context.Context, string) error
 }
 
 type reminderSend struct {
@@ -241,7 +368,7 @@ func (h *reminderTerminal) Subscribe(ctx context.Context, emit func(Update)) err
 func (h *reminderTerminal) Send(ctx context.Context, _, guard, text string) error {
 	h.sent <- reminderSend{guard: guard, text: text}
 	if h.send != nil {
-		return h.send(ctx)
+		return h.send(ctx, guard)
 	}
 	return nil
 }

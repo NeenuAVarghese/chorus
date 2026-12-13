@@ -137,7 +137,8 @@ func (hc hcConnect) SendWithTurn(ctx context.Context, address, status, message s
 			}
 			return nil
 		}
-		if status == "done" && reply.Error.Code == -32602 {
+		if status == "done" && reply.Error.Code == -32602 && reply.Error.Data.Kind == "invalid_params" &&
+			reply.Error.Message == "unknown variant `done`, expected `idle` or `working`" {
 			return hcdriver.ErrGuardUnsupported
 		}
 		switch reply.Error.Data.Kind {
