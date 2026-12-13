@@ -61,6 +61,9 @@ func TestGuardedWake(t *testing.T) {
 	hc.sendErr = nil
 	attemptWake(ctx, d, terminal)
 	assert.Equal(t, []string{"done", "idle", "idle", "idle", "idle", "idle"}, hc.guards)
+	terminal.Turn++
+	attemptWake(ctx, d, terminal)
+	assert.Len(t, hc.guards, 6, "a lost reply does not prove which turn received the prompt")
 }
 
 // TestWakeAfterUnsupportedDoneGuard proves the driver only tries the plain
@@ -248,6 +251,25 @@ func TestReportedWakeAfterMissedRead(t *testing.T) {
 	term.Turn++
 	attemptWake(t.Context(), d, term)
 	assert.Len(t, hc.guards, 4, "new mail does not reset the retry while nothing has been read")
+}
+
+// TestWakeUsesTurnAtPaste covers a draft that delays the first wake until
+// a later idle turn. That turn cannot also qualify for a recovery prompt.
+func TestWakeUsesTurnAtPaste(t *testing.T) {
+	term := trackedTerminal()
+	term.Status = &Status{State: "idle"}
+	bus := &testBus{sequences: map[string]int{"#review": 1}}
+	hc := &testHC{pasteTurn: term.Turn + 1}
+	d := &driver{bus: bus, hc: hc, wakes: make(map[string]delivery)}
+	attemptWake(t.Context(), d, term)
+	term.Turn = hc.pasteTurn
+	attemptWake(t.Context(), d, term)
+	assert.Equal(t, []string{"idle"}, hc.guards, "the turn at paste is not a later completed turn")
+
+	term.Turn++
+	hc.pasteTurn = term.Turn
+	attemptWake(t.Context(), d, term)
+	assert.Equal(t, []string{"idle", "idle"}, hc.guards, "a completed turn after paste can retry")
 }
 
 // TestWakeDeadlineWithoutAnotherEvent proves a quiet terminal still receives
@@ -686,14 +708,15 @@ func trackedTerminal() Terminal {
 // testHC supplies terminal facts and records guarded sends.
 type testHC struct {
 	bindingTerminals
-	updates  chan Update
-	observed chan struct{}
-	sendErr  error
-	guards   []string
-	text     string
-	address  string
-	send     func(context.Context, string, string) error
-	terminal func(context.Context, string) (Terminal, bool, error)
+	updates   chan Update
+	observed  chan struct{}
+	sendErr   error
+	guards    []string
+	text      string
+	address   string
+	pasteTurn uint64
+	send      func(context.Context, string, string) error
+	terminal  func(context.Context, string) (Terminal, bool, error)
 }
 
 // Terminal returns a fresh fixture record independently of the subscription.
@@ -725,12 +748,18 @@ func (hc *testHC) Subscribe(ctx context.Context, emit func(Update)) error {
 }
 
 func (hc *testHC) Send(ctx context.Context, address, guard, text string) error {
+	_, err := hc.SendWithTurn(ctx, address, guard, text)
+	return err
+}
+
+// SendWithTurn records a prompt and reports the fixture's actual paste turn.
+func (hc *testHC) SendWithTurn(ctx context.Context, address, guard, text string) (uint64, error) {
 	if hc.send != nil {
-		return hc.send(ctx, address, guard)
+		return hc.pasteTurn, hc.send(ctx, address, guard)
 	}
 	hc.guards = append(hc.guards, guard)
 	hc.address, hc.text = address, text
-	return hc.sendErr
+	return hc.pasteTurn, hc.sendErr
 }
 
 // testBus exposes one recipient's wake sequence and observes presence updates.

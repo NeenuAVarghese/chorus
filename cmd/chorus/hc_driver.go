@@ -112,14 +112,29 @@ func (hc hcConnect) Subscribe(ctx context.Context, emit func(hcdriver.Update)) e
 // Send submits a wake through hc's normal draft and dialog checks. An empty
 // status omits the guard for versions that cannot guard a completed turn.
 func (hc hcConnect) Send(ctx context.Context, address, status, message string) error {
+	_, err := hc.SendWithTurn(ctx, address, status, message)
+	return err
+}
+
+// SendWithTurn sends the prompt and returns the terminal's turn at the paste.
+func (hc hcConnect) SendWithTurn(ctx context.Context, address, status, message string) (uint64, error) {
 	params := struct {
 		Terminal string `json:"terminal"`
 		Text     string `json:"text"`
 		If       string `json:"if,omitempty"`
 		Force    bool   `json:"force"`
 	}{Terminal: address, Text: message, If: status}
+	var sent struct {
+		Turn *uint64 `json:"turn"`
+	}
 	submitted, err := hc.exchange(ctx, "terminal.send", params, func(reply hcPacket, _ *json.Decoder) error {
 		if reply.Error == nil {
+			if err := json.Unmarshal(reply.Result, &sent); err != nil {
+				return fmt.Errorf("decode terminal send result: %w", err)
+			}
+			if sent.Turn == nil {
+				return errors.New("terminal send result omitted the paste turn")
+			}
 			return nil
 		}
 		if status == "done" && reply.Error.Code == -32602 {
@@ -132,10 +147,13 @@ func (hc hcConnect) Send(ctx context.Context, address, status, message string) e
 			return fmt.Errorf("hc terminal.send: %s", reply.Error.Message)
 		}
 	})
-	if err != nil && !submitted {
-		return fmt.Errorf("%w: %w", hcdriver.ErrWakeNotSubmitted, err)
+	if err != nil {
+		if !submitted {
+			err = fmt.Errorf("%w: %w", hcdriver.ErrWakeNotSubmitted, err)
+		}
+		return 0, err
 	}
-	return err
+	return *sent.Turn, nil
 }
 
 // Terminal reads one record by address. A removed terminal is an expected
