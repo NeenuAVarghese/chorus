@@ -61,9 +61,6 @@ func TestGuardedWake(t *testing.T) {
 	hc.sendErr = nil
 	attemptWake(ctx, d, terminal)
 	assert.Equal(t, []string{"done", "idle", "idle", "idle", "idle", "idle"}, hc.guards)
-	terminal.Turn++
-	attemptWake(ctx, d, terminal)
-	assert.Len(t, hc.guards, 6, "a lost reply does not prove which turn received the prompt")
 }
 
 // TestWakeAfterUnsupportedDoneGuard proves the driver only tries the plain
@@ -270,6 +267,40 @@ func TestWakeUsesTurnAtPaste(t *testing.T) {
 	hc.pasteTurn = term.Turn
 	attemptWake(t.Context(), d, term)
 	assert.Equal(t, []string{"idle", "idle"}, hc.guards, "a completed turn after paste can retry")
+}
+
+// TestWakeWithoutPasteTurn covers an accepted send with no paste turn. Only
+// new addressed mail can wake a later turn while the original mail is unread.
+func TestWakeWithoutPasteTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sendErr error
+	}{
+		{name: "lost reply", sendErr: errors.New("reply lost after submission")},
+		{name: "adapter without paste turn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := trackedTerminal()
+			term.Status = &Status{State: "idle"}
+			bus := &testBus{sequences: map[string]int{"#review": 1}}
+			hc := &testHC{sendErr: tc.sendErr, pasteTurn: term.Turn}
+			var client HCClient = hc
+			if tc.sendErr == nil {
+				client = struct{ HCClient }{hc}
+			}
+			d := &driver{bus: bus, hc: client, wakes: make(map[string]delivery)}
+			attemptWake(t.Context(), d, term)
+			require.Equal(t, []string{"idle"}, hc.guards)
+
+			hc.sendErr = nil
+			term.Turn++
+			attemptWake(t.Context(), d, term)
+			assert.Equal(t, []string{"idle"}, hc.guards, "an unknown paste turn cannot qualify for a retry")
+			bus.sequences["#review"] = 2
+			attemptWake(t.Context(), d, term)
+			assert.Equal(t, []string{"idle", "idle"}, hc.guards, "new mail can wake after a later reported turn")
+		})
+	}
 }
 
 // TestWakeDeadlineWithoutAnotherEvent proves a quiet terminal still receives
