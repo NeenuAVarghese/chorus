@@ -1,7 +1,7 @@
 <svg id="graph" width="1536" height="2643.135452270508" viewBox="0 0 1536 2643.135452270508" xmlns="http://www.w3.org/2000/svg"><script type="application/json"><![CDATA[{
   "name": "Chorus Multi-Agent Coordination Architecture",
   "description": "How agents and operators use the Chorus command and server, and how Chorus stores messages and read positions.",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "elements": [
     {
       "id": "17lwoy0",
