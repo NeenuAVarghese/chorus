@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "chorus",
-      "version": "1.9.1",
+      "version": "1.10.0",
       "description": "Run Claude Code, Codex, Gemini, Antigravity, and Cursor as one real-time coding team over shared #channels and @agent direct messages with 0 idle tokens.",
       "author": {
         "name": "Goa Design"

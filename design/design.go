@@ -30,7 +30,7 @@ const (
 var _ = API("chorus", func() {
 	Title("Chorus Multi-Agent Coordination Server")
 	Description("Token-optimal multi-agent coordination MCP server built on Goa-AI and Pulse.")
-	Version("1.9.1")
+	Version("1.10.0")
 })
 
 // TextBlock is the single text content item required by ToolContent("content").
