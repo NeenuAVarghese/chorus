@@ -26,7 +26,7 @@ func BuildCollectPayload(watchCollectBody *string) (*watch.CollectPayload, error
 		}
 		err = json.Unmarshal([]byte(*watchCollectBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"agent\": \"sO4l\",\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"agent\": \"sO4l\",\n      \"fresh\": false,\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'")
 		}
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.agent", body.Agent, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 		if body.From != nil {
@@ -54,6 +54,13 @@ func BuildCollectPayload(watchCollectBody *string) (*watch.CollectPayload, error
 		WaitSec:      body.WaitSec,
 		Limit:        body.Limit,
 		MentionsOnly: body.MentionsOnly,
+		Fresh:        body.Fresh,
+	}
+	{
+		var zero bool
+		if v.Fresh == zero {
+			v.Fresh = false
+		}
 	}
 
 	return v, nil

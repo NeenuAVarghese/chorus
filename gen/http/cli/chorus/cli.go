@@ -32,7 +32,7 @@ func UsageCommands() []string {
 // UsageExamples produces an example of a valid invocation of the CLI tool.
 func UsageExamples() string {
 	return os.Args[0] + " " + "view swarms" + "\n" +
-		os.Args[0] + " " + "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'" + "\n" +
+		os.Args[0] + " " + "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"fresh\": false,\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'" + "\n" +
 		""
 }
 
@@ -384,7 +384,7 @@ func watchCollectUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"fresh\": false,\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'")
 }
 
 func watchConfirmUsage() {

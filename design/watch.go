@@ -56,6 +56,9 @@ var _ = Service("watch", func() {
 				Maximum(50)
 			})
 			Attribute("mentions_only", Boolean, "Wait for a direct message, mention, or reply.")
+			Attribute("fresh", Boolean, "Set on a blocking collection until this command receives its first result. It can signal unread addressed messages announced to an earlier command.", func() {
+				Default(false)
+			})
 			Required("agent", "wait_sec", "limit", "mentions_only")
 		})
 		Result(func() {

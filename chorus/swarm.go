@@ -1381,7 +1381,8 @@ func (s *swarmHandle) finishLeave(
 		return nil
 	}
 	if pending {
-		if _, err := s.changeWatch(ctx, agent, "leave", channel); err != nil {
+		head, _ := s.state.Get(headMapKey(channel))
+		if _, err := s.changeWatch(ctx, agent, "leave", channel, parseSeq(head)); err != nil {
 			return err
 		}
 	}
@@ -2282,8 +2283,8 @@ func (s *swarmHandle) collectUnread(
 	return batch, nil
 }
 
-// collectAnnounced selects the targets chorus watch signals: targets whose
-// published head is past both the announced position and the read position.
+// collectAnnounced selects targets with messages the CLI should signal.
+// A fresh command can signal unread addressed work again.
 // Unlike collectUnread it never moves the read position, so signalled
 // messages stay unread until the agent reads them; each batch line is one
 // summary ("#arch: 3 new, 1 mentions you. Call read."). The batch cursors
@@ -2293,7 +2294,7 @@ func (s *swarmHandle) collectAnnounced(
 	agent string,
 	from string,
 	limit int,
-	mentionsOnly bool,
+	mentionsOnly, fresh bool,
 ) (unreadBatch, error) {
 	snap := s.state.Map()
 	targets := s.readTargets(agent, from)
@@ -2305,27 +2306,36 @@ func (s *swarmHandle) collectAnnounced(
 		if headSeq <= 0 {
 			continue
 		}
-		after := max(
-			parseWatchAnnouncement(snap[announcedMapKey(agent, target)]).sequence,
-			parseSeq(snap[cursorMapKey(agent, target)]),
-		)
-		if headSeq <= after {
-			continue
-		}
-		if mentionsOnly && strings.HasPrefix(target, "#") {
-			mentionSeq := max(
+		read := parseSeq(snap[cursorMapKey(agent, target)])
+		announced := parseWatchAnnouncement(snap[announcedMapKey(agent, target)]).sequence
+		after := max(read, announced)
+		addressedThrough := 0
+		mentionSeq := headSeq
+		channel := strings.HasPrefix(target, "#")
+		if channel {
+			mentionSeq = max(
 				parseSeq(snap[mentionMapKey(agentLower, target)]),
 				parseSeq(snap[mentionMapKey("all", target)]),
 			)
-			if mentionSeq <= after || headSeq < mentionSeq {
-				continue
+		}
+		if fresh && mentionSeq > read && mentionSeq <= headSeq {
+			after = read
+			addressedThrough = announced
+			if mentionsOnly && mentionSeq <= announced {
+				addressedThrough = headSeq
 			}
+		}
+		if headSeq <= after {
+			continue
+		}
+		if mentionsOnly && channel && (mentionSeq <= after || headSeq < mentionSeq) {
+			continue
 		}
 		events, err := s.snapshotTarget(ctx, target)
 		if err != nil {
 			return unreadBatch{}, err
 		}
-		msgs, lastSeq, _ := deltaMessages(ctx, agent, target, after, headSeq, limit, events)
+		msgs, lastSeq, _ := deltaMessages(ctx, agent, target, after, headSeq, addressedThrough, limit, events)
 		if len(msgs) == 0 {
 			continue
 		}

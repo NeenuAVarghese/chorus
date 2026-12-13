@@ -46,7 +46,7 @@ func collectWatch(
 	baseURL *url.URL,
 	agent, from string,
 	waitSec, limit int,
-	mentionsOnly bool,
+	mentionsOnly, fresh bool,
 ) (*genwatch.OutcomeBranchDelivery, error) {
 	client := genwatchclient.NewClient(
 		baseURL.Scheme,
@@ -60,6 +60,7 @@ func collectWatch(
 		false,
 	)
 	payload := &genwatch.CollectPayload{Agent: agent, WaitSec: waitSec, Limit: limit, MentionsOnly: mentionsOnly}
+	payload.Fresh = fresh
 	if from != "" {
 		payload.From = &from
 	}

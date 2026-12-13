@@ -43,6 +43,8 @@ if op == 'address' then
 end
 if op == 'signal' then
     if not owner or owner ~= first or watching then return 0 end
+    local left = redis.call('HGET', key, 'left:' .. second)
+    if left and tonumber(third) <= tonumber(left) then return 0 end
     if redis.call('HSETNX', key, second, (expires + grace) .. ':' .. third) == 0 then return 0 end
     redis.call('HSETNX', key, 'gap', first)
     return changed()
@@ -52,7 +54,9 @@ if op == 'forget' then
     return changed()
 end
 if op == 'leave' then
-    if redis.call('HDEL', key, first) == 0 then return 0 end
+    local removed = redis.call('HDEL', key, first)
+    if owner then redis.call('HSET', key, 'left:' .. first, second) end
+    if removed == 0 and not owner then return 0 end
     local fields = redis.call('HKEYS', key)
     for _, field in ipairs(fields) do
         if string.match(field, '^[@#]') then return changed() end

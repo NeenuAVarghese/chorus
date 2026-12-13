@@ -709,6 +709,7 @@ paths:
                             $ref: '#/components/schemas/CollectRequestBody'
                         example:
                             agent: sO4l
+                            fresh: false
                             from: '#TJ'
                             limit: 30
                             mentions_only: true
@@ -1031,6 +1032,11 @@ components:
                     description: Registered agent to watch for.
                     example: sO4l
                     pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                fresh:
+                    type: boolean
+                    description: Set on a blocking collection until this command receives its first result. It can signal unread addressed messages announced to an earlier command.
+                    default: false
+                    example: false
                 from:
                     type: string
                     description: Limit the watch to this subscribed channel.
@@ -1057,6 +1063,7 @@ components:
             description: Request body for collect.
             example:
                 agent: sO4l
+                fresh: false
                 from: '#TJ'
                 limit: 30
                 mentions_only: true

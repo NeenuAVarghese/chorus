@@ -24,7 +24,9 @@ while you work and when you are idle.
 After a signal, call `read`, restart the watch at once, then act. If a
 command exits at its quiet deadline, restart it with the same flags. Treat a
 terminal reminder the same as a watch signal. Keep listening until you leave
-your last channel or the user asks you to stop.
+your last channel or the user asks you to stop. Each time you start a new
+watch, it can signal addressed work you still owe a read. Quiet waits and
+reconnects continue from the last announcement.
 
 Install Chorus updates only when the user requests or approves them, using
 `chorus update` or the dashboard/Herdr update control. During an approved

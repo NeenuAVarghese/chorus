@@ -929,6 +929,8 @@ func channelMessages(
 // Departure lines about the agent share the service's account of its absence
 // and are included in the delivery. The last result reports another
 // deliverable message beyond the limit.
+// A fresh watch scans previously announced positions for addressed work
+// through addressedThrough, skipping passive posts in that interval.
 //
 // An entry that cannot be decoded is passed over (see decodeStoredEntry).
 // Read positions are message numbers and such an entry yields none, so the
@@ -940,7 +942,7 @@ func channelMessages(
 func deltaMessages(
 	ctx context.Context,
 	agent, target string,
-	afterSeq, headSeq, maxMessages int,
+	afterSeq, headSeq, addressedThrough, maxMessages int,
 	events []streaming.SnapshotEvent,
 ) ([]messageEvent, int, bool) {
 	var msgs []messageEvent
@@ -953,7 +955,7 @@ func deltaMessages(
 		if msg.Seq > headSeq {
 			break
 		}
-		if msg.sentBy(agent) {
+		if msg.sentBy(agent) || msg.Seq <= addressedThrough && !messageAddresses(msg, target, agent) {
 			lastSeq = msg.Seq
 			continue
 		}
@@ -975,7 +977,7 @@ func formatDeltaLines(
 	afterSeq, headSeq, maxMessages int,
 	events []streaming.SnapshotEvent,
 ) ([]string, int, bool) {
-	msgs, lastSeq, more := deltaMessages(ctx, agent, target, afterSeq, headSeq, maxMessages, events)
+	msgs, lastSeq, more := deltaMessages(ctx, agent, target, afterSeq, headSeq, 0, maxMessages, events)
 	lines := make([]string, len(msgs))
 	for i, msg := range msgs {
 		lines[i] = formatMessageLine(now, target, msg)
@@ -989,11 +991,16 @@ func formatDeltaLines(
 func countAddressed(msgs []messageEvent, target, handle string) int {
 	count := 0
 	for _, msg := range msgs {
-		if strings.HasPrefix(target, "@") || addressed(extractMentionedHandles(msg.Text), msg.ReplyToSender, handle) {
+		if messageAddresses(msg, target, handle) {
 			count++
 		}
 	}
 	return count
+}
+
+// messageAddresses reports whether this message explicitly reaches handle.
+func messageAddresses(msg messageEvent, target, handle string) bool {
+	return strings.HasPrefix(target, "@") || addressed(extractMentionedHandles(msg.Text), msg.ReplyToSender, handle)
 }
 
 // formatTailLines decodes the active pinned manifest line (if any) and up to

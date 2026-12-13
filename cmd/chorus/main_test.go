@@ -25,12 +25,61 @@ import (
 	"github.com/goadesign/chorus/chorus"
 	"github.com/goadesign/chorus/chorus/hcdriver"
 	genchorus "github.com/goadesign/chorus/gen/chorus"
+	genwatchserver "github.com/goadesign/chorus/gen/http/watch/server"
 	genwatch "github.com/goadesign/chorus/gen/watch"
 	"github.com/goadesign/chorus/skills"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	goahttp "goa.design/goa/v3/http"
 )
+
+// TestWatchFreshFlagAcrossCollections exercises the actual CLI's request
+// sequence. An interrupted first attempt stays fresh until a result arrives.
+// Later quiet chunks and transport reconnects keep their announced position.
+func TestWatchFreshFlagAcrossCollections(t *testing.T) {
+	var calls atomic.Int32
+	requests := make(chan genwatchserver.CollectRequestBody, 6)
+	encode := genwatchserver.EncodeCollectResponse(goahttp.ResponseEncoder)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body genwatchserver.CollectRequestBody
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			http.Error(w, "decode failure", http.StatusBadRequest)
+			return
+		}
+		requests <- body
+		switch calls.Add(1) {
+		case 1, 4:
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				assert.NoError(t, conn.Close())
+			}
+		case 2, 3:
+			result := &genwatch.CollectResult{Outcome: genwatch.NewOutcomeNoMessages("none")}
+			assert.NoError(t, encode(r.Context(), w, result))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("goa-error", "invalid_caller")
+			w.WriteHeader(http.StatusConflict)
+			_, err := io.WriteString(w, `{"name":"invalid_caller","id":"watch-finished","message":"agent left"}`)
+			assert.NoError(t, err)
+		}
+	}))
+	defer server.Close()
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	var output bytes.Buffer
+	require.NoError(t, runWatch([]string{"api", "-addr", base.Host, "-wait", "24h"}, &output))
+	assert.Empty(t, output.String(), "quiet collections and reconnects cannot print a signal")
+	require.Len(t, requests, 5)
+	for i, wantFresh := range []bool{true, true, false, false, false} {
+		body := <-requests
+		assert.Equal(t, wantFresh, body.Fresh != nil && *body.Fresh, "collection %d", i+1)
+		require.NotNil(t, body.WaitSec)
+		assert.Equal(t, maxReadWaitSec, *body.WaitSec, "collection %d still fits a quiet chunk", i+1)
+	}
+}
 
 // stalledTerminalLabels accepts a label request and waits without answering.
 type stalledTerminalLabels struct {
@@ -626,6 +675,9 @@ func TestRunWatch(t *testing.T) {
 			Agent: "db", To: "@qa", Text: "Check the replacement.",
 		})
 		require.NoError(t, err)
+		var oldSignal bytes.Buffer
+		require.NoError(t, runWatch([]string{"qa", "-wait", "0s"}, &oldSignal))
+		assert.Contains(t, oldSignal.String(), "@qa: 1 new. Call read.")
 		now, err := rdb.Time(ctx).Result()
 		require.NoError(t, err)
 		require.NoError(t, rdb.HSet(ctx, "chorus:default:watch:qa",

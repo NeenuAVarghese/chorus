@@ -62,6 +62,9 @@ type CollectPayload struct {
 	Limit int
 	// Wait for a direct message, mention, or reply.
 	MentionsOnly bool
+	// Set on a blocking collection until this command receives its first result.
+	// It can signal unread addressed messages announced to an earlier command.
+	Fresh bool
 }
 
 // CollectResult is the result type of the watch service collect method.

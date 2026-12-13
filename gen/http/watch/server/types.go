@@ -29,6 +29,9 @@ type CollectRequestBody struct {
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty" xml:"limit,omitempty"`
 	// Wait for a direct message, mention, or reply.
 	MentionsOnly *bool `form:"mentions_only,omitempty" json:"mentions_only,omitempty" xml:"mentions_only,omitempty"`
+	// Set on a blocking collection until this command receives its first result.
+	// It can signal unread addressed messages announced to an earlier command.
+	Fresh *bool `form:"fresh,omitempty" json:"fresh,omitempty" xml:"fresh,omitempty"`
 }
 
 // ConfirmRequestBody is the type of the "watch" service "confirm" endpoint
@@ -421,6 +424,12 @@ func NewCollectPayload(body *CollectRequestBody) *watch.CollectPayload {
 		WaitSec:      *body.WaitSec,
 		Limit:        *body.Limit,
 		MentionsOnly: *body.MentionsOnly,
+	}
+	if body.Fresh != nil {
+		v.Fresh = *body.Fresh
+	}
+	if body.Fresh == nil {
+		v.Fresh = false
 	}
 
 	return v

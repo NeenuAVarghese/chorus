@@ -375,7 +375,8 @@ func runWatch(args []string, out io.Writer) error {
 			}
 		}
 
-		delivery, err := collectWatch(watchCtx, parsedURL, agent, from, chunkSec, limit, mentionsOnly)
+		fresh := !watchedOnce && chunkSec > 0
+		delivery, err := collectWatch(watchCtx, parsedURL, agent, from, chunkSec, limit, mentionsOnly, fresh)
 		if watchCtx.Err() != nil {
 			return nil
 		}

@@ -29,9 +29,9 @@ type watchAnnouncement struct {
 	readAtSignal int
 }
 
-// Collect selects what chorus watch signals: one summary line per target
-// with messages past the agent's announced and read positions. It leaves
-// every message unread; reading stays the agent's next read call.
+// Collect signals unread addressed messages at a fresh command, followed by
+// messages past the announced and read positions on later collections. It
+// leaves every message unread for the agent's next read call.
 func (w *watchService) Collect(
 	ctx context.Context, p *genwatch.CollectPayload,
 ) (result *genwatch.CollectResult, err error) {
@@ -52,7 +52,18 @@ func (w *watchService) Collect(
 		from = *p.From
 	}
 	var lease watchLease
-	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, sw.collectAnnounced, caller.watch, &lease)
+	fresh := p.Fresh && p.WaitSec > 0
+	collect := func(ctx context.Context, agent, from string, limit int, mentionsOnly bool) (unreadBatch, error) {
+		if fresh {
+			if err := sw.state.Sync(ctx); err != nil {
+				return unreadBatch{}, fmt.Errorf("sync before fresh watch for %q: %w", agent, err)
+			}
+		}
+		batch, err := sw.collectAnnounced(ctx, agent, from, limit, mentionsOnly, fresh)
+		fresh = false
+		return batch, err
+	}
+	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, collect, caller.watch, &lease)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +204,7 @@ func (s *swarmHandle) confirmWatchPosition(
 	read := parseSeq(cursor)
 	current := max(read, announcement.sequence)
 	head, _ := s.state.Get(headMapKey(position.Target))
-	if current < position.After || announcement.sequence >= position.Through || position.Through > parseSeq(head) {
+	if current < position.After || position.Through > parseSeq(head) || token == nil && current >= position.Through {
 		return nil
 	}
 
@@ -211,7 +222,7 @@ func (s *swarmHandle) confirmWatchPosition(
 			return err
 		}
 	}
-	if read >= position.Through {
+	if current >= position.Through {
 		return nil
 	}
 	announcement.sequence = position.Through
