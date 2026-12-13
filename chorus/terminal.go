@@ -32,8 +32,8 @@ type terminalClaim struct {
 // comes from a different session.
 type resolvedTerminalAgent struct {
 	swarm *swarmHandle
-	// labeled applies to the terminal that made this request.
-	labeled bool
+	// noTerminalWake means the calling session is known to need another wake route.
+	noTerminalWake bool
 	// watch identifies a blocking caller whose terminal this request can verify.
 	watch *watchProgram
 }
@@ -136,7 +136,7 @@ func (s *Service) resolveTerminalAgent(
 ) (resolvedTerminalAgent, error) {
 	if s.terminalBindings == nil || requestTerminal(ctx) == "" {
 		sw, err := s.resolveMCPAgentSwarm(ctx, handle)
-		return resolvedTerminalAgent{swarm: sw}, err
+		return resolvedTerminalAgent{swarm: sw, noTerminalWake: true}, err
 	}
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
@@ -151,7 +151,7 @@ func (s *Service) resolveTerminalAgent(
 	if err != nil {
 		return resolvedTerminalAgent{}, err
 	}
-	caller := resolvedTerminalAgent{swarm: sw, labeled: claim.labeled}
+	caller := resolvedTerminalAgent{swarm: sw, noTerminalWake: !claim.labeled && !claim.unavailable}
 	if !blocking || claim.assigned == nil && !claim.unavailable {
 		return caller, nil
 	}
