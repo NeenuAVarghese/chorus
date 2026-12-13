@@ -1588,11 +1588,7 @@ func (s *swarmHandle) publish(
 		unread = waited.lines
 	}
 	absent := s.absentLines(s.clock(), sender, target, sent.addressed)
-	out := formatSendOutput(target, sent.event.Seq, absent, unread)
-	if waitSec > 0 || !s.hasActiveWatch(sender) {
-		out += "\n" + formatWatchHint(sender)
-	}
-	return out, nil
+	return formatSendOutput(target, sent.event.Seq, absent, unread), nil
 }
 
 // appendUnderSemaphore acquires the 1-slot publication semaphore for target,
@@ -2233,7 +2229,7 @@ func (s *swarmHandle) collectUnread(
 // published head is past both the announced position and the read position.
 // Unlike collectUnread it never moves the read position, so signalled
 // messages stay unread until the agent reads them; each batch line is one
-// summary ("#arch: 3 unread, 1 mentions you. Call read."). The batch cursors
+// summary ("#arch: 3 new, 1 mentions you. Call read."). The batch cursors
 // carry the announced positions the command confirms after printing.
 func (s *swarmHandle) collectAnnounced(
 	ctx context.Context,

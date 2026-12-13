@@ -442,11 +442,14 @@ func TestTerminalClaimsFollowMCPMembership(t *testing.T) {
 	assert.Contains(t, result, "joined #work")
 	assert.Contains(t, result, "Chorus types into this terminal")
 	assert.Equal(t, map[string]string{"chorus.swarm": swarm, "chorus.handle": "api", "chorus.bound": "11"}, labels("t1"))
+	send := map[string]any{"to": "#work", "text": "ready"}
+	assert.NotContains(t, api.call("send", send), "! watch:")
 
 	// An attached client can have an inherited address that Herdr no longer
 	// recognizes. It must not get wake instructions for the owner in t1.
 	selectTerminal("t9")
 	assert.Contains(t, api.call("join", join), "Chorus can't type into this session.")
+	assert.Contains(t, api.call("send", send), "! watch: chorus watch api")
 	assert.Equal(t, "api", labels("t1")["chorus.handle"])
 
 	selectTerminal("t2")

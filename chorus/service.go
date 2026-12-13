@@ -365,18 +365,22 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 		return nil, errPinRequiresChannel
 	}
 
-	sw, owner, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
+	caller, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
 		return nil, err
 	}
+	sw := caller.swarm
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
 	replyTo := 0
 	if p.ReplyTo != nil {
 		replyTo = *p.ReplyTo
 	}
-	out, err := sw.publish(ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, owner)
+	out, err := sw.publish(ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch)
 	if err != nil {
 		return nil, err
+	}
+	if !caller.labeled && !sw.hasActiveWatch(p.Agent) {
+		out += "\n! watch: chorus watch " + p.Agent
 	}
 	return textResult(out), nil
 }
@@ -390,16 +394,17 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 		finishSpan(span, err)
 	}()
 
-	sw, owner, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
+	caller, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
 		return nil, err
 	}
+	sw := caller.swarm
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
 	from := ""
 	if p.From != nil {
 		from = *p.From
 	}
-	out, err := sw.readUnread(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, owner)
+	out, err := sw.readUnread(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, caller.watch)
 	if err != nil {
 		return nil, err
 	}

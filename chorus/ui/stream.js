@@ -3437,6 +3437,13 @@
       nodes.push(roleP);
     }
     nodes.push(facts);
+    if (agent.wake_problem === "no_wake_route") {
+      nodes.push(element("p", "agent-wake-help",
+        "Its messages wait until it reads. Start ",
+        element("code", "", `chorus watch ${agent.handle}`),
+        " in the agent’s session or run it in a Herdr terminal."
+      ));
+    }
 
     const me = personHandle(state);
     const actionRow = element("div", "detail-actions");
@@ -4510,8 +4517,8 @@
   // wakeProblemSummary tells the viewer why a registered agent might need
   // a prompt when a message arrives.
   function wakeProblemSummary(agent) {
-    if (agent.wake_problem === "signalled_not_reading") return "signalled but not reading";
-    if (agent.wake_problem === "no_wake_route") return "no watcher or labeled terminal";
+    if (agent.wake_problem === "signalled_not_reading") return "notified, messages unread";
+    if (agent.wake_problem === "no_wake_route") return "can't be woken";
     return "";
   }
 

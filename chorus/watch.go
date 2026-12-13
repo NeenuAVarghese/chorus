@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// watchService confirms reads separately from delivering text to the CLI.
+// watchService delivers CLI signals and records which notices were printed.
 type watchService struct {
 	// svc owns the swarm lookup and durable read positions.
 	svc *Service
@@ -41,16 +41,17 @@ func (w *watchService) Collect(
 		err = watchCallerError(err)
 	}()
 
-	sw, owner, err := w.svc.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
+	caller, err := w.svc.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
 		return nil, err
 	}
+	sw := caller.swarm
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
 	from := ""
 	if p.From != nil {
 		from = *p.From
 	}
-	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, sw.collectAnnounced, owner)
+	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, sw.collectAnnounced, caller.watch)
 	if err != nil {
 		return nil, err
 	}
@@ -89,10 +90,11 @@ func (w *watchService) Confirm(ctx context.Context, p *genwatch.ConfirmPayload) 
 		err = watchCallerError(err)
 	}()
 
-	sw, _, err := w.svc.resolveTerminalAgent(ctx, p.Agent, false)
+	caller, err := w.svc.resolveTerminalAgent(ctx, p.Agent, false)
 	if err != nil {
 		return err
 	}
+	sw := caller.swarm
 	if p.Confirmation.Swarm != sw.name {
 		return fmt.Errorf("%w: delivery belongs to a different swarm", errInvalidCallerState)
 	}

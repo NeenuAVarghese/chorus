@@ -2373,6 +2373,13 @@ html, body {
   word-break: break-word;
 }
 
+.agent-wake-help {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
 .detail-actions {
   display: flex;
   flex-wrap: wrap;

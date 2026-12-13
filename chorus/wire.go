@@ -124,6 +124,10 @@ type (
 )
 
 const (
+	// Wake diagnoses shown in the directory and to the sender of a message.
+	cannotWakeText     = "can't be woken"
+	notifiedUnreadText = "notified, messages unread"
+
 	// prefixAgent prefixes agent presence records in the swarm rmap.
 	prefixAgent = "agent:"
 	// prefixRole prefixes the role each agent last declared on join or who.
@@ -216,9 +220,9 @@ func formatDirectory(
 		}
 		switch member.wakeProblem {
 		case signalledNotReading:
-			notes = append(notes, "signalled but not reading")
+			notes = append(notes, notifiedUnreadText)
 		case noWakeRoute:
-			notes = append(notes, "no watcher or labeled terminal")
+			notes = append(notes, cannotWakeText)
 		}
 		if len(notes) > 0 {
 			fmt.Fprintf(&b, " [%s]", strings.Join(notes, "; "))
@@ -435,14 +439,14 @@ func formatNotInChannelLine(handle, channel string) string {
 // new messages to handle over two minutes ago and handle still has not read
 // them. The message is saved and handle reads it on its next Chorus call.
 func formatSignalledNotReadingLine(handle string) string {
-	return fmt.Sprintf("! signalled but not reading: @%s (watch announced messages over 2m ago; saved for its next read)", handle)
+	return fmt.Sprintf("! %s: @%s (saved for its next read)", notifiedUnreadText, handle)
 }
 
 // formatUnreachableLine tells a sender that handle has neither a running
 // chorus watch nor a labeled terminal Chorus can type into, so nothing wakes
-// it. The message is saved and handle sees it on its next Chorus call.
+// it. The message is saved and handle sees it on its next read.
 func formatUnreachableLine(handle string) string {
-	return fmt.Sprintf("! no watcher and no terminal: @%s (nothing wakes it; saved for its next Chorus call)", handle)
+	return fmt.Sprintf("! %s: @%s (saved for its next read)", cannotWakeText, handle)
 }
 
 // formatUnknownHandleLine tells a sender that the swarm holds no record of
@@ -651,22 +655,15 @@ func formatHandleList(handles []string) string {
 	return strings.Join(prefixed, ", ")
 }
 
-// formatWatchHint returns the 1-line background watcher reminder appended to
-// send responses when the calling agent does not currently have an active
-// blocking watch in flight.
-func formatWatchHint(agent string) string {
-	return "! watch: chorus watch " + agent
-}
-
 // formatAnnouncedLine renders one chorus watch signal line for target: how
-// many messages wait unread for the agent and, when only some of them address
+// many messages this watch is announcing and, when only some of them address
 // it, how many mention it. Signalling only announces; the agent reads the
 // messages with its next read call.
-func formatAnnouncedLine(target string, unread, mentions int) string {
-	if mentions > 0 && mentions < unread {
-		return fmt.Sprintf("%s: %d unread, %d mentions you. Call read.", target, unread, mentions)
+func formatAnnouncedLine(target string, count, mentions int) string {
+	if mentions > 0 && mentions < count {
+		return fmt.Sprintf("%s: %d new, %d mentions you. Call read.", target, count, mentions)
 	}
-	return fmt.Sprintf("%s: %d unread. Call read.", target, unread)
+	return fmt.Sprintf("%s: %d new. Call read.", target, count)
 }
 
 // formatJoinOutput shows the channel context and delivers unread messages

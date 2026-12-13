@@ -202,10 +202,10 @@ type AgentResponseBody struct {
 	WatchingOnThisServer *bool `form:"watching_on_this_server,omitempty" json:"watching_on_this_server,omitempty" xml:"watching_on_this_server,omitempty"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable *bool `form:"terminal_available,omitempty" json:"terminal_available,omitempty" xml:"terminal_available,omitempty"`
-	// Why this agent may miss its next wake. Signalled but not reading means the
-	// watch printed a signal at least two minutes ago and the read position has
-	// not moved. No wake route means neither a watcher on this server nor a
-	// labeled Herdr terminal is available.
+	// Why this agent may miss messages. 'Notified, messages unread' means its
+	// watch printed a notice at least two minutes ago and the agent still has not
+	// read. 'Can't be woken' means Chorus has neither an active watch nor a Herdr
+	// terminal it can notify.
 	WakeProblem *string `form:"wake_problem,omitempty" json:"wake_problem,omitempty" xml:"wake_problem,omitempty"`
 	// Messages in the channels the agent is subscribed to, sent after its read
 	// position there, that mention it, mention @all, or reply to one of its

@@ -27,6 +27,17 @@ type terminalClaim struct {
 	unavailable bool
 }
 
+// resolvedTerminalAgent pairs a live registration with what Chorus verified
+// for this request. A handle may have a labeled terminal while this request
+// comes from a different session.
+type resolvedTerminalAgent struct {
+	swarm *swarmHandle
+	// labeled applies to the terminal that made this request.
+	labeled bool
+	// watch identifies a blocking caller whose terminal this request can verify.
+	watch *watchProgram
+}
+
 // watchProgram holds the local terminal identity for one blocking request.
 // When Herdr is temporarily unreachable, the wait can discover its owner later.
 type watchProgram struct {
@@ -122,36 +133,37 @@ func (s *Service) checkTerminalLeave(ctx context.Context, swarm, handle string) 
 // reader cannot put labels back after the participant has left.
 func (s *Service) resolveTerminalAgent(
 	ctx context.Context, handle string, blocking bool,
-) (*swarmHandle, *watchProgram, error) {
+) (resolvedTerminalAgent, error) {
 	if s.terminalBindings == nil || requestTerminal(ctx) == "" {
 		sw, err := s.resolveMCPAgentSwarm(ctx, handle)
-		return sw, nil, err
+		return resolvedTerminalAgent{swarm: sw}, err
 	}
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
-		return nil, nil, err
+		return resolvedTerminalAgent{}, err
 	}
 	defer release()
 	sw, err := s.resolveMCPAgentSwarm(ctx, handle)
 	if err != nil {
-		return nil, nil, err
+		return resolvedTerminalAgent{}, err
 	}
 	claim, err := s.bindTerminal(ctx, sw.name, handle)
 	if err != nil {
-		return nil, nil, err
+		return resolvedTerminalAgent{}, err
 	}
+	caller := resolvedTerminalAgent{swarm: sw, labeled: claim.labeled}
 	if !blocking || claim.assigned == nil && !claim.unavailable {
-		return sw, nil, nil
+		return caller, nil
 	}
-	program := &watchProgram{}
+	caller.watch = &watchProgram{}
 	if claim.assigned != nil {
-		program.bound.Store(claim.assigned)
+		caller.watch.bound.Store(claim.assigned)
 	} else {
-		program.retry = func(ctx context.Context) (*hcdriver.AssignedTerminal, bool, error) {
+		caller.watch.retry = func(ctx context.Context) (*hcdriver.AssignedTerminal, bool, error) {
 			return s.retryWatchProgram(ctx, sw, handle)
 		}
 	}
-	return sw, program, nil
+	return caller, nil
 }
 
 // retryWatchProgram checks Herdr again on the presence heartbeat. It cannot

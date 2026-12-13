@@ -48,7 +48,7 @@ func TestWatchConfirmation(t *testing.T) {
 	require.NoError(t, err)
 	collected, ok := delivery.(*genwatch.CollectResult).Outcome.AsDelivery()
 	require.True(t, ok)
-	require.Equal(t, "#watch: 1 unread. Call read.", collected.Text)
+	require.Equal(t, "#watch: 1 new. Call read.", collected.Text)
 	lead.send(channel, "second", 0)
 	lead.send(channel, "third", 0)
 	receipt := &genwatch.ConfirmPayload{Agent: "api", Confirmation: collected.Confirmation}
@@ -163,7 +163,7 @@ func TestWatchSignalsOnceAndLeavesMessagesUnread(t *testing.T) {
 	lead.send(channel, "second", 0)
 	text, confirmation, ok := collect()
 	require.True(t, ok)
-	assert.Equal(t, "#watch: 2 unread, 1 mentions you. Call read.", text)
+	assert.Equal(t, "#watch: 2 new, 1 mentions you. Call read.", text)
 
 	// Unconfirmed, the same signal repeats.
 	again, _, ok := collect()
@@ -203,15 +203,17 @@ func TestWatchSignalsOnceAndLeavesMessagesUnread(t *testing.T) {
 	cancel()
 	<-waited
 
-	readOut := api.call("read", map[string]any{"from": channel})
-	assert.Contains(t, readOut, "@lead: @api first")
-	assert.Contains(t, readOut, "@lead: second")
-
-	// A new message signals again.
+	// Another signal counts only the new message even while the first
+	// two are still waiting for the same read.
 	lead.send(channel, "@api third", 0)
 	text, _, ok = collect()
 	require.True(t, ok)
-	assert.Equal(t, "#watch: 1 unread. Call read.", text)
+	assert.Equal(t, "#watch: 1 new. Call read.", text)
+
+	readOut := api.call("read", map[string]any{"from": channel})
+	assert.Contains(t, readOut, "@lead: @api first")
+	assert.Contains(t, readOut, "@lead: second")
+	assert.Contains(t, readOut, "@lead: @api third")
 }
 
 // TestWatchDoesNotSignalJoinBacklog proves the session-start contract: what a
@@ -281,12 +283,12 @@ func TestWatchDoesNotSignalJoinBacklog(t *testing.T) {
 	require.NoError(t, err)
 	delivery, ok = result.(*genwatch.CollectResult).Outcome.AsDelivery()
 	require.True(t, ok)
-	assert.Equal(t, "#watch: 1 unread. Call read.", delivery.Text)
+	assert.Equal(t, "#watch: 1 new. Call read.", delivery.Text)
 }
 
 // TestSignalledButNotReading proves reachability is judged by behaviour: an
 // agent watch signalled over two minutes ago that still has not read shows
-// as signalled but not reading in who, on the sender's notice line, and on
+// as notified, messages unread in who, on the sender's notice line, and on
 // the dashboard, until it reads.
 func TestSignalledButNotReading(t *testing.T) {
 	cluster := newTestCluster(t, 1, nil)
@@ -316,13 +318,13 @@ func TestSignalledButNotReading(t *testing.T) {
 	}
 	signal("@api ping")
 
-	assert.NotContains(t, lead.call("who", map[string]any{}), "signalled but not reading")
+	assert.NotContains(t, lead.call("who", map[string]any{}), "notified, messages unread")
 
 	cluster.advanceClock(90 * time.Second)
 	signal("@api another ping")
 	cluster.advanceClock(time.Minute)
 	assert.Contains(t, lead.call("who", map[string]any{}), "@api")
-	assert.Contains(t, lead.call("who", map[string]any{}), "signalled but not reading")
+	assert.Contains(t, lead.call("who", map[string]any{}), "notified, messages unread")
 	view, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
 	apiViewed := false
 	for _, agent := range view.Agents {
@@ -338,10 +340,10 @@ func TestSignalledButNotReading(t *testing.T) {
 	}
 	assert.True(t, apiViewed)
 	assert.Contains(t, lead.call("send", map[string]any{"to": channel, "text": "@api again"}),
-		"! signalled but not reading: @api")
+		"! notified, messages unread: @api")
 
 	api.call("read", map[string]any{"from": channel})
-	assert.NotContains(t, lead.call("who", map[string]any{}), "signalled but not reading")
+	assert.NotContains(t, lead.call("who", map[string]any{}), "notified, messages unread")
 }
 
 // TestWatchConfirmationRequiresDeliveredPositions checks bounds and membership
@@ -374,7 +376,7 @@ func TestWatchConfirmationRequiresDeliveredPositions(t *testing.T) {
 	delivery, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
 	require.True(t, ok)
 	require.Len(t, delivery.Confirmation.Positions, 1)
-	assert.Equal(t, "#watch: 1 unread. Call read.", delivery.Text)
+	assert.Equal(t, "#watch: 1 new. Call read.", delivery.Text)
 	assert.Equal(t, 1, delivery.Confirmation.Positions[0].Through)
 
 	require.NoError(t, cluster.rdb.HSet(ctx, stateKey, "head:#watch", "2").Err())

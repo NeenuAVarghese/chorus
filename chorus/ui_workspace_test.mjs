@@ -3183,13 +3183,13 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   assert.deepEqual(handles(), ['@api', '@db', '@lead', '@aux']);
   assert.deepEqual(rows.map((row) => row.classList.contains('is-departed')), [false, false, false, true]);
   // The wake diagnosis stays visible beside the unread count's own line.
-  assert.deepEqual(lines(rows[0]), ['1 unread mention · 14m', 'no watcher or labeled terminal']);
-  assert.deepEqual(lines(rows[1]), ['3 unread mentions · 2h', 'signalled but not reading']);
+  assert.deepEqual(lines(rows[0]), ['1 unread mention · 14m', 'can\'t be woken']);
+  assert.deepEqual(lines(rows[1]), ['3 unread mentions · 2h', 'notified, messages unread']);
   assert.equal(rows[1].querySelector('.team-role').getAttribute('title'), '3 unread mentions · oldest 2h ago');
   assert.deepEqual(lines(rows[2]), ['Tech Lead']);
   assert.deepEqual(lines(rows[3]), ['expired · last seen 8h ago', '6 unread mentions · 7h']);
-  assert.equal(status(rows[0]), 'Present · registered · no watcher or labeled terminal');
-  assert.equal(status(rows[1]), 'Present · listening for messages · signalled but not reading');
+  assert.equal(status(rows[0]), 'Present · registered · can\'t be woken');
+  assert.equal(status(rows[1]), 'Present · listening for messages · notified, messages unread');
   assert.equal(status(rows[3]), 'Not present (expired)');
   assert.equal(toggle().textContent, '1 gone');
   assert.equal(toggle().getAttribute('aria-expanded'), 'false');
@@ -3212,8 +3212,12 @@ test('the roster keeps unread mentions visible and folds other departed agents',
     return Object.fromEntries(terms.map((term, i) => [term, values[i]]));
   };
   await h.byId.get('team-list').querySelector('[data-focus-key="team:api"]').click();
-  assert.equal(facts().Status, 'Present · registered · last seen 3m ago · no watcher or labeled terminal');
+  assert.equal(facts().Status, 'Present · registered · last seen 3m ago · can\'t be woken');
   assert.equal(facts()['Not read'], '1 unread mention · 14m ago');
+  assert.equal(details.querySelector('.agent-wake-help code')?.textContent, 'chorus watch api');
+  await h.byId.get('team-list').querySelector('[data-focus-key="team:db"]').click();
+  assert.equal(facts().Status, 'Present · listening for messages · notified, messages unread');
+  assert.equal(details.querySelector('.agent-wake-help'), null);
   await h.byId.get('team-list').querySelector('[data-focus-key="team:lead"]').click();
   assert.equal(facts().Status, 'Present · listening for messages');
   assert.equal('Not read' in facts(), false);
@@ -3232,7 +3236,7 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   elapsed = 60000;
   h.answerUnchanged();
   await h.flush();
-  assert.deepEqual(lines(teamRows()[0]), ['1 unread mention · 15m', 'no watcher or labeled terminal']);
+  assert.deepEqual(lines(teamRows()[0]), ['1 unread mention · 15m', 'can\'t be woken']);
   assert.deepEqual(lines(teamRows()[4]), ['left · last seen 23m ago']);
   assert.equal(facts().Status, 'Not present (left) · last seen 23m ago', 'the open card follows');
   assert.equal(toggle().getAttribute('aria-expanded'), 'true', 'a poll preserves the disclosure');

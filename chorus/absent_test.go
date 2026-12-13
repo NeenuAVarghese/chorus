@@ -115,7 +115,7 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 			name: "direct message to a present member nothing wakes",
 			to:   "@ops",
 			text: "ping",
-			want: []string{"! no watcher and no terminal: @ops (nothing wakes it; saved for its next Chorus call)"},
+			want: []string{"! can't be woken: @ops (saved for its next read)"},
 		},
 		{name: "direct message to a person", to: "@sam", text: "ping"},
 	}
@@ -180,7 +180,7 @@ func TestMentionReachesHandleInAnyLetterCase(t *testing.T) {
 	for range 20 {
 		out := lead.call("send", map[string]any{"to": "#arch", "text": "@api ping"})
 		require.Equal(t,
-			[]string{"! no watcher and no terminal: @api (nothing wakes it; saved for its next Chorus call)"},
+			[]string{"! can't be woken: @api (saved for its next read)"},
 			noticeLines(out), out)
 	}
 }

@@ -962,7 +962,7 @@ func TestMultiSwarmIsolationAndLiveness(t *testing.T) {
 	// #arch#2 is the line telling the channel that @alpha-lead expired.
 	wantAlpha := "me: @observer (Observer)\n" +
 		"present (registered):\n" +
-		"@observer (Observer) [no watcher or labeled terminal]\n" +
+		"@observer (Observer) [can't be woken]\n" +
 		"departed:\n" +
 		"@alpha-lead [expired, last seen 3m ago]\n" +
 		"@alpha-peer [left, last seen 3m ago]\n" +
@@ -1442,7 +1442,7 @@ func TestTerminalOutageDoesNotStopChorus(t *testing.T) {
 	data, err := io.ReadAll(watch.Body)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, watch.StatusCode, string(data))
-	assert.Contains(t, string(data), "#work: 1 unread. Call read.")
+	assert.Contains(t, string(data), "#work: 1 new. Call read.")
 	assert.Equal(t, "left #work", worker.call("leave", channels))
 	worker.callExpectingError("read", map[string]any{})
 }

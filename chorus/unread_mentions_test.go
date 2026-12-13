@@ -92,9 +92,9 @@ func TestUnreadMentionsAndDepartedMembersAreVisible(t *testing.T) {
 	assert.Equal(t, strings.Join([]string{
 		"me: @lead (Tech Lead)",
 		"present (registered):",
-		"@api (API Engineer) [1 unread mention, 40m ago; no watcher or labeled terminal]",
-		"@db [3 unread mentions, oldest 40m ago; no watcher or labeled terminal]",
-		"@lead (Tech Lead) [no watcher or labeled terminal]",
+		"@api (API Engineer) [1 unread mention, 40m ago; can't be woken]",
+		"@db [3 unread mentions, oldest 40m ago; can't be woken]",
+		"@lead (Tech Lead) [can't be woken]",
 		"human @sam",
 		"departed:",
 		"@ops [left, last seen 20m ago]",
@@ -159,14 +159,14 @@ func TestUnreadMentionsAndDepartedMembersAreVisible(t *testing.T) {
 	assert.Contains(t, joinUnreadLines(t, rejoined), "#arch#2 @lead: @qa please run the suite on the draft")
 	assert.Contains(t, joinUnreadLines(t, rejoined), "#arch#4 @lead: @qa any result?")
 	who = lead.call("who", map[string]any{})
-	assert.Contains(t, who, "\n@api (API Engineer) [no watcher or labeled terminal]\n@db [3 unread mentions, oldest 40m ago; no watcher or labeled terminal]\n")
-	assert.Contains(t, who, "\n@qa (QA Engineer) [no watcher or labeled terminal]\nhuman @sam\n"+
+	assert.Contains(t, who, "\n@api (API Engineer) [can't be woken]\n@db [3 unread mentions, oldest 40m ago; can't be woken]\n")
+	assert.Contains(t, who, "\n@qa (QA Engineer) [can't be woken]\nhuman @sam\n"+
 		"departed:\n@ops [left, last seen 20m ago]\nchannels:\n")
 	assert.Equal(t, "none", qa.call("read", map[string]any{}))
 
 	// A mention @qa has read is not counted again when the next one arrives.
 	lead.send("#arch", "@qa thanks for coming back", 0)
-	assert.Contains(t, lead.call("who", map[string]any{}), "\n@qa (QA Engineer) [1 unread mention, 40m ago; no watcher or labeled terminal]\n")
+	assert.Contains(t, lead.call("who", map[string]any{}), "\n@qa (QA Engineer) [1 unread mention, 40m ago; can't be woken]\n")
 }
 
 // TestUnreadMentionsCountOnlyWhatAMemberCanBeWaitingOn verifies the two kinds
@@ -206,8 +206,8 @@ func TestUnreadMentionsCountOnlyWhatAMemberCanBeWaitingOn(t *testing.T) {
 	assert.Equal(t, strings.Join([]string{
 		"me: @lead",
 		"present (registered):",
-		"@api [no watcher or labeled terminal]",
-		"@lead [1 unread mention, 0s ago; no watcher or labeled terminal]",
+		"@api [can't be woken]",
+		"@lead [1 unread mention, 0s ago; can't be woken]",
 		"channels:",
 		"#arch [sub, 0 unread, head #0]",
 		"#busy [sub, 1 unread, head #22]",
@@ -241,7 +241,7 @@ func TestReplyToTrimmedPinIsAnUnreadMention(t *testing.T) {
 			doc, _ := getView(t, c.replicas[0].httpServer.URL, swarm, "", 0, http.StatusOK)
 			require.Len(t, doc.Channels, 1)
 			require.Equal(t, 3, doc.Channels[0].Messages[0].Seq, "the pinned message #arch#1 must be trimmed")
-			assert.Contains(t, api.call("who", map[string]any{}), "\n@lead [1 unread mention, 0s ago; no watcher or labeled terminal]\n")
+			assert.Contains(t, api.call("who", map[string]any{}), "\n@lead [1 unread mention, 0s ago; can't be woken]\n")
 		})
 	}
 }
@@ -271,7 +271,7 @@ func TestReplyStaysAnUnreadMentionAfterTheMessageItAnswersIsTrimmed(t *testing.T
 	require.Len(t, doc.Channels, 1)
 	require.Equal(t, 2, doc.Channels[0].Messages[0].Seq, "the question #arch#1 must be trimmed")
 	assert.Contains(t, db.call("who", map[string]any{}),
-		"\n@api [1 unread mention, 0s ago; no watcher or labeled terminal]\n@db [no watcher or labeled terminal]\n@lead [1 unread mention, 0s ago; no watcher or labeled terminal]\n")
+		"\n@api [1 unread mention, 0s ago; can't be woken]\n@db [can't be woken]\n@lead [1 unread mention, 0s ago; can't be woken]\n")
 	for _, a := range doc.Agents {
 		if a.Handle == "api" {
 			assert.Equal(t, 1, a.UnreadMentions)
@@ -301,7 +301,7 @@ func TestUnreadMentionsNeverCountAMessageTheMemberCannotRead(t *testing.T) {
 	upper.send("#arch", "@api please look", 0)
 
 	who := lead.call("who", map[string]any{})
-	assert.Contains(t, who, "\n@API [no watcher or labeled terminal]\n@api [no watcher or labeled terminal]\n@lead [1 unread mention, 0s ago; no watcher or labeled terminal]\n")
+	assert.Contains(t, who, "\n@API [can't be woken]\n@api [can't be woken]\n@lead [1 unread mention, 0s ago; can't be woken]\n")
 	assert.Equal(t, "none", lower.call("read", map[string]any{"mentions_only": true}))
 }
 
@@ -325,7 +325,7 @@ func TestRepliesStoredByAnOlderServerStillCount(t *testing.T) {
 	db.send("#arch", "and the firewall needs a rule", 1)
 	require.EqualValues(t, 2, older.rewrites.Load(), "both replies must be stored in the older form")
 
-	assert.Contains(t, lead.call("who", map[string]any{}), "\n@api [2 unread mentions, oldest 0s ago; no watcher or labeled terminal]\n")
+	assert.Contains(t, lead.call("who", map[string]any{}), "\n@api [2 unread mentions, oldest 0s ago; can't be woken]\n")
 	doc, _ := getView(t, c.replicas[0].httpServer.URL, swarm, "", 0, http.StatusOK)
 	for _, a := range doc.Agents {
 		if a.Handle == "api" {
@@ -360,7 +360,7 @@ func TestReplyToANumberWithoutAMessageAddressesNobody(t *testing.T) {
 	require.Contains(t, pinned, "sent #arch#22")
 	lead.send("#arch", "@api now there is a message for you", 0)
 
-	assert.Contains(t, lead.call("who", map[string]any{}), "\n@api [1 unread mention, 0s ago; no watcher or labeled terminal]\n")
+	assert.Contains(t, lead.call("who", map[string]any{}), "\n@api [1 unread mention, 0s ago; can't be woken]\n")
 	doc, _ := getView(t, c.replicas[0].httpServer.URL, swarm, "", 0, http.StatusOK)
 	for _, a := range doc.Agents {
 		if a.Handle == "api" {
