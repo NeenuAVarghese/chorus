@@ -58,8 +58,8 @@ type SwarmsResponseBody struct {
 type ViewResponseBody struct {
 	// Swarm name.
 	Swarm *string `form:"swarm,omitempty" json:"swarm,omitempty" xml:"swarm,omitempty"`
-	// Present participants, sorted by handle. Present means registered and
-	// reachable; it does not mean the participant is working.
+	// Present participants, sorted by handle. Present means the participant has an
+	// active registration.
 	Agents []*AgentResponseBody `form:"agents,omitempty" json:"agents,omitempty" xml:"agents,omitempty"`
 	// Agents that expired or left, sorted by handle. Each stays listed until the
 	// swarm's retention period has passed since it was last seen, or until it
@@ -202,6 +202,11 @@ type AgentResponseBody struct {
 	WatchingOnThisServer *bool `form:"watching_on_this_server,omitempty" json:"watching_on_this_server,omitempty" xml:"watching_on_this_server,omitempty"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable *bool `form:"terminal_available,omitempty" json:"terminal_available,omitempty" xml:"terminal_available,omitempty"`
+	// Why this agent may miss its next wake. Signalled but not reading means the
+	// watch printed a signal at least two minutes ago and the read position has
+	// not moved. No wake route means neither a watcher on this server nor a
+	// labeled Herdr terminal is available.
+	WakeProblem *string `form:"wake_problem,omitempty" json:"wake_problem,omitempty" xml:"wake_problem,omitempty"`
 	// Messages in the channels the agent is subscribed to, sent after its read
 	// position there, that mention it, mention @all, or reply to one of its
 	// messages. Only retained messages are counted. Always 0 for a person or a
@@ -1029,6 +1034,11 @@ func ValidateAgentResponseBody(body *AgentResponseBody) (err error) {
 	if body.UnreadMentions == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("unread_mentions", "body"))
 	}
+	if body.WakeProblem != nil {
+		if !(*body.WakeProblem == "signalled_not_reading" || *body.WakeProblem == "no_wake_route") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.wake_problem", *body.WakeProblem, []any{"signalled_not_reading", "no_wake_route"}))
+		}
+	}
 	if body.UnreadMentions != nil {
 		if *body.UnreadMentions < 0 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.unread_mentions", *body.UnreadMentions, 0, true))
@@ -1057,6 +1067,11 @@ func validateAgentResponseBody(body *AgentResponseBody, path string) (err error)
 	}
 	if body.UnreadMentions == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("unread_mentions", path))
+	}
+	if body.WakeProblem != nil {
+		if !(*body.WakeProblem == "signalled_not_reading" || *body.WakeProblem == "no_wake_route") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError(path+".wake_problem", *body.WakeProblem, []any{"signalled_not_reading", "no_wake_route"}))
+		}
 	}
 	if body.UnreadMentions != nil {
 		if *body.UnreadMentions < 0 {

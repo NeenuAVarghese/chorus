@@ -15,8 +15,8 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
-// watchCollectClient detects a daemon that predates the watch HTTP service.
-type watchCollectClient struct {
+// watchHTTPClient detects a daemon without the signal-only watch service.
+type watchHTTPClient struct {
 	// Client performs the HTTP request with the timeout for the current wait.
 	*http.Client
 }
@@ -24,16 +24,20 @@ type watchCollectClient struct {
 // watchRequestGrace covers network time in addition to the server's wait.
 const watchRequestGrace = 10 * time.Second
 
-// errWatchUnsupported stops reconnection to a daemon without collection support.
-var errWatchUnsupported = errors.New("does not support /watch/collect")
+// errWatchUnsupported stops reconnection to an incompatible daemon.
+var errWatchUnsupported = errors.New("missing signal-only watch route")
 
 // Do preserves normal HTTP errors and identifies an absent collect endpoint.
-func (c watchCollectClient) Do(req *http.Request) (*http.Response, error) {
+func (c watchHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	response, err := c.Client.Do(req)
 	if err != nil || response.StatusCode != http.StatusNotFound {
 		return response, err
 	}
-	return nil, errors.Join(errWatchUnsupported, response.Body.Close())
+	versionError := fmt.Errorf(
+		"chorus watch requires a matching Chorus server version (server at %s: %w); restart with 'chorus up' or upgrade with 'chorus update'",
+		req.URL.Host, errWatchUnsupported,
+	)
+	return nil, errors.Join(versionError, response.Body.Close())
 }
 
 // collectWatch waits for one batch and returns no delivery when nothing arrived.
@@ -47,7 +51,7 @@ func collectWatch(
 	client := genwatchclient.NewClient(
 		baseURL.Scheme,
 		baseURL.Host,
-		watchCollectClient{&http.Client{
+		watchHTTPClient{&http.Client{
 			Timeout:   time.Duration(waitSec)*time.Second + watchRequestGrace,
 			Transport: terminalClaimTransport{http.DefaultTransport},
 		}},
@@ -60,13 +64,6 @@ func collectWatch(
 		payload.From = &from
 	}
 	raw, err := client.Collect()(ctx, payload)
-	if errors.Is(err, errWatchUnsupported) {
-		return nil, fmt.Errorf(
-			"chorus watch requires a matching Chorus server version (server at %s %w); restart with 'chorus up' or upgrade with 'chorus update'",
-			baseURL.Host,
-			errWatchUnsupported,
-		)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -82,10 +79,10 @@ func confirmWatch(ctx context.Context, baseURL *url.URL, payload *genwatch.Confi
 	client := genwatchclient.NewClient(
 		baseURL.Scheme,
 		baseURL.Host,
-		&http.Client{
+		watchHTTPClient{&http.Client{
 			Timeout:   watchRequestGrace,
 			Transport: terminalClaimTransport{http.DefaultTransport},
-		},
+		}},
 		goahttp.RequestEncoder,
 		goahttp.ResponseDecoder,
 		false,

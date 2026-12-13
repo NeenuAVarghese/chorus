@@ -115,6 +115,11 @@ type Agent struct {
 	WatchingOnThisServer bool
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable bool
+	// Why this agent may miss its next wake. Signalled but not reading means the
+	// watch printed a signal at least two minutes ago and the read position has
+	// not moved. No wake route means neither a watcher on this server nor a
+	// labeled Herdr terminal is available.
+	WakeProblem *string
 	// Messages in the channels the agent is subscribed to, sent after its read
 	// position there, that mention it, mention @all, or reply to one of its
 	// messages. Only retained messages are counted. Always 0 for a person or a
@@ -334,8 +339,8 @@ type SeenPosition struct {
 type SwarmView struct {
 	// Swarm name.
 	Swarm string
-	// Present participants, sorted by handle. Present means registered and
-	// reachable; it does not mean the participant is working.
+	// Present participants, sorted by handle. Present means the participant has an
+	// active registration.
 	Agents []*Agent
 	// Agents that expired or left, sorted by handle. Each stays listed until the
 	// swarm's retention period has passed since it was last seen, or until it
@@ -602,6 +607,11 @@ type jsonAgentTransport struct {
 	WatchingOnThisServer *bool `json:"watching_on_this_server"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable *bool `json:"terminal_available"`
+	// Why this agent may miss its next wake. Signalled but not reading means the
+	// watch printed a signal at least two minutes ago and the read position has
+	// not moved. No wake route means neither a watcher on this server nor a
+	// labeled Herdr terminal is available.
+	WakeProblem *string `json:"wake_problem,omitempty"`
 	// Messages in the channels the agent is subscribed to, sent after its read
 	// position there, that mention it, mention @all, or reply to one of its
 	// messages. Only retained messages are counted. Always 0 for a person or a
@@ -634,6 +644,11 @@ func validatejsonAgentTransport(value *jsonAgentTransport) (err error) {
 	}
 	if value.UnreadMentions == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("unread_mentions", "body"))
+	}
+	if value.WakeProblem != nil {
+		if !(*value.WakeProblem == "signalled_not_reading" || *value.WakeProblem == "no_wake_route") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.wake_problem", *value.WakeProblem, []any{"signalled_not_reading", "no_wake_route"}))
+		}
 	}
 	if value.UnreadMentions != nil {
 		if int(*value.UnreadMentions) < 0 {
@@ -1149,8 +1164,8 @@ func validatejsonSeenPositionTransport(value *jsonSeenPositionTransport) (err er
 type jsonSwarmViewTransport struct {
 	// Swarm name.
 	Swarm *string `json:"swarm"`
-	// Present participants, sorted by handle. Present means registered and
-	// reachable; it does not mean the participant is working.
+	// Present participants, sorted by handle. Present means the participant has an
+	// active registration.
 	Agents []*jsonAgentTransport `json:"agents"`
 	// Agents that expired or left, sorted by handle. Each stays listed until the
 	// swarm's retention period has passed since it was last seen, or until it
@@ -1362,6 +1377,11 @@ func ValidateterminalEventUint32Transport(value terminalEventUint32Transport) (e
 func validateAgentOriginal(value *Agent) (err error) {
 	if value.Channels == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("channels", "value"))
+	}
+	if value.WakeProblem != nil {
+		if !(*value.WakeProblem == "signalled_not_reading" || *value.WakeProblem == "no_wake_route") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("value.wake_problem", *value.WakeProblem, []any{"signalled_not_reading", "no_wake_route"}))
+		}
 	}
 	if value.UnreadMentions < 0 {
 		err = goa.MergeErrors(err, goa.InvalidRangeError("value.unread_mentions", value.UnreadMentions, 0, true))
@@ -1800,6 +1820,7 @@ func EncodeAgent(in *Agent) ([]byte, error) {
 			Model:                in.Model,
 			WatchingOnThisServer: &in.WatchingOnThisServer,
 			TerminalAvailable:    &in.TerminalAvailable,
+			WakeProblem:          in.WakeProblem,
 		}
 		lastSeenUnix := agentInt64Transport(in.LastSeenUnix)
 		body.LastSeenUnix = &lastSeenUnix
@@ -1847,6 +1868,7 @@ func ValidateAgentValue(in *Agent) error {
 			Model:                in.Model,
 			WatchingOnThisServer: &in.WatchingOnThisServer,
 			TerminalAvailable:    &in.TerminalAvailable,
+			WakeProblem:          in.WakeProblem,
 		}
 		lastSeenUnix := agentInt64Transport(in.LastSeenUnix)
 		body.LastSeenUnix = &lastSeenUnix
@@ -1899,6 +1921,7 @@ func DecodeAgent(data []byte) (out *Agent, err error) {
 			LastSeenUnix:         int64(*body.LastSeenUnix),
 			WatchingOnThisServer: *body.WatchingOnThisServer,
 			TerminalAvailable:    *body.TerminalAvailable,
+			WakeProblem:          body.WakeProblem,
 			UnreadMentions:       int(*body.UnreadMentions),
 		}
 		if body.OldestUnreadMentionMs != nil {
@@ -3522,6 +3545,7 @@ func decodeAgentTransportToAgent(v *jsonAgentTransport) *Agent {
 		LastSeenUnix:         int64(*v.LastSeenUnix),
 		WatchingOnThisServer: *v.WatchingOnThisServer,
 		TerminalAvailable:    *v.TerminalAvailable,
+		WakeProblem:          v.WakeProblem,
 		UnreadMentions:       int(*v.UnreadMentions),
 	}
 	if v.OldestUnreadMentionMs != nil {
@@ -3702,6 +3726,7 @@ func encodeAgentToAgentTransport(v *Agent) *jsonAgentTransport {
 		Model:                v.Model,
 		WatchingOnThisServer: &v.WatchingOnThisServer,
 		TerminalAvailable:    &v.TerminalAvailable,
+		WakeProblem:          v.WakeProblem,
 	}
 	lastSeenUnix := agentInt64Transport(v.LastSeenUnix)
 	res.LastSeenUnix = &lastSeenUnix
@@ -3994,6 +4019,13 @@ func validateAgentJSONValue(path string, value any, description string) error {
 			); err != nil {
 				return err
 			}
+		case "wake_problem":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Why this agent may miss its next wake. Signalled but not reading means the watch printed a signal at least two minutes ago and the read position has not moved. No wake route means neither a watcher on this server nor a labeled Herdr terminal is available.",
+			); err != nil {
+				return err
+			}
 		case "watching_on_this_server":
 			if err := validateAgentJSONValue5(
 				generatedJSONChildPath(path, key, false),
@@ -4011,6 +4043,7 @@ func validateAgentJSONValue(path string, value any, description string) error {
 				"role",
 				"terminal_available",
 				"unread_mentions",
+				"wake_problem",
 				"watching_on_this_server",
 			})
 		}
@@ -4917,7 +4950,7 @@ func validateSwarmViewJSONValue(path string, value any, description string) erro
 		case "agents":
 			if err := validateSwarmViewJSONValue2(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Present participants, sorted by handle. Present means registered and reachable; it does not mean the participant is working.",
+				typed[key], "Present participants, sorted by handle. Present means the participant has an active registration.",
 			); err != nil {
 				return err
 			}
@@ -5468,6 +5501,11 @@ func checkAgentAgentValue(in *Agent, field string, active map[any]bool) error {
 			_ = item1
 			if !utf8.ValidString(string(item1)) {
 				return fmt.Errorf("%s: invalid UTF-8", generatedJSONChildPath(generatedJSONChildPath(field, "channels", false), strconv.Itoa(index1), true))
+			}
+		}
+		if in.WakeProblem != nil {
+			if !utf8.ValidString(string(*in.WakeProblem)) {
+				return fmt.Errorf("%s: invalid UTF-8", generatedJSONChildPath(field, "wake_problem", false))
 			}
 		}
 	}

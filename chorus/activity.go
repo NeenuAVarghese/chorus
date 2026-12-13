@@ -54,19 +54,18 @@ func (s *Service) TouchManagedAgent(
 	return err
 }
 
-// AgentWakeSequences returns the last unread wake-worthy sequence for each
-// target. Sequences belong to their target. An empty result means no wake is
-// needed, including when this server already has a blocking read for the agent.
-func (s *Service) AgentWakeSequences(ctx context.Context, swarm, handle string) (map[string]int, error) {
+// AgentWakePositions returns the read and latest addressed positions for
+// each target with an unread mention, reply, or direct message.
+func (s *Service) AgentWakePositions(ctx context.Context, swarm, handle string) (map[string]hcdriver.WakePosition, error) {
 	sw, err := s.swarm(ctx, swarm)
 	if err != nil {
 		return nil, err
 	}
 	model, _ := sw.state.Get(modelMapKey(handle))
-	if !sw.isLiveAgent(handle) || isHTTPParticipant(model) || sw.hasActiveWatch(handle) {
+	if !sw.isLiveAgent(handle) || isHTTPParticipant(model) {
 		return nil, nil
 	}
-	return sw.wakeSequences(handle), nil
+	return sw.wakePositions(handle), nil
 }
 
 // WatchSwarm calls changed when it begins observing a swarm and on subsequent
@@ -93,10 +92,10 @@ func (s *Service) WatchSwarm(ctx context.Context, swarm string, changed func()) 
 	}
 }
 
-// wakeSequences checks retained metadata, leaving streams and read positions
+// wakePositions checks retained metadata, leaving streams and read positions
 // untouched until the agent invokes read.
-func (sw *swarmHandle) wakeSequences(handle string) map[string]int {
-	var sequences map[string]int
+func (sw *swarmHandle) wakePositions(handle string) map[string]hcdriver.WakePosition {
+	var positions map[string]hcdriver.WakePosition
 	lower := strings.ToLower(handle)
 	for _, target := range sw.readTargets(handle, "") {
 		headRaw, _ := sw.state.Get(headMapKey(target))
@@ -115,10 +114,10 @@ func (sw *swarmHandle) wakeSequences(handle string) map[string]int {
 			}
 			seq = mention
 		}
-		if sequences == nil {
-			sequences = make(map[string]int)
+		if positions == nil {
+			positions = make(map[string]hcdriver.WakePosition)
 		}
-		sequences[target] = seq
+		positions[target] = hcdriver.WakePosition{Read: cursor, Addressed: seq}
 	}
-	return sequences
+	return positions
 }

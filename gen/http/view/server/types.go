@@ -58,8 +58,8 @@ type SwarmsResponseBody struct {
 type ViewResponseBody struct {
 	// Swarm name.
 	Swarm string `form:"swarm" json:"swarm" xml:"swarm"`
-	// Present participants, sorted by handle. Present means registered and
-	// reachable; it does not mean the participant is working.
+	// Present participants, sorted by handle. Present means the participant has an
+	// active registration.
 	Agents []*AgentResponseBody `form:"agents" json:"agents" xml:"agents"`
 	// Agents that expired or left, sorted by handle. Each stays listed until the
 	// swarm's retention period has passed since it was last seen, or until it
@@ -202,6 +202,11 @@ type AgentResponseBody struct {
 	WatchingOnThisServer bool `form:"watching_on_this_server" json:"watching_on_this_server" xml:"watching_on_this_server"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable bool `form:"terminal_available" json:"terminal_available" xml:"terminal_available"`
+	// Why this agent may miss its next wake. Signalled but not reading means the
+	// watch printed a signal at least two minutes ago and the read position has
+	// not moved. No wake route means neither a watcher on this server nor a
+	// labeled Herdr terminal is available.
+	WakeProblem *string `form:"wake_problem,omitempty" json:"wake_problem,omitempty" xml:"wake_problem,omitempty"`
 	// Messages in the channels the agent is subscribed to, sent after its read
 	// position there, that mention it, mention @all, or reply to one of its
 	// messages. Only retained messages are counted. Always 0 for a person or a

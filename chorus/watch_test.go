@@ -2,10 +2,13 @@
 package chorus_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goadesign/chorus/chorus"
 	genwatchclient "github.com/goadesign/chorus/gen/http/watch/client"
@@ -37,27 +40,38 @@ func TestWatchConfirmation(t *testing.T) {
 		peer.call("join", channels)
 	}
 
-	// The channel can retain newer messages while the delivery's last entry
-	// is trimmed. Confirmation still advances to the printed sequence.
+	// Collect signals one summary line and leaves the message unread. The
+	// channel can retain newer messages while the signal's last entry is
+	// trimmed; confirmation advances only the announced position.
 	lead.send(channel, "first", 0)
 	delivery, err := client.Collect()(ctx, &genwatch.CollectPayload{Agent: "api", From: &channel, Limit: 2})
 	require.NoError(t, err)
 	collected, ok := delivery.(*genwatch.CollectResult).Outcome.AsDelivery()
 	require.True(t, ok)
-	require.Equal(t, "#watch#1 @lead: first", collected.Text)
+	require.Equal(t, "#watch: 1 unread. Call read.", collected.Text)
 	lead.send(channel, "second", 0)
 	lead.send(channel, "third", 0)
 	receipt := &genwatch.ConfirmPayload{Agent: "api", Confirmation: collected.Confirmation}
+	// An old CLI must not collect or acknowledge a read on the new daemon.
+	for _, path := range []string{"/watch/collect", "/watch/confirm"} {
+		response, err := server.Client().Post(server.URL+path, "application/json", strings.NewReader("{}"))
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusNotFound, response.StatusCode, path)
+		require.NoError(t, response.Body.Close())
+	}
 	_, err = client.Confirm()(ctx, receipt)
 	require.NoError(t, err)
 	view, _ := getView(t, server.URL, "watch", "", 0, http.StatusOK)
 	require.Len(t, view.Channels, 1)
 	require.Len(t, view.Channels[0].Positions, 2)
 	assert.Equal(t, "api", view.Channels[0].Positions[0].Handle)
-	assert.Equal(t, 1, view.Channels[0].Positions[0].ReadSeq)
+	assert.Equal(t, 0, view.Channels[0].Positions[0].ReadSeq)
 
-	// An ordinary MCP read can move ahead before the CLI retries its confirm.
-	assert.Contains(t, api.call("read", filter), "#watch#3 @lead: third")
+	// The signalled messages are still unread: an ordinary MCP read delivers
+	// the retained ones (the first was trimmed at max len 2).
+	readOut := api.call("read", filter)
+	assert.Contains(t, readOut, "#watch#2 @lead: second")
+	assert.Contains(t, readOut, "#watch#3 @lead: third")
 	_, err = client.Confirm()(ctx, receipt)
 	require.NoError(t, err)
 	assert.Equal(t, "none", api.call("read", filter))
@@ -82,8 +96,8 @@ func TestWatchConfirmation(t *testing.T) {
 		body   string
 		status int
 	}{
-		{"/watch/collect", `{"agent":"api","wait_sec":0,"limit":2,"mentions_only":false}`, http.StatusOK},
-		{"/watch/confirm", `{"agent":"api","confirmation":{"swarm":"watch","positions":[{"target":"#watch","after":0,"through":2,"generation":"1"}]}}`, http.StatusNoContent},
+		{"/watch/signal/collect", `{"agent":"api","wait_sec":0,"limit":2,"mentions_only":false}`, http.StatusOK},
+		{"/watch/signal/confirm", `{"agent":"api","confirmation":{"swarm":"watch","positions":[{"target":"#watch","after":0,"through":2,"generation":"1"}]}}`, http.StatusNoContent},
 	} {
 		for _, tc := range []struct {
 			name    string
@@ -116,6 +130,220 @@ func TestWatchConfirmation(t *testing.T) {
 	}
 }
 
+// TestWatchSignalsOnceAndLeavesMessagesUnread proves the watch contract: an
+// unconfirmed signal repeats, confirming stops the repeat without marking
+// anything read, and a later message signals again.
+func TestWatchSignalsOnceAndLeavesMessagesUnread(t *testing.T) {
+	cluster := newTestCluster(t, 1, nil)
+	server := cluster.replicas[0].httpServer
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	client := genwatchclient.NewClient(
+		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
+	)
+	ctx := t.Context()
+	const swarm = "watch-signal"
+	channel := "#watch"
+	lead := cluster.newAgent(0, swarm, "lead")
+	api := cluster.newAgent(0, swarm, "api")
+	for _, peer := range []*emulatedAgent{lead, api} {
+		peer.call("join", map[string]any{"channels": []string{channel}})
+	}
+	collect := func() (string, *genwatch.WatchConfirmation, bool) {
+		result, err := client.Collect()(ctx, &genwatch.CollectPayload{Agent: "api", Limit: 20})
+		require.NoError(t, err)
+		delivery, ok := result.(*genwatch.CollectResult).Outcome.AsDelivery()
+		if !ok {
+			return "", nil, false
+		}
+		return delivery.Text, delivery.Confirmation, true
+	}
+
+	lead.send(channel, "@api first", 0)
+	lead.send(channel, "second", 0)
+	text, confirmation, ok := collect()
+	require.True(t, ok)
+	assert.Equal(t, "#watch: 2 unread, 1 mentions you. Call read.", text)
+
+	// Unconfirmed, the same signal repeats.
+	again, _, ok := collect()
+	require.True(t, ok)
+	assert.Equal(t, text, again)
+
+	// Confirming stops the repeat and leaves both messages unread.
+	_, err = client.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: "api", Confirmation: confirmation})
+	require.NoError(t, err)
+	_, _, ok = collect()
+	assert.False(t, ok)
+
+	// The same watcher can rearm while its signal waits for a model turn.
+	// The terminal driver must still see the unanswered mention.
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		_, err := client.Collect()(watchCtx, &genwatch.CollectPayload{Agent: "api", WaitSec: 5, Limit: 20})
+		if watchCtx.Err() == nil {
+			assert.NoError(t, err)
+		}
+	}()
+	require.Eventually(t, func() bool {
+		view, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
+		for _, agent := range view.Agents {
+			if agent.Handle == "api" {
+				return agent.Watching
+			}
+		}
+		return false
+	}, 3*time.Second, 15*time.Millisecond)
+	wakes, err := cluster.replicas[0].svc.AgentWakePositions(ctx, swarm, "api")
+	require.NoError(t, err)
+	assert.Equal(t, 1, wakes[channel].Addressed)
+	cancel()
+	<-waited
+
+	readOut := api.call("read", map[string]any{"from": channel})
+	assert.Contains(t, readOut, "@lead: @api first")
+	assert.Contains(t, readOut, "@lead: second")
+
+	// A new message signals again.
+	lead.send(channel, "@api third", 0)
+	text, _, ok = collect()
+	require.True(t, ok)
+	assert.Equal(t, "#watch: 1 unread. Call read.", text)
+}
+
+// TestWatchDoesNotSignalJoinBacklog proves the session-start contract: what a
+// join already delivered is backlog, and watch signals only newer messages.
+func TestWatchDoesNotSignalJoinBacklog(t *testing.T) {
+	cluster := newTestCluster(t, 2, nil)
+	watchClient := func(replica int) *genwatchclient.Client {
+		t.Helper()
+		server := cluster.replicas[replica].httpServer
+		base, err := url.Parse(server.URL)
+		require.NoError(t, err)
+		return genwatchclient.NewClient(
+			base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
+		)
+	}
+	ctx := t.Context()
+	const swarm = "watch-join"
+	channel := "#watch"
+	lead := cluster.newAgent(0, swarm, "lead")
+	api := cluster.newAgent(0, swarm, "api")
+	for _, peer := range []*emulatedAgent{lead, api} {
+		peer.call("join", map[string]any{"channels": []string{channel}})
+	}
+	for i := 1; i <= 22; i++ {
+		lead.send(channel, fmt.Sprintf("backlog message %02d", i), 0)
+	}
+	lead.send("@api", "private follow-up", 0)
+
+	// The old session printed and confirmed the signal without reading.
+	old := watchClient(0)
+	request := &genwatch.CollectPayload{Agent: "api", Limit: 20}
+	result, err := old.Collect()(ctx, request)
+	require.NoError(t, err)
+	delivery, ok := result.(*genwatch.CollectResult).Outcome.AsDelivery()
+	require.True(t, ok)
+	_, err = old.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: "api", Confirmation: delivery.Confirmation})
+	require.NoError(t, err)
+
+	// The new session joins on another daemon. Its preview can show the
+	// latest post, but only the bounded unread section counts as delivery.
+	api = cluster.newAgent(1, swarm, "api")
+	joined := api.call("join", map[string]any{"channels": []string{channel}, "tail": 1})
+	preview, unread, found := strings.Cut(joined, "\n--- unread ---\n")
+	require.True(t, found)
+	assert.Contains(t, preview, "backlog message 22")
+	assert.NotContains(t, preview, "backlog message 01")
+	assert.Contains(t, unread, "private follow-up")
+	assert.Contains(t, unread, "backlog message 01")
+	assert.Contains(t, unread, "backlog message 20")
+	assert.NotContains(t, unread, "backlog message 21")
+	assert.NotContains(t, unread, "backlog message 22")
+	assert.Contains(t, unread, "Call read for more unread messages.")
+
+	client := watchClient(1)
+	result, err = client.Collect()(ctx, request)
+	require.NoError(t, err)
+	_, signalled := result.(*genwatch.CollectResult).Outcome.AsDelivery()
+	assert.False(t, signalled)
+	remaining := api.call("read", map[string]any{})
+	assert.Contains(t, remaining, "backlog message 21")
+	assert.Contains(t, remaining, "backlog message 22")
+	assert.NotContains(t, remaining, "backlog message 20")
+	assert.NotContains(t, remaining, "private follow-up")
+
+	lead.send(channel, "after join", 0)
+	result, err = client.Collect()(ctx, request)
+	require.NoError(t, err)
+	delivery, ok = result.(*genwatch.CollectResult).Outcome.AsDelivery()
+	require.True(t, ok)
+	assert.Equal(t, "#watch: 1 unread. Call read.", delivery.Text)
+}
+
+// TestSignalledButNotReading proves reachability is judged by behaviour: an
+// agent watch signalled over two minutes ago that still has not read shows
+// as signalled but not reading in who, on the sender's notice line, and on
+// the dashboard, until it reads.
+func TestSignalledButNotReading(t *testing.T) {
+	cluster := newTestCluster(t, 1, nil)
+	server := cluster.replicas[0].httpServer
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	client := genwatchclient.NewClient(
+		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
+	)
+	ctx := t.Context()
+	const swarm = "watch-signalled"
+	channel := "#watch"
+	lead := cluster.newAgent(0, swarm, "lead")
+	api := cluster.newAgent(0, swarm, "api")
+	for _, peer := range []*emulatedAgent{lead, api} {
+		peer.call("join", map[string]any{"channels": []string{channel}})
+	}
+	signal := func(text string) {
+		t.Helper()
+		lead.send(channel, text, 0)
+		result, err := client.Collect()(ctx, &genwatch.CollectPayload{Agent: "api", Limit: 20})
+		require.NoError(t, err)
+		delivery, ok := result.(*genwatch.CollectResult).Outcome.AsDelivery()
+		require.True(t, ok)
+		_, err = client.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: "api", Confirmation: delivery.Confirmation})
+		require.NoError(t, err)
+	}
+	signal("@api ping")
+
+	assert.NotContains(t, lead.call("who", map[string]any{}), "signalled but not reading")
+
+	cluster.advanceClock(90 * time.Second)
+	signal("@api another ping")
+	cluster.advanceClock(time.Minute)
+	assert.Contains(t, lead.call("who", map[string]any{}), "@api")
+	assert.Contains(t, lead.call("who", map[string]any{}), "signalled but not reading")
+	view, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
+	apiViewed := false
+	for _, agent := range view.Agents {
+		if agent.Handle == "api" {
+			apiViewed = true
+			require.NotNil(t, agent.WakeProblem)
+			assert.Equal(t, "signalled_not_reading", *agent.WakeProblem)
+		}
+		if agent.Handle == "lead" {
+			require.NotNil(t, agent.WakeProblem)
+			assert.Equal(t, "no_wake_route", *agent.WakeProblem)
+		}
+	}
+	assert.True(t, apiViewed)
+	assert.Contains(t, lead.call("send", map[string]any{"to": channel, "text": "@api again"}),
+		"! signalled but not reading: @api")
+
+	api.call("read", map[string]any{"from": channel})
+	assert.NotContains(t, lead.call("who", map[string]any{}), "signalled but not reading")
+}
+
 // TestWatchConfirmationRequiresDeliveredPositions checks bounds and membership
 // with a real delivery so the stream generation cannot mask a missing guard.
 func TestWatchConfirmationRequiresDeliveredPositions(t *testing.T) {
@@ -146,7 +374,7 @@ func TestWatchConfirmationRequiresDeliveredPositions(t *testing.T) {
 	delivery, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
 	require.True(t, ok)
 	require.Len(t, delivery.Confirmation.Positions, 1)
-	assert.Equal(t, "#watch#1 @lead: first", delivery.Text)
+	assert.Equal(t, "#watch: 1 unread. Call read.", delivery.Text)
 	assert.Equal(t, 1, delivery.Confirmation.Positions[0].Through)
 
 	require.NoError(t, cluster.rdb.HSet(ctx, stateKey, "head:#watch", "2").Err())
@@ -160,9 +388,9 @@ func TestWatchConfirmationRequiresDeliveredPositions(t *testing.T) {
 		through int
 		refused bool
 	}{
-		{name: "skips an unread position", swarm: swarm, target: channel, after: 1, through: 2},
+		{name: "advances announced past the delivered position", swarm: swarm, target: channel, after: 1, through: 2},
 		{name: "passes the published head", swarm: swarm, target: channel, through: 3},
-		{name: "backs up the read position", swarm: swarm, target: channel, after: 1, through: 1, refused: true},
+		{name: "backs up the announced position", swarm: swarm, target: channel, after: 1, through: 1, refused: true},
 		{name: "another swarm", swarm: "elsewhere", target: channel, through: 1, refused: true},
 		{name: "another agent's inbox", swarm: swarm, target: "@lead", through: 1, refused: true},
 	} {
@@ -194,4 +422,7 @@ func TestWatchConfirmationRequiresDeliveredPositions(t *testing.T) {
 	subscribedCursor, err := cluster.rdb.HExists(ctx, stateKey, "cur:api:#watch").Result()
 	require.NoError(t, err)
 	assert.False(t, subscribedCursor, "confirming after leave cannot recreate a removed read position")
+	announced, err := cluster.rdb.HExists(ctx, stateKey, "ann:api:#watch").Result()
+	require.NoError(t, err)
+	assert.False(t, announced, "confirming after leave cannot recreate a removed announced position")
 }

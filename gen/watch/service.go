@@ -21,14 +21,16 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
-// Deliver unread Chorus messages to the command line and mark them read after
-// the command prints them.
+// Signal unread Chorus messages on the command line without marking them read:
+// collect returns one summary line per target, and confirm records that the
+// command printed it. The agent reads the messages with its next read call.
 type Service interface {
-	// Wait for matching messages and return the text to print and the positions to
-	// confirm. Collection leaves the delivery unread.
+	// Wait for matching messages and return the summary lines to print and the
+	// announced positions to confirm. Collection leaves every message unread.
 	Collect(context.Context, *CollectPayload) (res *CollectResult, err error)
-	// Advance the agent’s read positions for messages it printed. Repeating a
-	// confirmation does not move a position backward.
+	// Advance the agent’s announced positions for signals it printed, so a printed
+	// signal does not repeat. Messages stay unread until the agent reads them.
+	// Repeating a confirmation does not move a position backward.
 	Confirm(context.Context, *ConfirmPayload) (err error)
 }
 
@@ -77,7 +79,8 @@ type ConfirmPayload struct {
 }
 
 type OutcomeBranchDelivery struct {
-	// Unread message lines to print.
+	// One summary line per target with unread messages, telling the agent to call
+	// read.
 	Text string
 	// Submit after printing the delivery.
 	Confirmation *WatchConfirmation
@@ -96,7 +99,7 @@ type WatchConfirmation struct {
 type WatchPosition struct {
 	// Channel or direct-message inbox.
 	Target string
-	// Read position from which collection began.
+	// Announced and read position from which collection began.
 	After int
 	// Last delivered sequence in the target.
 	Through int
@@ -156,7 +159,7 @@ func validatejsonWatchConfirmationTransport(value *jsonWatchConfirmationTranspor
 type jsonWatchPositionTransport struct {
 	// Channel or direct-message inbox.
 	Target *string `json:"target"`
-	// Read position from which collection began.
+	// Announced and read position from which collection began.
 	After *watchConfirmationIntTransport `json:"after"`
 	// Last delivered sequence in the target.
 	Through *watchConfirmationIntTransport `json:"through"`
@@ -577,7 +580,7 @@ func validateWatchConfirmationJSONValue3(path string, value any, description str
 		case "after":
 			if err := validateWatchConfirmationJSONValue4(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Read position from which collection began.",
+				typed[key], "Announced and read position from which collection began.",
 			); err != nil {
 				return err
 			}

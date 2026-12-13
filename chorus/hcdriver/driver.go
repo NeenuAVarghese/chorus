@@ -32,8 +32,15 @@ type (
 	// message history or consuming an agent's unread messages.
 	Chorus interface {
 		TouchAgent(ctx context.Context, swarm, handle string) error
-		AgentWakeSequences(ctx context.Context, swarm, handle string) (map[string]int, error)
+		AgentWakePositions(ctx context.Context, swarm, handle string) (map[string]WakePosition, error)
 		WatchSwarm(ctx context.Context, swarm string, changed func()) error
+	}
+
+	// WakePosition reports the agent's read and latest addressed positions in
+	// one conversation. An addressed message stays unread until Read reaches it.
+	WakePosition struct {
+		Read      int
+		Addressed int
 	}
 
 	// managedChorus adds recovery for a bus that accepts the driver's process
@@ -94,6 +101,12 @@ type (
 		shell string
 		// wakes survives reconnection so lost replies cannot cause duplicates.
 		wakes map[string]delivery
+		// pending holds the delay for new unread messages on each terminal.
+		pending map[string]pendingWake
+		// wakeDelay gives an independently resumed watcher time to read.
+		wakeDelay time.Duration
+		// now returns the current time for pending tracking; nil uses time.Now.
+		now func() time.Time
 	}
 
 	// delivery records the last submit attempt that may have typed.
@@ -106,6 +119,19 @@ type (
 		sequences map[string]int
 		// unsupported records a definitely refused done guard on older hc.
 		unsupported bool
+	}
+
+	// pendingWake holds unread targets for the process that can receive them.
+	pendingWake struct {
+		owner   terminalOwner
+		targets map[string]pendingTarget
+	}
+
+	// pendingTarget remembers the first new addressed message observed while
+	// it stays unread. Further messages don't postpone that message's wake.
+	pendingTarget struct {
+		sequence int
+		due      time.Time
 	}
 
 	// terminalOwner identifies the process labeled for a Chorus participant.
@@ -146,6 +172,9 @@ const (
 	// sendTimeout covers hc's default 60s draft wait, 3s quiet period, and
 	// 5s wait for the program to report its next state after submission.
 	sendTimeout = 75 * time.Second
+	// terminalWakeDelay is the time a watcher has to wake the client and let
+	// it read a message before the terminal driver attempts to type a wake.
+	terminalWakeDelay = 30 * time.Second
 )
 
 var (
@@ -169,7 +198,10 @@ var (
 // the owning Chorus server cancels ctx. The caller waits for Run to return
 // before closing bus.
 func Run(ctx context.Context, hc HCClient, bus Chorus, bindings *Bindings, onlineWindow time.Duration) {
-	d := &driver{hc: hc, bus: bus, bindings: bindings, wakes: make(map[string]delivery)}
+	d := &driver{
+		hc: hc, bus: bus, bindings: bindings,
+		wakes: make(map[string]delivery), wakeDelay: terminalWakeDelay,
+	}
 	d.managed, _ = bus.(managedChorus)
 	ticker := time.NewTicker(min(presenceInterval, max(time.Second, onlineWindow/2)))
 	defer ticker.Stop()
@@ -214,6 +246,10 @@ func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) erro
 	retry.Stop()
 	defer retry.Stop()
 	var retrySignal <-chan time.Time
+	wake := time.NewTimer(time.Hour)
+	wake.Stop()
+	defer wake.Stop()
+	var wakeSignal <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -242,20 +278,21 @@ func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) erro
 			}
 			if !attempt.retired && errors.Is(result.err, ErrStatusChanged) {
 				current := inventory.terminals[attempt.terminal.Address]
-				if current.Turn == attempt.terminal.Turn && current.Status != nil &&
-					current.Status.State == attempt.terminal.Status.State {
+				if current.Turn == attempt.terminal.Turn && current.wakeGuard() == attempt.terminal.wakeGuard() {
 					continue
 				}
 			}
 		case <-retrySignal:
 			retrySignal = nil
+		case <-wakeSignal:
+			wakeSignal = nil
 		case <-presence:
 			check := d.managedTerminalCheck()
 			for address, term := range inventory.terminals {
 				if !d.tracked(term) {
 					inventory.remove(address)
 					d.prune(ctx, term)
-					delete(d.wakes, address)
+					d.forgetWake(address)
 					if attempt := inFlight[address]; attempt != nil {
 						attempt.retired = true
 						attempt.cancel()
@@ -267,11 +304,15 @@ func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) erro
 			d.watchSwarms(ctx, &workers, inventory.terminals, swarms, changed)
 		case <-changed:
 		}
+		var earliestWake time.Time
 		for address, term := range inventory.terminals {
 			if _, pending := inFlight[address]; pending {
 				continue
 			}
-			attempt := d.planWake(ctx, term)
+			attempt, due := d.planWake(ctx, term)
+			if !due.IsZero() && (earliestWake.IsZero() || due.Before(earliestWake)) {
+				earliestWake = due
+			}
 			if attempt == nil {
 				continue
 			}
@@ -282,6 +323,13 @@ func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) erro
 			// submitted. Mark the attempt until hc proves otherwise.
 			d.wakes[address] = attempt.current
 			workers.Go(func() { d.sendWake(sendCtx, attempt, results) })
+		}
+		if earliestWake.IsZero() {
+			wake.Stop()
+			wakeSignal = nil
+		} else {
+			wake.Reset(earliestWake.Sub(d.wakeNow()))
+			wakeSignal = wake.C
 		}
 	}
 }
@@ -308,13 +356,13 @@ func (d *driver) applyUpdate(ctx context.Context, inventory *terminalInventory, 
 		if !d.tracked(term) {
 			target.remove(term.Address)
 			d.prune(ctx, term)
-			delete(d.wakes, term.Address)
+			d.forgetWake(term.Address)
 			continue
 		}
 		old, existed := target.put(term)
 		owner := terminalIdentity(term)
 		if last, seen := d.wakes[term.Address]; seen && last.owner != owner {
-			delete(d.wakes, term.Address)
+			d.forgetWake(term.Address)
 		}
 		if !existed || terminalIdentity(old) != owner {
 			d.touch(ctx, term, check)
@@ -324,7 +372,12 @@ func (d *driver) applyUpdate(ctx context.Context, inventory *terminalInventory, 
 		inventory.replace(target.terminals)
 		for address := range d.wakes {
 			if _, ok := inventory.terminals[address]; !ok {
-				delete(d.wakes, address)
+				d.forgetWake(address)
+			}
+		}
+		for address := range d.pending {
+			if _, ok := inventory.terminals[address]; !ok {
+				delete(d.pending, address)
 			}
 		}
 	}
@@ -394,44 +447,96 @@ func (d *driver) managedTerminalCheck() TerminalPresenceCheck {
 	return d.bindings.ManagedTerminalCheck()
 }
 
-// planWake tracks drained targets even while the terminal is working. It
-// returns an attempt only for a guarded status and new unread work.
-func (d *driver) planWake(ctx context.Context, term Terminal) *wakeAttempt {
-	previous, seen := d.wakes[term.Address]
-	canWake := term.Status != nil && (term.Status.State == "idle" || term.Status.State == "done")
-	if !seen && !canWake {
-		return nil
+// forgetWake drops the wake and pending records for one terminal address.
+func (d *driver) forgetWake(address string) {
+	delete(d.wakes, address)
+	delete(d.pending, address)
+}
+
+// wakeNow returns the driver's current time.
+func (d *driver) wakeNow() time.Time {
+	if d.now != nil {
+		return d.now()
 	}
+	return time.Now()
+}
+
+// planWake tracks how long newly addressed messages remain unread. It returns
+// either a wake attempt or the next deadline for this terminal. A working
+// terminal keeps its unread state but waits for an eligible status.
+func (d *driver) planWake(ctx context.Context, term Terminal) (*wakeAttempt, time.Time) {
+	previous, seen := d.wakes[term.Address]
 	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
 	defer cancel()
 	swarm, handle := term.Labels["chorus.swarm"], term.Labels["chorus.handle"]
-	sequences, err := d.bus.AgentWakeSequences(ctx, swarm, handle)
+	positions, err := d.bus.AgentWakePositions(ctx, swarm, handle)
 	if err != nil {
-		recordFailure(ctx, "wake_sequences", err)
-		return nil
+		recordFailure(ctx, "wake_positions", err)
+		return nil, time.Time{}
 	}
-	for target := range previous.sequences {
-		if _, unread := sequences[target]; !unread {
+	for target, sequence := range previous.sequences {
+		if position, unread := positions[target]; !unread || position.Read >= sequence {
 			delete(previous.sequences, target)
 		}
 	}
-	if len(sequences) == 0 || !canWake {
-		return nil
+	owner := terminalIdentity(term)
+	pending := d.pending[term.Address]
+	if pending.owner != owner {
+		pending = pendingWake{owner: owner}
 	}
-	if seen && (previous.turn == term.Turn || !hasNewWake(previous.sequences, sequences)) && !previous.unsupported {
-		return nil
+	for target := range pending.targets {
+		if position, unread := positions[target]; !unread || position.Addressed == previous.sequences[target] {
+			delete(pending.targets, target)
+		}
 	}
-	if seen && previous.unsupported && previous.turn == term.Turn && term.Status.State == "done" {
-		return nil
+	now := d.wakeNow()
+	var due time.Time
+	for target, position := range positions {
+		if position.Addressed == previous.sequences[target] {
+			continue
+		}
+		waiting, tracked := pending.targets[target]
+		if !tracked || position.Read >= waiting.sequence || position.Addressed < waiting.sequence {
+			waiting = pendingTarget{sequence: position.Addressed, due: now.Add(d.wakeDelay)}
+			if pending.targets == nil {
+				pending.targets = make(map[string]pendingTarget)
+			}
+			pending.targets[target] = waiting
+		}
+		if due.IsZero() || waiting.due.Before(due) {
+			due = waiting.due
+		}
+	}
+	if due.IsZero() {
+		delete(d.pending, term.Address)
+		return nil, time.Time{}
+	}
+	if d.pending == nil {
+		d.pending = make(map[string]pendingWake)
+	}
+	d.pending[term.Address] = pending
+	guard := term.wakeGuard()
+	if guard != "" && guard != "idle" && guard != "done" {
+		return nil, time.Time{}
+	}
+	if guard != "" && seen && previous.turn == term.Turn && (!previous.unsupported || guard == "done") {
+		return nil, time.Time{}
+	}
+	if now.Before(due) {
+		return nil, due
+	}
+	sequences := make(map[string]int, len(positions))
+	for target, position := range positions {
+		sequences[target] = position.Addressed
 	}
 	attempt := &wakeAttempt{
 		terminal: term,
-		current:  delivery{owner: terminalIdentity(term), turn: term.Turn, sequences: sequences},
+		current:  delivery{owner: owner, turn: term.Turn, sequences: sequences},
 	}
 	if seen {
 		attempt.prior = &previous
 	}
-	return attempt
+	return attempt, time.Time{}
 }
 
 // sendWake can wait for a draft to clear without stopping sibling wakes or
@@ -443,8 +548,9 @@ func (d *driver) sendWake(ctx context.Context, attempt *wakeAttempt, results cha
 	message := fmt.Sprintf("[Chorus] Unread message(s) waiting in swarm %s for @%s. Call the Chorus read tool with agent %q and respond in Chorus.", swarm, handle, handle)
 	ctx, span := otel.Tracer("goa.design/chorus/hcdriver").Start(ctx, "chorus.hc.send_wake")
 	span.SetAttributes(attribute.String("chorus.swarm", swarm), attribute.String("chorus.agent", handle))
-	err := d.hc.Send(ctx, term.Address, term.Status.State, message)
-	if term.Status.State == "done" && errors.Is(err, ErrGuardUnsupported) && d.bindings != nil {
+	guard := term.wakeGuard()
+	err := d.hc.Send(ctx, term.Address, guard, message)
+	if guard == "done" && errors.Is(err, ErrGuardUnsupported) && d.bindings != nil {
 		// Older Herdr releases cannot enforce done at the point of paste.
 		// Re-read the terminal before submitting with its draft and dialog checks.
 		current, found, readErr := d.bindings.hc.Terminal(ctx, term.Address)
@@ -493,14 +599,13 @@ func terminalIdentity(term Terminal) terminalOwner {
 	return terminalOwner{pid: *term.PID, swarm: term.Labels["chorus.swarm"], handle: term.Labels["chorus.handle"]}
 }
 
-// hasNewWake compares sequences only within the stream that assigned them.
-func hasNewWake(previous, current map[string]int) bool {
-	for target, seq := range current {
-		if previous[target] != seq {
-			return true
-		}
+// wakeGuard returns the state Herdr checks before it pastes. A program
+// that provides no state still uses Herdr's draft and dialog checks.
+func (t Terminal) wakeGuard() string {
+	if t.Status == nil {
+		return ""
 	}
-	return false
+	return t.Status.State
 }
 
 // tracked accepts only local terminals whose labels name Chorus participants.

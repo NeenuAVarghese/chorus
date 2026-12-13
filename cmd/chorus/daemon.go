@@ -417,13 +417,13 @@ func runWatch(args []string, out io.Writer) error {
 				}
 				return fmt.Errorf("write watch output: %w", err)
 			}
-			// Finish confirming a printed delivery even if its reader closes now.
+			// Keep the printed signal from repeating even if the reader closes.
 			if err := confirmWatch(sigCtx, parsedURL, &genwatch.ConfirmPayload{
 				Agent:        agent,
 				Confirmation: delivery.Confirmation,
 			}); err != nil {
 				return fmt.Errorf(
-					"warning: messages were printed but read positions could not be confirmed (%w); the next watch may repeat them",
+					"warning: the watch signal printed but could not be confirmed (%w); the next watch may repeat it",
 					err,
 				)
 			}

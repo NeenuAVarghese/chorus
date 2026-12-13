@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/goadesign/chorus/chorus"
+	"github.com/goadesign/chorus/chorus/hcdriver"
 	genchorus "github.com/goadesign/chorus/gen/chorus"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
@@ -35,7 +36,9 @@ type (
 			Channels          []string `json:"channels"`
 			Watching          bool     `json:"watching_on_this_server"`
 			TerminalAvailable bool     `json:"terminal_available"`
-			LastSeen          int64    `json:"last_seen_unix"`
+			// WakeProblem explains why the agent may miss a call.
+			WakeProblem *string `json:"wake_problem,omitempty"`
+			LastSeen    int64   `json:"last_seen_unix"`
 			// UnreadMentions counts the channel messages addressed to the
 			// agent that it has not read; OldestUnreadMentionMs is when the
 			// oldest was sent, and nil when there is none.
@@ -326,23 +329,23 @@ func TestTerminalActivity(t *testing.T) {
 	worker.call("join", map[string]any{"channels": []string{"#work"}})
 	writer.call("join", map[string]any{"channels": []string{"#work"}})
 	writer.send("#work", "passive channel update", 0)
-	sequences, err := svc.AgentWakeSequences(ctx, swarm, "worker")
+	positions, err := svc.AgentWakePositions(ctx, swarm, "worker")
 	require.NoError(t, err)
-	assert.Empty(t, sequences)
+	assert.Empty(t, positions)
 
 	writer.send("#work", "ready for @worker", 0)
-	sequences, err = svc.AgentWakeSequences(ctx, swarm, "worker")
+	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"#work": 2}, sequences)
+	assert.Equal(t, map[string]hcdriver.WakePosition{"#work": {Addressed: 2}}, positions)
 	assert.Contains(t, worker.call("read", map[string]any{"mentions_only": true}), "passive channel update")
-	sequences, err = svc.AgentWakeSequences(ctx, swarm, "worker")
+	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
 	require.NoError(t, err)
-	assert.Empty(t, sequences)
+	assert.Empty(t, positions)
 
 	writer.send("@worker", "direct assignment", 0)
-	sequences, err = svc.AgentWakeSequences(ctx, swarm, "worker")
+	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"@worker": 1}, sequences)
+	assert.Equal(t, map[string]hcdriver.WakePosition{"@worker": {Addressed: 1}}, positions)
 
 	cluster.advanceClock(4 * time.Minute)
 	require.NoError(t, svc.TouchAgent(ctx, swarm, "worker"))

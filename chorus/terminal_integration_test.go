@@ -65,7 +65,8 @@ func TestAssignedTerminalCanReplaceItsWatch(t *testing.T) {
 	join := map[string]any{"channels": []string{"#work"}}
 	peer.call("join", join)
 	client.Transport = claimedTerminalTransport{RoundTripper: underlying, address: "t1"}
-	api.call("join", join)
+	assert.Contains(t, api.call("join", join),
+		"Chorus types into this terminal when a message waits for you; finish your turn when idle.")
 	base, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	collect := func(address string) goa.Endpoint {
@@ -135,7 +136,8 @@ func TestAssignedTerminalCanReplaceItsWatch(t *testing.T) {
 	}
 	select {
 	case message := <-newDelivery:
-		assert.Contains(t, message, "Reply for the replacement")
+		assert.Contains(t, message, "@api: 1 unread. Call read.")
+		assert.Contains(t, api.call("read", map[string]any{}), "Reply for the replacement")
 	default:
 		t.Fatal("replacement read returned without the reply")
 	}
@@ -281,7 +283,7 @@ func TestAssignedTerminalTakesOverUnverifiedWait(t *testing.T) {
 			}
 			select {
 			case text := <-delivered:
-				assert.Contains(t, text, "Only the replacement should read this")
+				assert.Contains(t, text, "@api: 1 unread. Call read.")
 				assert.NotContains(t, text, "Selected before takeover")
 			default:
 				t.Fatal("the replacement returned with no delivery")
@@ -357,7 +359,7 @@ func TestInheritedTerminalIDKeepsWorking(t *testing.T) {
 			}
 			select {
 			case text := <-deliveries:
-				assert.Contains(t, text, "Reply for the editor")
+				assert.Contains(t, text, "@api: 1 unread. Call read.")
 			default:
 				t.Fatal("the editor received no delivery")
 			}
@@ -436,8 +438,16 @@ func TestTerminalClaimsFollowMCPMembership(t *testing.T) {
 	api := cluster.newAgent(0, swarm, "api")
 	join := map[string]any{"channels": []string{"#work", "#other"}}
 	selectTerminal("t1")
-	assert.Contains(t, api.call("join", join), "joined #work")
+	result := api.call("join", join)
+	assert.Contains(t, result, "joined #work")
+	assert.Contains(t, result, "Chorus types into this terminal")
 	assert.Equal(t, map[string]string{"chorus.swarm": swarm, "chorus.handle": "api", "chorus.bound": "11"}, labels("t1"))
+
+	// An attached client can have an inherited address that Herdr no longer
+	// recognizes. It must not get wake instructions for the owner in t1.
+	selectTerminal("t9")
+	assert.Contains(t, api.call("join", join), "Chorus can't type into this session.")
+	assert.Equal(t, "api", labels("t1")["chorus.handle"])
 
 	selectTerminal("t2")
 	api.callExpectingError("join", join)
@@ -645,7 +655,7 @@ func TestRecoveredFinalLeaveReleasesTerminal(t *testing.T) {
 // client so tests can attach the claiming terminal to the collection request.
 func collectForTerminal(t *testing.T, base string, client *http.Client) (int, string) {
 	t.Helper()
-	response, err := client.Post(base+"/watch/collect", "application/json",
+	response, err := client.Post(base+"/watch/signal/collect", "application/json",
 		strings.NewReader(`{"agent":"api","wait_sec":0,"limit":20,"mentions_only":true}`))
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, response.Body.Close()) }()

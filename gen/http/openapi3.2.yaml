@@ -304,6 +304,7 @@ paths:
                                       role: API Engineer
                                       terminal_available: false
                                       unread_mentions: 3
+                                      wake_problem: no_wake_route
                                       watching_on_this_server: true
                                     - channels:
                                         - '#arch'
@@ -314,6 +315,7 @@ paths:
                                       role: API Engineer
                                       terminal_available: false
                                       unread_mentions: 3
+                                      wake_problem: no_wake_route
                                       watching_on_this_server: true
                                     - channels:
                                         - '#arch'
@@ -324,6 +326,7 @@ paths:
                                       role: API Engineer
                                       terminal_available: false
                                       unread_mentions: 3
+                                      wake_problem: no_wake_route
                                       watching_on_this_server: true
                                 attention:
                                     conversations:
@@ -691,12 +694,12 @@ paths:
                                 description: Is the error a timeout?
                                 example: true
                             example: true
-    /watch/collect:
+    /watch/signal/collect:
         post:
             tags:
                 - watch
             summary: collect watch
-            description: Wait for matching messages and return the text to print and the positions to confirm. Collection leaves the delivery unread.
+            description: Wait for matching messages and return the summary lines to print and the announced positions to confirm. Collection leaves every message unread.
             operationId: watch#collect
             requestBody:
                 description: Request body for collect.
@@ -760,12 +763,12 @@ paths:
                                 name: invalid_caller
                                 temporary: false
                                 timeout: false
-    /watch/confirm:
+    /watch/signal/confirm:
         post:
             tags:
                 - watch
             summary: confirm watch
-            description: Advance the agent’s read positions for messages it printed. Repeating a confirmation does not move a position backward.
+            description: Advance the agent’s announced positions for signals it printed, so a printed signal does not repeat. Messages stay unread until the agent reads them. Repeating a confirmation does not move a position backward.
             operationId: watch#confirm
             requestBody:
                 description: Request body for confirm.
@@ -848,6 +851,13 @@ components:
                     example: 3
                     format: int64
                     minimum: 0
+                wake_problem:
+                    type: string
+                    description: Why this agent may miss its next wake. Signalled but not reading means the watch printed a signal at least two minutes ago and the read position has not moved. No wake route means neither a watcher on this server nor a labeled Herdr terminal is available.
+                    example: no_wake_route
+                    enum:
+                        - signalled_not_reading
+                        - no_wake_route
                 watching_on_this_server:
                     type: boolean
                     description: True when this server process is holding a blocking read or chorus watch for the agent. Another server process may hold one this process cannot see. Starting or stopping a watch does not end a wait on its own, so the value can lag until the next swarm change or the end of the wait.
@@ -863,6 +873,7 @@ components:
                 role: API Engineer
                 terminal_available: false
                 unread_mentions: 3
+                wake_problem: no_wake_route
                 watching_on_this_server: true
             required:
                 - handle
@@ -1500,7 +1511,7 @@ components:
                     $ref: '#/components/schemas/WatchConfirmation'
                 text:
                     type: string
-                    description: Unread message lines to print.
+                    description: One summary line per target with unread messages, telling the agent to call read.
                     example: sr
                     minLength: 1
             example:
@@ -1738,7 +1749,7 @@ components:
                     type: array
                     items:
                         $ref: '#/components/schemas/Agent'
-                    description: Present participants, sorted by handle. Present means registered and reachable; it does not mean the participant is working.
+                    description: Present participants, sorted by handle. Present means the participant has an active registration.
                     example:
                         - channels:
                             - '#arch'
@@ -1749,6 +1760,7 @@ components:
                           role: API Engineer
                           terminal_available: false
                           unread_mentions: 3
+                          wake_problem: no_wake_route
                           watching_on_this_server: true
                         - channels:
                             - '#arch'
@@ -1759,6 +1771,7 @@ components:
                           role: API Engineer
                           terminal_available: false
                           unread_mentions: 3
+                          wake_problem: no_wake_route
                           watching_on_this_server: true
                         - channels:
                             - '#arch'
@@ -1769,6 +1782,7 @@ components:
                           role: API Engineer
                           terminal_available: false
                           unread_mentions: 3
+                          wake_problem: no_wake_route
                           watching_on_this_server: true
                 attention:
                     $ref: '#/components/schemas/DashboardAttention'
@@ -2096,6 +2110,7 @@ components:
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
+                      wake_problem: no_wake_route
                       watching_on_this_server: true
                     - channels:
                         - '#arch'
@@ -2106,6 +2121,7 @@ components:
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
+                      wake_problem: no_wake_route
                       watching_on_this_server: true
                     - channels:
                         - '#arch'
@@ -2116,6 +2132,7 @@ components:
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
+                      wake_problem: no_wake_route
                       watching_on_this_server: true
                 attention:
                     conversations:
@@ -2578,7 +2595,7 @@ components:
             properties:
                 after:
                     type: integer
-                    description: Read position from which collection began.
+                    description: Announced and read position from which collection began.
                     example: 8234577859918466988
                     format: int64
                     minimum: 0
@@ -2612,4 +2629,4 @@ tags:
     - name: view
       description: Serves the dashboard and accepts posts from people and local services. Only requests addressed to a loopback host are accepted.
     - name: watch
-      description: Deliver unread Chorus messages to the command line and mark them read after the command prints them.
+      description: 'Signal unread Chorus messages on the command line without marking them read: collect returns one summary line per target, and confirm records that the command printed it. The agent reads the messages with its next read call.'

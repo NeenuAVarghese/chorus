@@ -17,6 +17,16 @@ import (
 // terminalContextKey stores the terminal address accepted by the HTTP server.
 type terminalContextKey struct{}
 
+// terminalClaim records what Herdr verified for the terminal making the call.
+type terminalClaim struct {
+	// assigned identifies the launcher's exact process when one was assigned.
+	assigned *hcdriver.AssignedTerminal
+	// labeled means Chorus can address a wake to this calling terminal.
+	labeled bool
+	// unavailable leaves a blocking watch eligible to verify its owner later.
+	unavailable bool
+}
+
 // watchProgram holds the local terminal identity for one blocking request.
 // When Herdr is temporarily unreachable, the wait can discover its owner later.
 type watchProgram struct {
@@ -72,23 +82,28 @@ func requestTerminal(ctx context.Context) string {
 	return address
 }
 
-// bindTerminal delegates an accepted local claim to Herdr. The middle result
-// distinguishes an unavailable Herdr from a verified ordinary terminal. An
-// inherited address that no longer resolves is ordinary. The caller holds the
-// participant lease while Herdr can apply labels.
+// bindTerminal asks Herdr to verify and, when allowed, label the calling
+// terminal. The caller holds the participant lease while Herdr applies labels.
 func (s *Service) bindTerminal(
 	ctx context.Context, swarm, handle string,
-) (*hcdriver.AssignedTerminal, bool, error) {
+) (terminalClaim, error) {
 	address := requestTerminal(ctx)
 	if s.terminalBindings == nil || address == "" {
-		return nil, false, nil
+		return terminalClaim{}, nil
 	}
 	ctx, span := s.tracer.Start(ctx, "chorus.hc.bind")
-	owner, err := s.terminalBindings.Claim(ctx, address, swarm, handle)
+	owner, labeled, err := s.terminalBindings.Claim(ctx, address, swarm, handle)
 	if refusal := finishTerminalClaim(span, err); refusal != nil {
-		return nil, false, refusal
+		return terminalClaim{}, refusal
 	}
-	return owner, err != nil, nil
+	return terminalClaim{assigned: owner, labeled: labeled, unavailable: err != nil}, nil
+}
+
+// hasLabeledTerminal reports whether a labeled terminal Chorus can type a
+// wake message into exists for handle in swarm. Without a terminal driver
+// the answer is always false.
+func (s *Service) hasLabeledTerminal(swarm, handle string) bool {
+	return s.terminalBindings != nil && s.terminalBindings.HasLabeledTerminal(swarm, handle)
 }
 
 // checkTerminalLeave protects the live terminal's subscription from another
@@ -121,16 +136,16 @@ func (s *Service) resolveTerminalAgent(
 	if err != nil {
 		return nil, nil, err
 	}
-	owner, unavailable, err := s.bindTerminal(ctx, sw.name, handle)
+	claim, err := s.bindTerminal(ctx, sw.name, handle)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !blocking || owner == nil && !unavailable {
+	if !blocking || claim.assigned == nil && !claim.unavailable {
 		return sw, nil, nil
 	}
 	program := &watchProgram{}
-	if owner != nil {
-		program.bound.Store(owner)
+	if claim.assigned != nil {
+		program.bound.Store(claim.assigned)
 	} else {
 		program.retry = func(ctx context.Context) (*hcdriver.AssignedTerminal, bool, error) {
 			return s.retryWatchProgram(ctx, sw, handle)
@@ -156,7 +171,8 @@ func (s *Service) retryWatchProgram(
 	if current.name != swarm.name {
 		return nil, false, errWatchProgramEnded
 	}
-	return s.bindTerminal(ctx, swarm.name, handle)
+	claim, err := s.bindTerminal(ctx, swarm.name, handle)
+	return claim.assigned, claim.unavailable, err
 }
 
 // releaseTerminal cleans up daemon-made bindings after a final departure is

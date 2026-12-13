@@ -3140,10 +3140,12 @@ test('the roster keeps unread mentions visible and folds other departed agents',
       {
         handle: 'api', role: 'API Engineer', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: nowUnix - 180,
         watching_on_this_server: false, unread_mentions: 1, oldest_unread_mention_ms: now - 14 * 60000,
+        wake_problem: 'no_wake_route',
       },
       {
         handle: 'db', role: 'Database Specialist', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: nowUnix,
         watching_on_this_server: true, unread_mentions: 3, oldest_unread_mention_ms: now - 2 * 3600000,
+        wake_problem: 'signalled_not_reading',
       },
       {
         handle: 'lead', role: 'Tech Lead', model: 'claude-sonnet-4-6', channels: ['#passkeys'], last_seen_unix: nowUnix,
@@ -3180,14 +3182,14 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   const status = (row) => row.querySelector('.team-status').getAttribute('title');
   assert.deepEqual(handles(), ['@api', '@db', '@lead', '@aux']);
   assert.deepEqual(rows.map((row) => row.classList.contains('is-departed')), [false, false, false, true]);
-  // A row has one short line; its title and the card give the full sentence.
-  assert.deepEqual(lines(rows[0]), ['1 unread mention · 14m']);
-  assert.deepEqual(lines(rows[1]), ['3 unread mentions · 2h']);
+  // The wake diagnosis stays visible beside the unread count's own line.
+  assert.deepEqual(lines(rows[0]), ['1 unread mention · 14m', 'no watcher or labeled terminal']);
+  assert.deepEqual(lines(rows[1]), ['3 unread mentions · 2h', 'signalled but not reading']);
   assert.equal(rows[1].querySelector('.team-role').getAttribute('title'), '3 unread mentions · oldest 2h ago');
   assert.deepEqual(lines(rows[2]), ['Tech Lead']);
   assert.deepEqual(lines(rows[3]), ['expired · last seen 8h ago', '6 unread mentions · 7h']);
-  assert.equal(status(rows[0]), 'Present · registered and reachable');
-  assert.equal(status(rows[1]), 'Present · listening for messages');
+  assert.equal(status(rows[0]), 'Present · registered · no watcher or labeled terminal');
+  assert.equal(status(rows[1]), 'Present · listening for messages · signalled but not reading');
   assert.equal(status(rows[3]), 'Not present (expired)');
   assert.equal(toggle().textContent, '1 gone');
   assert.equal(toggle().getAttribute('aria-expanded'), 'false');
@@ -3210,7 +3212,7 @@ test('the roster keeps unread mentions visible and folds other departed agents',
     return Object.fromEntries(terms.map((term, i) => [term, values[i]]));
   };
   await h.byId.get('team-list').querySelector('[data-focus-key="team:api"]').click();
-  assert.equal(facts().Status, 'Present · registered and reachable · last seen 3m ago');
+  assert.equal(facts().Status, 'Present · registered · last seen 3m ago · no watcher or labeled terminal');
   assert.equal(facts()['Not read'], '1 unread mention · 14m ago');
   await h.byId.get('team-list').querySelector('[data-focus-key="team:lead"]').click();
   assert.equal(facts().Status, 'Present · listening for messages');
@@ -3230,7 +3232,7 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   elapsed = 60000;
   h.answerUnchanged();
   await h.flush();
-  assert.deepEqual(lines(teamRows()[0]), ['1 unread mention · 15m']);
+  assert.deepEqual(lines(teamRows()[0]), ['1 unread mention · 15m', 'no watcher or labeled terminal']);
   assert.deepEqual(lines(teamRows()[4]), ['left · last seen 23m ago']);
   assert.equal(facts().Status, 'Not present (left) · last seen 23m ago', 'the open card follows');
   assert.equal(toggle().getAttribute('aria-expanded'), 'true', 'a poll preserves the disclosure');

@@ -88,12 +88,13 @@ func TestManagedPresenceSurvivesSweepBeforeDriver(t *testing.T) {
 					assert.Equal(t, 1, agent.UnreadMentions)
 				}
 			}
-			leadWake, err := fresh.svc.AgentWakeSequences(t.Context(), swarm, "lead")
+			leadWake, err := fresh.svc.AgentWakePositions(t.Context(), swarm, "lead")
 			require.NoError(t, err)
 			assert.Empty(t, leadWake, "recovery did not wake the pin author about an expiry")
-			apiWake, err := fresh.svc.AgentWakeSequences(t.Context(), swarm, "api")
+			apiWake, err := fresh.svc.AgentWakePositions(t.Context(), swarm, "api")
 			require.NoError(t, err)
-			assert.Equal(t, map[string]int{"#work": 2}, apiWake, "the original unread mention still wakes the agent")
+			assert.Equal(t, map[string]hcdriver.WakePosition{"#work": {Read: 1, Addressed: 2}}, apiWake,
+				"the original unread mention still wakes the agent")
 			newAPI := c.newAgent(1, swarm, "api")
 			assert.Equal(t, "#work#2 @lead: @api please check the cursor", newAPI.call("read", map[string]any{}))
 		})
@@ -195,9 +196,10 @@ func TestManagedPresenceFinishesAnInterruptedLeave(t *testing.T) {
 			}
 			fresh.svc.CheckDepartures(t.Context())
 			view, _ := getView(t, base, swarm, "", 0, http.StatusOK)
-			wakes, err := fresh.svc.AgentWakeSequences(t.Context(), swarm, "lead")
+			wakes, err := fresh.svc.AgentWakePositions(t.Context(), swarm, "lead")
 			require.NoError(t, err)
-			assert.Equal(t, map[string]int{"#work": 2}, wakes)
+			assert.Len(t, wakes, 1)
+			assert.Equal(t, 2, wakes["#work"].Addressed)
 			for _, ch := range view.Channels {
 				if ch.Name == "#other" {
 					assert.Len(t, ch.Messages, 1, "no expiry in the channel api did not leave")
@@ -246,9 +248,10 @@ func TestManagedPresenceWaitsForAnInterruptedExpiry(t *testing.T) {
 	assert.Equal(t, "api", view.Departed[0].Handle)
 
 	fresh.svc.CheckDepartures(t.Context())
-	wakes, err := fresh.svc.AgentWakeSequences(t.Context(), swarm, "lead")
+	wakes, err := fresh.svc.AgentWakePositions(t.Context(), swarm, "lead")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"#work": 2}, wakes, "the interrupted notice still wakes the lead")
+	assert.Len(t, wakes, 1)
+	assert.Equal(t, 2, wakes["#work"].Addressed, "the interrupted notice still wakes the lead")
 	require.NoError(t, fresh.svc.TouchManagedAgent(t.Context(), swarm, "api", inventory.bindings.ManagedTerminalCheck()))
 	view, _ = getView(t, base, swarm, "", 0, http.StatusOK)
 	assert.Empty(t, view.Departed)

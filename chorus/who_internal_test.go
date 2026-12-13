@@ -48,7 +48,7 @@ func TestDirectoryLayout(t *testing.T) {
 
 	want := strings.Join([]string{
 		"me: @lead (Tech Lead)",
-		"present (registered, reachable):",
+		"present (registered):",
 		"@api (API Engineer) [1 unread mention, 14m ago]",
 		"@db (Database Specialist) [3 unread mentions, oldest 2h ago]",
 		"@lead (Tech Lead)",

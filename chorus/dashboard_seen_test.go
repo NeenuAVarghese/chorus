@@ -18,6 +18,7 @@ import (
 	"goa.design/pulse/streaming/options"
 
 	"github.com/goadesign/chorus/chorus"
+	"github.com/goadesign/chorus/chorus/hcdriver"
 	genviewsrv "github.com/goadesign/chorus/gen/http/view/server"
 )
 
@@ -213,10 +214,10 @@ func TestDashboardSeenUpdatesAnAlreadyWaitingReplica(t *testing.T) {
 	initial, etag := scopedDashboardView(t, second, swarm, viewer, "", http.StatusOK)
 	require.Len(t, initial.Conversations, 1)
 	ctx := t.Context()
-	readerWake, err := c.replicas[0].svc.AgentWakeSequences(ctx, swarm, "reader")
+	readerWake, err := c.replicas[0].svc.AgentWakePositions(ctx, swarm, "reader")
 	require.NoError(t, err)
-	require.Equal(t, map[string]int{"#review": message.seq}, readerWake)
-	idleWake, err := c.replicas[0].svc.AgentWakeSequences(ctx, swarm, "idle")
+	require.Equal(t, map[string]hcdriver.WakePosition{"#review": {Addressed: message.seq}}, readerWake)
+	idleWake, err := c.replicas[0].svc.AgentWakePositions(ctx, swarm, "idle")
 	require.NoError(t, err)
 	require.Empty(t, idleWake)
 
@@ -275,8 +276,8 @@ func TestDashboardSeenUpdatesAnAlreadyWaitingReplica(t *testing.T) {
 	require.Equal(t, http.StatusOK, afterGap.StatusCode)
 	assert.Equal(t, result.response.Header.Get("ETag"), afterGap.Header.Get("ETag"))
 
-	for handle, previous := range map[string]map[string]int{"reader": readerWake, "idle": idleWake} {
-		wake, err := c.replicas[1].svc.AgentWakeSequences(ctx, swarm, handle)
+	for handle, previous := range map[string]map[string]hcdriver.WakePosition{"reader": readerWake, "idle": idleWake} {
+		wake, err := c.replicas[1].svc.AgentWakePositions(ctx, swarm, handle)
 		require.NoError(t, err)
 		assert.Equal(t, previous, wake, handle)
 	}
