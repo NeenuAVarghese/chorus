@@ -233,12 +233,32 @@ func TestUnreportedTerminalReminderNeedsUnwatchedPost(t *testing.T) {
 
 	entry, err := c.rdb.HGet(ctx, key, "unwatched:"+channel).Result()
 	require.NoError(t, err)
-	_, sequence, ok := strings.Cut(entry, ":")
+	post, general, ok := strings.Cut(entry, "|")
+	require.True(t, ok)
+	_, sequence, ok := strings.Cut(post, ":")
+	require.True(t, ok)
+	_, generalSequence, ok := strings.Cut(general, ":")
 	require.True(t, ok)
 	now, err := c.rdb.Time(ctx).Result()
 	require.NoError(t, err)
-	require.NoError(t, c.rdb.HSet(ctx, key, "unwatched:"+channel, fmt.Sprintf("%d:%s", now.Add(-time.Second).UnixMilli(), sequence),
+	aged := fmt.Sprintf("%d:%s|%s", now.Add(-time.Second).UnixMilli(), sequence, general)
+	require.NoError(t, c.rdb.HSet(ctx, key, "unwatched:"+channel, aged,
 		"until", now.Add(-31*time.Second).UnixMilli()).Err())
+
+	// A downgraded daemon can recreate the channel and reuse its sequence
+	// while leaving the old unwatched entry. Do this after the replica reads
+	// the old record but before it claims the reminder.
+	beforeNextRedisCommand(c, "claim", func() {
+		require.NoError(t, c.rdb.HSet(ctx, key, channel, "1:"+generalSequence).Err())
+	})
+	claim, err = primary.svc.ClaimWatchReminder(ctx, swarm, agent, false)
+	require.NoError(t, err)
+	assert.Empty(t, claim, "the claim must still belong to the original entry")
+	unreported, err = secondary.svc.WatchReminder(ctx, swarm, agent, false)
+	require.NoError(t, err)
+	assert.True(t, unreported.Due.IsZero(), "a reused sequence cannot replace the original entry")
+
+	require.NoError(t, c.rdb.HSet(ctx, key, channel, general).Err())
 	claim, err = primary.svc.ClaimWatchReminder(ctx, swarm, agent, false)
 	require.NoError(t, err)
 	require.NotEmpty(t, claim)

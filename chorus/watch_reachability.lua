@@ -2,8 +2,9 @@
 -- possible reminder claim, and each conversation that still needs a watch.
 -- A conversation's value holds the deadline and the first publication
 -- sequence. Zero defers the deadline until the current wait ends or expires.
--- An unwatched entry gives programs without reported status a deadline only
--- when work arrived without a watch.
+-- An unwatched entry records the first post without a watch and the exact
+-- general entry it belongs to. An older server can leave the unwatched entry
+-- behind on departure, and a recreated channel can reuse sequence numbers.
 local key, events = KEYS[1], KEYS[2]
 local op, lifetime, grace, retention = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4]
 local clock = redis.call('TIME')
@@ -39,11 +40,17 @@ end
 if op == 'address' then
     local due = now + grace
     if watching then due = 0 end
-    local added = redis.call('HSETNX', key, first, due .. ':' .. second)
+    local entry = due .. ':' .. second
+    local added = redis.call('HSETNX', key, first, entry)
     local unwatched = 'unwatched:' .. first
     if added == 1 then redis.call('HDEL', key, unwatched) end
     if not watching then
-        added = added + redis.call('HSETNX', key, unwatched, due .. ':' .. second)
+        local general = redis.call('HGET', key, first)
+        local existing = redis.call('HGET', key, unwatched)
+        if not existing or string.match(existing, '|(.+)$') ~= general then
+            redis.call('HSET', key, unwatched, entry .. '|' .. general)
+            added = 1
+        end
     end
     if added == 0 then return 0 end
     redis.call('HSETNX', key, 'gap', third)
@@ -77,10 +84,8 @@ if op == 'claim' then
     local entry = redis.call('HGET', key, first)
     if not entry or entry ~= second then return 0 end
     local target = string.match(first, '^unwatched:(.+)$')
-    if target then
-        local general = redis.call('HGET', key, target)
-        if not general or tonumber(string.match(entry, ':(%d+)$')) <
-            tonumber(string.match(general, ':(%d+)$')) then return 0 end
+    if target and string.match(entry, '|(.+)$') ~= redis.call('HGET', key, target) then
+        return 0
     end
     local due = tonumber(string.match(entry, '^(%d+):'))
     if due == 0 then due = expires + grace end

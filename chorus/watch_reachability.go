@@ -155,14 +155,17 @@ func (s *swarmHandle) observeWatch(
 		if !strings.HasPrefix(target, "@") && !strings.HasPrefix(target, "#") {
 			continue
 		}
-		due, sequence, _ := strings.Cut(entry, ":")
+		deadlineAndSequence := entry
 		if unwatched {
-			// An older server can remove the general field on leave.
-			_, firstSequence, found := strings.Cut(raw[target], ":")
-			if !found || parseSeq(sequence) < parseSeq(firstSequence) {
+			// The channel may have been recreated after an older server
+			// removed the general entry and left this one behind.
+			post, general, found := strings.Cut(entry, "|")
+			if !found || general != raw[target] {
 				continue
 			}
+			deadlineAndSequence = post
 		}
+		due, sequence, _ := strings.Cut(deadlineAndSequence, ":")
 		head, _ := s.state.Get(headMapKey(target))
 		if parseSeq(head) < parseSeq(sequence) {
 			continue
