@@ -16,12 +16,10 @@ import (
 	"time"
 
 	"github.com/goadesign/chorus/chorus"
-	"github.com/goadesign/chorus/chorus/hcdriver"
 	genchorus "github.com/goadesign/chorus/gen/chorus"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"goa.design/pulse/rmap"
 )
 
 type (
@@ -316,74 +314,6 @@ func TestLocalMessageRejectsRemotePeer(t *testing.T) {
 	resp := httptest.NewRecorder()
 	handler.ServeHTTP(resp, req)
 	assert.Equal(t, http.StatusForbidden, resp.Code)
-}
-
-// TestTerminalActivity verifies presence and wake facts without reading a
-// message stream or advancing any read position on the terminal's behalf.
-func TestTerminalActivity(t *testing.T) {
-	cluster := newTestCluster(t, 1, nil)
-	svc := cluster.replicas[0].svc
-	ctx := t.Context()
-	const swarm = "terminal"
-	worker := cluster.newAgent(0, swarm, "worker")
-	writer := cluster.newAgent(0, swarm, "writer")
-	worker.call("join", map[string]any{"channels": []string{"#work"}})
-	writer.call("join", map[string]any{"channels": []string{"#work"}})
-	writer.send("#work", "passive channel update", 0)
-	positions, err := svc.AgentWakePositions(ctx, swarm, "worker")
-	require.NoError(t, err)
-	assert.Equal(t, hcdriver.WakePosition{}, positions["#work"])
-
-	writer.send("#work", "ready for @worker", 0)
-	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
-	require.NoError(t, err)
-	assert.Equal(t, hcdriver.WakePosition{Addressed: 2}, positions["#work"])
-
-	// A publisher records the mention of #3 before it advances the head.
-	// The driver still needs the saved cursor while the head is at #2.
-	state, err := rmap.Join(ctx, "chorus:"+swarm+":state", cluster.rdb)
-	require.NoError(t, err)
-	t.Cleanup(state.Close)
-	_, err = state.SetAndWait(ctx, "mention:worker:#work", "3")
-	require.NoError(t, err)
-	require.EventuallyWithT(t, func(t *assert.CollectT) {
-		observed, err := svc.AgentWakePositions(ctx, swarm, "worker")
-		assert.NoError(t, err)
-		assert.Contains(t, observed, "#work", "an uncommitted mention must not remove the saved cursor")
-		assert.Zero(t, observed["#work"].Addressed, "an uncommitted mention cannot wake a terminal")
-	}, time.Second, 10*time.Millisecond)
-	writer.send("#work", "next for @worker", 0)
-	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
-	require.NoError(t, err)
-	assert.Equal(t, hcdriver.WakePosition{Addressed: 3}, positions["#work"])
-	assert.Contains(t, worker.call("read", map[string]any{"mentions_only": true}), "passive channel update")
-	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
-	require.NoError(t, err)
-	assert.Equal(t, hcdriver.WakePosition{Read: 3}, positions["#work"])
-
-	writer.send("@worker", "direct assignment", 0)
-	positions, err = svc.AgentWakePositions(ctx, swarm, "worker")
-	require.NoError(t, err)
-	assert.Equal(t, hcdriver.WakePosition{Addressed: 1}, positions["@worker"])
-
-	cluster.advanceClock(4 * time.Minute)
-	require.NoError(t, svc.TouchAgent(ctx, swarm, "worker"))
-	base := cluster.replicas[0].httpServer.URL
-	assert.Eventually(t, func() bool {
-		view, _ := getView(t, base, swarm, "", 0, http.StatusOK)
-		for _, participant := range view.Agents {
-			if participant.Handle == "worker" {
-				return participant.LastSeen == cluster.currentTime().Unix()
-			}
-		}
-		return false
-	}, time.Second, 5*time.Millisecond)
-	cluster.advanceClock(2 * time.Minute)
-	require.NoError(t, svc.TouchAgent(ctx, "other", "worker"))
-	require.NoError(t, svc.TouchAgent(ctx, swarm, "never-joined"))
-	view, _ := getView(t, base, swarm, "", 0, http.StatusOK)
-	require.Len(t, view.Agents, 1)
-	assert.Equal(t, "worker", view.Agents[0].Handle)
 }
 
 // TestExpiredProfileCannotRemoveNewBinding verifies that pruning a participant

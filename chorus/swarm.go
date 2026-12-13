@@ -48,10 +48,6 @@ type (
 		clock func() time.Time
 		// onLeft lets the daemon release a terminal after a final leave is saved.
 		onLeft func(context.Context, string, string)
-		// labeledTerminal reports whether a labeled terminal Chorus can type
-		// into exists for the handle in this swarm. Nil when no terminal
-		// driver is configured.
-		labeledTerminal func(swarm, handle string) bool
 		// watchMu guards watching.
 		watchMu sync.Mutex
 		// watching tracks agent handles with an active blocking watch on this swarm handle.
@@ -147,6 +143,8 @@ type (
 		lastSeen time.Time
 		// wakeProblem reports why a present agent may miss its next wake.
 		wakeProblem string
+		// watchRemaining is the remaining time on the shared CLI watch lease.
+		watchRemaining time.Duration
 	}
 )
 
@@ -203,23 +201,21 @@ func openSwarm(
 	onlineWindow time.Duration,
 	clock func() time.Time,
 	onLeft func(context.Context, string, string),
-	labeledTerminal func(swarm, handle string) bool,
 ) (*swarmHandle, error) {
 	state, err := rmap.Join(ctx, swarmStateMapName(name), rdb, rmap.WithSlidingTTL(swarmTTL))
 	if err != nil {
 		return nil, fmt.Errorf("join swarm %q state map: %w", name, err)
 	}
 	return &swarmHandle{
-		name:            name,
-		rdb:             rdb,
-		state:           state,
-		swarmTTL:        swarmTTL,
-		streamMaxLen:    streamMaxLen,
-		onlineWindow:    onlineWindow,
-		clock:           clock,
-		onLeft:          onLeft,
-		labeledTerminal: labeledTerminal,
-		watching:        make(map[string]*activeWatch),
+		name:         name,
+		rdb:          rdb,
+		state:        state,
+		swarmTTL:     swarmTTL,
+		streamMaxLen: streamMaxLen,
+		onlineWindow: onlineWindow,
+		clock:        clock,
+		onLeft:       onLeft,
+		watching:     make(map[string]*activeWatch),
 	}, nil
 }
 
@@ -393,6 +389,9 @@ var errWatchProgramEnded = fmt.Errorf("%w: the assigned watch terminal ended", e
 // errWatchReplaced ends an unverified read when the assigned terminal takes over.
 var errWatchReplaced = fmt.Errorf("%w: another watch took over for this agent", errInvalidCallerState)
 
+// errWatchInUse identifies a live wait that a reconnecting CLI can wait out.
+var errWatchInUse = fmt.Errorf("%w: watch in use", errInvalidCallerState)
+
 // acquireWatch begins a blocking read. An assigned replacement can take over
 // after Herdr verifies its ownership and the earlier read has no live owner.
 func (s *swarmHandle) acquireWatch(
@@ -434,7 +433,7 @@ func (s *swarmHandle) acquireWatch(
 		}
 		return nil, nil, fmt.Errorf(
 			"%w: agent %q already has an active watch in swarm %q",
-			errInvalidCallerState, agent, s.name,
+			errWatchInUse, agent, s.name,
 		)
 	}
 }
@@ -545,7 +544,10 @@ func (s *swarmHandle) declareProfile(ctx context.Context, agent, role, model str
 func (s *swarmHandle) directory(ctx context.Context, caller string) (string, error) {
 	now := s.clock()
 	snap := s.state.Map()
-	present, departed := s.members(snap, now)
+	present, departed, err := s.members(ctx, snap, now)
+	if err != nil {
+		return "", err
+	}
 	readers := s.mentionReaders(snap, slices.Concat(present, departed))
 	backlogs := make(map[string]mentionBacklog)
 	undecoded := make(map[string]int)
@@ -573,35 +575,41 @@ func (s *swarmHandle) directory(ctx context.Context, caller string) (string, err
 // local service that is no longer present is in neither list: it is
 // registered only while it posts, so its absence is not a departure.
 func (s *swarmHandle) members(
-	snap map[string]string, now time.Time,
-) (present, departed []handleState) {
+	ctx context.Context, snap map[string]string, now time.Time,
+) (present, departed []handleState, err error) {
+	var agents []string
 	for key := range snap {
 		handle, ok := strings.CutPrefix(key, prefixAgent)
 		if !ok {
 			continue
 		}
 		member, known := s.handleState(now, handle)
-		if known && member.present && member.agent {
-			member.wakeProblem = s.wakeProblem(snap, member.handle, now)
-		}
 		switch {
 		case !known:
 		case member.present:
 			present = append(present, member)
+			if member.agent {
+				agents = append(agents, handle)
+			}
 		case member.agent:
 			departed = append(departed, member)
+		}
+	}
+	leases, err := s.watchLeases(ctx, agents)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range present {
+		member := &present[i]
+		if member.agent {
+			member.watchRemaining = leases[member.handle]
+			member.wakeProblem = s.wakeProblem(snap, member.handle, now, member.watchRemaining > 0)
 		}
 	}
 	byHandle := func(a, b handleState) int { return strings.Compare(a.handle, b.handle) }
 	slices.SortFunc(present, byHandle)
 	slices.SortFunc(departed, byHandle)
-	return present, departed
-}
-
-// hasLabeledTerminal reports whether the terminal driver knows a labeled
-// terminal Chorus can type into for handle in this swarm.
-func (s *swarmHandle) hasLabeledTerminal(handle string) bool {
-	return s.labeledTerminal != nil && s.labeledTerminal(s.name, handle)
+	return present, departed, nil
 }
 
 // signalledNotReading reports whether chorus watch signalled new messages to
@@ -634,28 +642,32 @@ func (s *swarmHandle) signalledNotReadingOn(
 	return now.Sub(announcement.signalledAt) >= signalledNotReadingAfter
 }
 
-// reachabilityLine returns the send-result line about a present agent a
-// message will not wake: signalled but not reading first, then no running
-// chorus watch and no labeled terminal. It returns "" when Chorus can wake
-// the agent by typing into its terminal or a running watch will signal it.
-func (s *swarmHandle) reachabilityLine(snap map[string]string, st handleState, now time.Time) string {
-	switch s.wakeProblem(snap, st.handle, now) {
+// reachabilityLine reports an older unread signal or a missing CLI watch.
+// An active watch with no unread signal needs no notice in the send result.
+func (s *swarmHandle) reachabilityLine(
+	ctx context.Context, snap map[string]string, st handleState, now time.Time,
+) (string, error) {
+	leases, err := s.watchLeases(ctx, []string{st.handle})
+	if err != nil {
+		return "", err
+	}
+	switch s.wakeProblem(snap, st.handle, now, leases[st.handle] > 0) {
 	case signalledNotReading:
-		return formatSignalledNotReadingLine(st.handle)
+		return formatSignalledNotReadingLine(st.handle), nil
 	case noWakeRoute:
-		return formatUnreachableLine(st.handle)
+		return formatUnreachableLine(st.handle), nil
 	default:
-		return ""
+		return "", nil
 	}
 }
 
 // wakeProblem chooses one diagnosis for a present agent. A signal that has
 // gone unread explains more than whether the watch is running right now.
-func (s *swarmHandle) wakeProblem(snap map[string]string, handle string, now time.Time) string {
+func (s *swarmHandle) wakeProblem(snap map[string]string, handle string, now time.Time, watching bool) string {
 	if s.signalledNotReading(snap, handle, now) {
 		return signalledNotReading
 	}
-	if !s.hasActiveWatch(handle) && !s.hasLabeledTerminal(handle) {
+	if !watching {
 		return noWakeRoute
 	}
 	return ""
@@ -862,22 +874,21 @@ func (s *swarmHandle) channelSubscriptions(snap map[string]string, now time.Time
 // and Service.CheckDepartures does the same work for every open swarm. Each
 // handle is settled on its own; sweep returns the joined errors of the handles
 // it could not settle.
-func (s *swarmHandle) sweep(ctx context.Context, now time.Time, presence hcdriver.TerminalPresenceCheck) error {
+func (s *swarmHandle) sweep(ctx context.Context, now time.Time) error {
 	expired, leaving, forgotten := s.departuresDue(now)
-	return s.settleDepartures(ctx, now, expired, leaving, forgotten, presence)
+	return s.settleDepartures(ctx, now, expired, leaving, forgotten)
 }
 
-// settleDepartures refreshes verified terminals or records expiry, finishes each
+// settleDepartures records expiry and finishes each
 // leave in leaving and forgets each handle in forgotten, the three lists
 // departuresDue returns. Every entry is judged again under the handle's
 // registration lease, so a list that is no longer current does no harm.
 func (s *swarmHandle) settleDepartures(
 	ctx context.Context, now time.Time, expired []string, leaving []pendingLeave, forgotten []string,
-	presence hcdriver.TerminalPresenceCheck,
 ) error {
 	var errs []error
 	for _, handle := range expired {
-		errs = append(errs, s.expire(ctx, handle, now, presence))
+		errs = append(errs, s.expire(ctx, handle, now))
 	}
 	for _, l := range leaving {
 		errs = append(errs, s.resumeLeave(ctx, l.handle, l.channel, now))
@@ -932,7 +943,7 @@ func (s *swarmHandle) departuresDue(
 	return expired, leaving, forgotten
 }
 
-// expire refreshes a verified terminal or records that handle's registration
+// expire records that handle's registration
 // ran out and tells its channels. It holds the handle's registration lease, the one
 // join and who hold while they register, so it never marks a handle that is
 // registering at the same moment.
@@ -949,7 +960,7 @@ func (s *swarmHandle) departuresDue(
 // written and adds no second one. People and local services get no line: they
 // read on the dashboard and are registered only while they post.
 func (s *swarmHandle) expire(
-	ctx context.Context, handle string, now time.Time, presence hcdriver.TerminalPresenceCheck,
+	ctx context.Context, handle string, now time.Time,
 ) error {
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
@@ -969,9 +980,6 @@ func (s *swarmHandle) expire(
 		if _, live := parseLiveAgentRecord(now, s.onlineWindow, raw, s.hasActiveWatch(handle)); live {
 			return nil
 		}
-		if handled, err := s.preserveManagedPresence(ctx, handle, raw, rec, now, presence); err != nil || handled {
-			return err
-		}
 		model, _ := s.state.Get(modelMapKey(handle))
 		rec.Gone, rec.Untold = goneExpired, !isHTTPParticipant(model)
 		encoded, err := encodeAgentRecord(rec)
@@ -988,6 +996,9 @@ func (s *swarmHandle) expire(
 		raw = encoded
 	case !rec.Untold:
 		return nil
+	}
+	if _, err := s.changeWatch(ctx, handle, "forget"); err != nil {
+		return err
 	}
 
 	channels, _ := s.state.GetValues(subMapKey(handle))
@@ -1369,6 +1380,12 @@ func (s *swarmHandle) finishLeave(
 	if rec.ChannelRemoved {
 		return nil
 	}
+	if pending {
+		head, _ := s.state.Get(headMapKey(channel))
+		if _, err := s.changeWatch(ctx, agent, "leave", channel, parseSeq(head)); err != nil {
+			return err
+		}
+	}
 	snap := s.state.Map()
 	// This server's copy may not show the removed subscription yet, so agent
 	// is left out of the count explicitly.
@@ -1403,6 +1420,9 @@ func (s *swarmHandle) finishLeave(
 // record of the leave in progress makes the next periodic check run recordLeft
 // again. The caller holds the handle's registration lease.
 func (s *swarmHandle) recordLeft(ctx context.Context, agent string, left int64) error {
+	if _, err := s.changeWatch(ctx, agent, "forget"); err != nil {
+		return err
+	}
 	if _, err := s.state.Delete(ctx, roleMapKey(agent)); err != nil {
 		return fmt.Errorf("delete role of departed agent %q: %w", agent, err)
 	}
@@ -1581,13 +1601,16 @@ func (s *swarmHandle) publish(
 		unread = append(unread, moreUnread.lines...)
 	}
 	if len(unread) == 0 && waitSec > 0 {
-		waited, err := s.waitForUnread(waitCtx, sender, "", waitSec, defaultReadLimit, true, drain, owner)
+		waited, err := s.waitForUnread(waitCtx, sender, "", waitSec, defaultReadLimit, true, drain, owner, nil)
 		if err != nil && !errors.Is(err, errWatchReplaced) && !errors.Is(err, errWatchProgramEnded) {
 			return "", err
 		}
 		unread = waited.lines
 	}
-	absent := s.absentLines(s.clock(), sender, target, sent.addressed)
+	absent, err := s.absentLines(ctx, s.clock(), sender, target, sent.addressed)
+	if err != nil {
+		absent = append(absent, watchStatusUnavailable(ctx, err))
+	}
 	return formatSendOutput(target, sent.event.Seq, absent, unread), nil
 }
 
@@ -1688,6 +1711,9 @@ func (s *swarmHandle) appendUnderSemaphore(
 	wake := slices.DeleteFunc(slices.Clone(mentions), func(h string) bool {
 		return h == senderLower && h != "all"
 	})
+	if err := s.armReminder(ctx, sender, target, seq, wake); err != nil {
+		return nil, err
+	}
 	if err := s.commitMessage(ctx, target, seq, wake); err != nil {
 		return nil, err
 	}
@@ -1803,8 +1829,8 @@ func (s *swarmHandle) handleState(now time.Time, handle string) (st handleState,
 //   - a present handle that is not subscribed to the target channel, which
 //     never receives the channel's messages;
 //   - a present subscribed handle a chorus watch signalled over two minutes
-//     ago that still has not read, or that has no running chorus watch and
-//     no labeled terminal nothing types into;
+//     ago that still has not read, or a present subscribed handle with no
+//     running chorus watch;
 //   - a handle the swarm holds no record for, which may be a typo or a
 //     person's name.
 //
@@ -1816,22 +1842,25 @@ func (s *swarmHandle) handleState(now time.Time, handle string) (st handleState,
 // (who read on the dashboard and are registered only while they post) get no
 // line. Only a channel message that addresses someone reads the member list; a
 // direct message looks up its one recipient.
-func (s *swarmHandle) absentLines(now time.Time, sender, target string, addressed []string) []string {
+func (s *swarmHandle) absentLines(
+	ctx context.Context, now time.Time, sender, target string, addressed []string,
+) ([]string, error) {
 	if recipient, direct := strings.CutPrefix(target, "@"); direct {
 		st, known := s.handleState(now, recipient)
 		switch {
 		case recipient == sender:
 		case !known:
-			return []string{formatUnknownHandleLine(recipient)}
+			return []string{formatUnknownHandleLine(recipient)}, nil
 		case st.agent && !st.present:
 			// Every handle keeps its inbox read position.
-			return []string{formatNotPresentLine(st.handle, st.gone, now.Sub(st.lastSeen), true)}
+			return []string{formatNotPresentLine(st.handle, st.gone, now.Sub(st.lastSeen), true)}, nil
 		case st.agent:
-			if line := s.reachabilityLine(s.state.Map(), st, now); line != "" {
-				return []string{line}
+			line, err := s.reachabilityLine(ctx, s.state.Map(), st, now)
+			if line != "" || err != nil {
+				return []string{line}, err
 			}
 		}
-		return nil
+		return nil, nil
 	}
 
 	senderLower := strings.ToLower(sender)
@@ -1839,7 +1868,7 @@ func (s *swarmHandle) absentLines(now time.Time, sender, target string, addresse
 		return lower == "all" || lower == senderLower
 	})
 	if len(addressed) == 0 {
-		return nil
+		return nil, nil
 	}
 	slices.Sort(addressed)
 	named := make(map[string][]handleState, len(addressed))
@@ -1859,26 +1888,30 @@ func (s *swarmHandle) absentLines(now time.Time, sender, target string, addresse
 	snap := s.state.Map()
 	var lines []string
 	for _, lower := range addressed {
-		if line := s.channelAbsentLine(now, snap, target, lower, named[lower]); line != "" {
+		line, err := s.channelAbsentLine(ctx, now, snap, target, lower, named[lower])
+		if err != nil {
+			return nil, err
+		}
+		if line != "" {
 			lines = append(lines, line)
 		}
 	}
-	return lines
+	return lines, nil
 }
 
 // channelAbsentLine returns the send-result line about one handle a message to
 // channel addresses, or "" when the message wakes it. named holds every
 // registered handle spelled like lower whatever the letter case. A present
-// subscribed agent gets a line only when nothing will wake it: signalled but
-// not reading, or no running chorus watch and no labeled terminal. A person
+// subscribed agent gets a line if its earlier signal went unread or it has
+// no running CLI watch. A person
 // or local service gets no line. Otherwise the line describes the one
 // closest to receiving the message: a present handle outside the channel, or
 // failing that the departed handle seen last.
 func (s *swarmHandle) channelAbsentLine(
-	now time.Time, snap map[string]string, channel, lower string, named []handleState,
-) string {
+	ctx context.Context, now time.Time, snap map[string]string, channel, lower string, named []handleState,
+) (string, error) {
 	if len(named) == 0 {
-		return formatUnknownHandleLine(lower)
+		return formatUnknownHandleLine(lower), nil
 	}
 	// Sorting makes the choice among equals the same on every call.
 	slices.SortFunc(named, func(a, b handleState) int { return strings.Compare(a.handle, b.handle) })
@@ -1888,13 +1921,13 @@ func (s *swarmHandle) channelAbsentLine(
 	for i := range named {
 		st := &named[i]
 		if !st.agent {
-			return ""
+			return "", nil
 		}
 		subs, _ := s.state.GetValues(subMapKey(st.handle))
 		subscribed := slices.Contains(subs, channel)
 		switch {
 		case st.present && subscribed:
-			return s.reachabilityLine(snap, *st, now)
+			return s.reachabilityLine(ctx, snap, *st, now)
 		case st.present:
 			if outside == nil {
 				outside = st
@@ -1904,9 +1937,9 @@ func (s *swarmHandle) channelAbsentLine(
 		}
 	}
 	if outside != nil {
-		return formatNotInChannelLine(outside.handle, channel)
+		return formatNotInChannelLine(outside.handle, channel), nil
 	}
-	return formatNotPresentLine(departed.handle, departed.gone, now.Sub(departed.lastSeen), saved)
+	return formatNotPresentLine(departed.handle, departed.gone, now.Sub(departed.lastSeen), saved), nil
 }
 
 // findMessageSender returns the sender handle of the message with sequence
@@ -1962,7 +1995,7 @@ func (s *swarmHandle) readUnread(
 	mentionsOnly bool,
 	owner *watchProgram,
 ) (string, error) {
-	batch, err := s.readOrWait(ctx, agent, from, waitSec, limit, mentionsOnly, s.drainUnread(ctx), owner)
+	batch, err := s.readOrWait(ctx, agent, from, waitSec, limit, mentionsOnly, s.drainUnread(ctx), owner, nil)
 	if err != nil {
 		return "", err
 	}
@@ -1978,6 +2011,7 @@ func (s *swarmHandle) readOrWait(
 	mentionsOnly bool,
 	get getUnread,
 	owner *watchProgram,
+	lease *watchLease,
 ) (batch unreadBatch, err error) {
 	if from != "" {
 		if err := s.requireChannelMember(agent, from); err != nil {
@@ -1996,6 +2030,19 @@ func (s *swarmHandle) readOrWait(
 				batch, err = unreadBatch{}, cause
 			}
 		}()
+		if lease != nil {
+			*lease, err = s.startWatchLease(ctx, agent)
+			if err != nil {
+				return unreadBatch{}, err
+			}
+			defer func() {
+				closed, closeErr := lease.close(ctx)
+				err = errors.Join(err, closeErr)
+				if len(batch.lines) > 0 && !closed && err == nil {
+					err = errWatchReplaced
+				}
+			}()
+		}
 	}
 	if err := s.touchAgent(ctx, agent, s.clock(), false); err != nil {
 		return unreadBatch{}, err
@@ -2008,7 +2055,7 @@ func (s *swarmHandle) readOrWait(
 	if err != nil || len(batch.lines) > 0 || waitSec <= 0 {
 		return batch, err
 	}
-	return s.waitForUnread(ctx, agent, from, waitSec, limit, mentionsOnly, get, owner)
+	return s.waitForUnread(ctx, agent, from, waitSec, limit, mentionsOnly, get, owner, lease)
 }
 
 // waitForUnread subscribes to the swarm's replicated map notification channel
@@ -2023,6 +2070,7 @@ func (s *swarmHandle) waitForUnread(
 	mentionsOnly bool,
 	get getUnread,
 	program *watchProgram,
+	lease *watchLease,
 ) (batch unreadBatch, err error) {
 	defer func() {
 		if cause := context.Cause(ctx); len(batch.lines) == 0 && errors.Is(cause, errInvalidCallerState) {
@@ -2072,6 +2120,12 @@ func (s *swarmHandle) waitForUnread(
 	heartbeatInterval := min(time.Minute, max(time.Second, s.onlineWindow/2))
 	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
+	var renew <-chan time.Time
+	if lease != nil {
+		ticker := time.NewTicker(watchRenewInterval)
+		defer ticker.Stop()
+		renew = ticker.C
+	}
 
 	for {
 		select {
@@ -2084,6 +2138,10 @@ func (s *swarmHandle) waitForUnread(
 			}
 		case <-timer.C:
 			return unreadBatch{}, nil
+		case <-renew:
+			if err := lease.renew(ctx); err != nil {
+				return unreadBatch{}, err
+			}
 		case <-heartbeat.C:
 			if !s.isLiveAgent(agent) {
 				return unreadBatch{}, nil
@@ -2225,8 +2283,8 @@ func (s *swarmHandle) collectUnread(
 	return batch, nil
 }
 
-// collectAnnounced selects the targets chorus watch signals: targets whose
-// published head is past both the announced position and the read position.
+// collectAnnounced selects targets with messages the CLI should signal.
+// A fresh command can signal unread addressed work again.
 // Unlike collectUnread it never moves the read position, so signalled
 // messages stay unread until the agent reads them; each batch line is one
 // summary ("#arch: 3 new, 1 mentions you. Call read."). The batch cursors
@@ -2236,7 +2294,7 @@ func (s *swarmHandle) collectAnnounced(
 	agent string,
 	from string,
 	limit int,
-	mentionsOnly bool,
+	mentionsOnly, fresh bool,
 ) (unreadBatch, error) {
 	snap := s.state.Map()
 	targets := s.readTargets(agent, from)
@@ -2248,27 +2306,36 @@ func (s *swarmHandle) collectAnnounced(
 		if headSeq <= 0 {
 			continue
 		}
-		after := max(
-			parseWatchAnnouncement(snap[announcedMapKey(agent, target)]).sequence,
-			parseSeq(snap[cursorMapKey(agent, target)]),
-		)
-		if headSeq <= after {
-			continue
-		}
-		if mentionsOnly && strings.HasPrefix(target, "#") {
-			mentionSeq := max(
+		read := parseSeq(snap[cursorMapKey(agent, target)])
+		announced := parseWatchAnnouncement(snap[announcedMapKey(agent, target)]).sequence
+		after := max(read, announced)
+		addressedThrough := 0
+		mentionSeq := headSeq
+		channel := strings.HasPrefix(target, "#")
+		if channel {
+			mentionSeq = max(
 				parseSeq(snap[mentionMapKey(agentLower, target)]),
 				parseSeq(snap[mentionMapKey("all", target)]),
 			)
-			if mentionSeq <= after || headSeq < mentionSeq {
-				continue
+		}
+		if fresh && mentionSeq > read && mentionSeq <= headSeq {
+			after = read
+			addressedThrough = announced
+			if mentionsOnly && mentionSeq <= announced {
+				addressedThrough = headSeq
 			}
+		}
+		if headSeq <= after {
+			continue
+		}
+		if mentionsOnly && channel && (mentionSeq <= after || headSeq < mentionSeq) {
+			continue
 		}
 		events, err := s.snapshotTarget(ctx, target)
 		if err != nil {
 			return unreadBatch{}, err
 		}
-		msgs, lastSeq, _ := deltaMessages(ctx, agent, target, after, headSeq, limit, events)
+		msgs, lastSeq, _ := deltaMessages(ctx, agent, target, after, headSeq, addressedThrough, limit, events)
 		if len(msgs) == 0 {
 			continue
 		}

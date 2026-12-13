@@ -32,7 +32,7 @@ func UsageCommands() []string {
 // UsageExamples produces an example of a valid invocation of the CLI tool.
 func UsageExamples() string {
 	return os.Args[0] + " " + "view swarms" + "\n" +
-		os.Args[0] + " " + "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'" + "\n" +
+		os.Args[0] + " " + "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"fresh\": false,\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'" + "\n" +
 		""
 }
 
@@ -384,7 +384,7 @@ func watchCollectUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"fresh\": false,\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'")
 }
 
 func watchConfirmUsage() {
@@ -402,5 +402,5 @@ func watchConfirmUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "watch confirm --body '{\n      \"agent\": \"z\",\n      \"confirmation\": {\n         \"positions\": [\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            },\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            }\n         ],\n         \"swarm\": \"0\"\n      }\n   }'")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "watch confirm --body '{\n      \"agent\": \"z\",\n      \"confirmation\": {\n         \"positions\": [\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            },\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            }\n         ],\n         \"swarm\": \"0\",\n         \"watch_token\": \"b63c8246-9aaa-4421-8b7e-d827669cfa26\"\n      }\n   }'")
 }

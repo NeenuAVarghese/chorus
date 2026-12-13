@@ -46,7 +46,7 @@ func collectWatch(
 	baseURL *url.URL,
 	agent, from string,
 	waitSec, limit int,
-	mentionsOnly bool,
+	mentionsOnly, fresh bool,
 ) (*genwatch.OutcomeBranchDelivery, error) {
 	client := genwatchclient.NewClient(
 		baseURL.Scheme,
@@ -60,6 +60,7 @@ func collectWatch(
 		false,
 	)
 	payload := &genwatch.CollectPayload{Agent: agent, WaitSec: waitSec, Limit: limit, MentionsOnly: mentionsOnly}
+	payload.Fresh = fresh
 	if from != "" {
 		payload.From = &from
 	}
@@ -107,4 +108,11 @@ func confirmWatch(ctx context.Context, baseURL *url.URL, payload *genwatch.Confi
 func isWatchCallerError(err error) bool {
 	var serviceErr *goa.ServiceError
 	return errors.As(err, &serviceErr) && !serviceErr.Fault && !serviceErr.Temporary && !serviceErr.Timeout
+}
+
+// watchInUse distinguishes an occupied wait from an invalid registration.
+// A replacement that starts before the previous lease expires can retry.
+func watchInUse(err error) bool {
+	var serviceErr *goa.ServiceError
+	return errors.As(err, &serviceErr) && serviceErr.Name == "watch_in_use"
 }

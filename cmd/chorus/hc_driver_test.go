@@ -131,6 +131,40 @@ func TestHCSendDistinguishesLostReply(t *testing.T) {
 	assert.NotErrorIs(t, err, hcdriver.ErrWakeNotSubmitted)
 }
 
+// TestHCClassifiesOnlyTheUnknownDoneGuard keeps other refusals away from the
+// compatibility path, including invalid parameters unrelated to the guard.
+func TestHCClassifiesOnlyTheUnknownDoneGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, message string
+		code                int
+		want                error
+	}{
+		{"unknown done", "invalid_params", "unknown variant `done`, expected `idle` or `working`", -32602, hcdriver.ErrGuardUnsupported},
+		{"bad parameter", "invalid_params", "missing field `terminal`", -32602, nil},
+		{"blocked dialog", "blocked", "terminal is blocked", -32000, hcdriver.ErrStatusChanged},
+		{"working", "status_mismatch", "t1 is working, not done", -32000, hcdriver.ErrStatusChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply, err := json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "id": 1, "error": map[string]any{
+					"code": tc.code, "message": tc.message, "data": map[string]string{"kind": tc.kind},
+				},
+			})
+			require.NoError(t, err)
+			program := filepath.Join(t.TempDir(), "hc")
+			script := "#!/bin/sh\nIFS= read -r request || exit 1\ncat <<'JSON'\n" + string(reply) + "\nJSON\n"
+			require.NoError(t, os.WriteFile(program, []byte(script), 0o755))
+			err = (hcConnect{binary: program}).Send(t.Context(), "t1", "done", "read")
+			require.Error(t, err)
+			if tc.want == nil {
+				assert.NotErrorIs(t, err, hcdriver.ErrGuardUnsupported)
+			} else {
+				assert.ErrorIs(t, err, tc.want)
+			}
+		})
+	}
+}
+
 // TestHCCancellationClosesInheritedOutput runs a real child process because
 // an inherited pipe stays open even after the direct child is killed. The
 // call must return while that child still holds the output open.

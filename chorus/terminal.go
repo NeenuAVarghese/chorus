@@ -21,8 +21,6 @@ type terminalContextKey struct{}
 type terminalClaim struct {
 	// assigned identifies the launcher's exact process when one was assigned.
 	assigned *hcdriver.AssignedTerminal
-	// labeled means Chorus can address a wake to this calling terminal.
-	labeled bool
 	// unavailable leaves a blocking watch eligible to verify its owner later.
 	unavailable bool
 }
@@ -32,8 +30,6 @@ type terminalClaim struct {
 // comes from a different session.
 type resolvedTerminalAgent struct {
 	swarm *swarmHandle
-	// noTerminalWake means the calling session is known to need another wake route.
-	noTerminalWake bool
 	// watch identifies a blocking caller whose terminal this request can verify.
 	watch *watchProgram
 }
@@ -61,15 +57,6 @@ func WithTerminalBindings(bindings *hcdriver.Bindings) Option {
 	return func(s *Service) {
 		s.terminalBindings = bindings
 	}
-}
-
-// managedTerminalCheck starts one observation for all the candidates a sweep
-// checks. An embedded server without Herdr labels can only expire agents.
-func (s *Service) managedTerminalCheck() hcdriver.TerminalPresenceCheck {
-	if s.terminalBindings == nil {
-		return nil
-	}
-	return s.terminalBindings.ManagedTerminalCheck()
 }
 
 // terminalRequest passes through all callers and accepts a terminal claim
@@ -103,18 +90,11 @@ func (s *Service) bindTerminal(
 		return terminalClaim{}, nil
 	}
 	ctx, span := s.tracer.Start(ctx, "chorus.hc.bind")
-	owner, labeled, err := s.terminalBindings.Claim(ctx, address, swarm, handle)
+	owner, _, err := s.terminalBindings.Claim(ctx, address, swarm, handle)
 	if refusal := finishTerminalClaim(span, err); refusal != nil {
 		return terminalClaim{}, refusal
 	}
-	return terminalClaim{assigned: owner, labeled: labeled, unavailable: err != nil}, nil
-}
-
-// hasLabeledTerminal reports whether a labeled terminal Chorus can type a
-// wake message into exists for handle in swarm. Without a terminal driver
-// the answer is always false.
-func (s *Service) hasLabeledTerminal(swarm, handle string) bool {
-	return s.terminalBindings != nil && s.terminalBindings.HasLabeledTerminal(swarm, handle)
+	return terminalClaim{assigned: owner, unavailable: err != nil}, nil
 }
 
 // checkTerminalLeave protects the live terminal's subscription from another
@@ -136,7 +116,7 @@ func (s *Service) resolveTerminalAgent(
 ) (resolvedTerminalAgent, error) {
 	if s.terminalBindings == nil || requestTerminal(ctx) == "" {
 		sw, err := s.resolveMCPAgentSwarm(ctx, handle)
-		return resolvedTerminalAgent{swarm: sw, noTerminalWake: true}, err
+		return resolvedTerminalAgent{swarm: sw}, err
 	}
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
@@ -151,7 +131,7 @@ func (s *Service) resolveTerminalAgent(
 	if err != nil {
 		return resolvedTerminalAgent{}, err
 	}
-	caller := resolvedTerminalAgent{swarm: sw, noTerminalWake: !claim.labeled && !claim.unavailable}
+	caller := resolvedTerminalAgent{swarm: sw}
 	if !blocking || claim.assigned == nil && !claim.unavailable {
 		return caller, nil
 	}

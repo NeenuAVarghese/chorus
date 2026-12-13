@@ -360,11 +360,8 @@ func TestMCPProtocolAndValidationFlows(t *testing.T) {
 		"from": "#unjoined",
 	})
 
-	// Start a blocking watch for @lead and verify:
-	//  - a second concurrent watch for @lead is rejected immediately,
-	//  - non-blocking read(wait_sec=0) succeeds, and
-	//  - send by @lead omits the "! no active watch" warning while its watch is active,
-	//    whereas send without an active watch includes the warning.
+	// A legacy blocking read keeps the exclusive wait slot and can receive
+	// messages. It does not count as an armed CLI watcher.
 	watchStarted := make(chan struct{})
 	watchDone := make(chan string, 1)
 	go func() {
@@ -386,8 +383,8 @@ func TestMCPProtocolAndValidationFlows(t *testing.T) {
 		"to":   "#auth",
 		"text": "posting while my watch is active",
 	})
-	if strings.Contains(activeSendRaw, "! watch:") {
-		t.Fatalf("expected send during active watch to omit watch warning, got:\n%s", activeSendRaw)
+	if !strings.Contains(activeSendRaw, "Watch: chorus watch lead -wait 24h") {
+		t.Fatalf("expected the CLI hint during a blocking MCP read, got:\n%s", activeSendRaw)
 	}
 
 	peer := c.newAgent(0, "", "peer")
@@ -403,7 +400,7 @@ func TestMCPProtocolAndValidationFlows(t *testing.T) {
 		"to":   "#auth",
 		"text": "posting after watch exited without re-arming",
 	})
-	if !strings.Contains(unarmedSendRaw, "! watch: chorus watch lead") {
+	if !strings.Contains(unarmedSendRaw, "Watch: chorus watch lead -wait 24h") {
 		t.Fatalf("expected send without active watch to include re-arm hint, got:\n%s", unarmedSendRaw)
 	}
 
@@ -793,7 +790,7 @@ func TestPaginationFilteringAndRetentionFlows(t *testing.T) {
 		"channels": []string{"#beta"},
 		"tail":     0,
 	})
-	wantJoinZero := "joined #beta (head #6)\nmembers: @late0, @reader, @writer\nChorus can't type into this session. While waiting, keep chorus watch running: in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn."
+	wantJoinZero := "joined #beta (head #6)\nmembers: @late0, @reader, @writer\nKeep one watch running in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn."
 	if joinZero != wantJoinZero {
 		t.Fatalf("expected tail=0 join to return header, members, and wake line only, got:\n%s", joinZero)
 	}
@@ -962,7 +959,7 @@ func TestMultiSwarmIsolationAndLiveness(t *testing.T) {
 	// #arch#2 is the line telling the channel that @alpha-lead expired.
 	wantAlpha := "me: @observer (Observer)\n" +
 		"present (registered):\n" +
-		"@observer (Observer) [can't be woken]\n" +
+		"@observer (Observer) [no chorus watch running]\n" +
 		"departed:\n" +
 		"@alpha-lead [expired, last seen 3m ago]\n" +
 		"@alpha-peer [left, last seen 3m ago]\n" +
@@ -1551,8 +1548,7 @@ func parseWireMessages(t *testing.T, raw string) []parsedMessage {
 			})
 			continue
 		}
-		if strings.HasPrefix(line, "Chorus types into this terminal") ||
-			strings.HasPrefix(line, "Chorus can't type into this session") {
+		if strings.HasPrefix(line, "Keep one watch running") {
 			continue
 		}
 		t.Fatalf("unrecognized Chorus message wire line: %q", line)
@@ -1566,7 +1562,7 @@ func joinUnreadLines(t *testing.T, joined string) []string {
 	t.Helper()
 	_, unread, hasUnread := strings.Cut(joined, "\n--- unread ---\n")
 	require.True(t, hasUnread, "expected join to deliver unread messages")
-	unread, _, _ = strings.Cut(unread, "\nChorus ")
+	unread, _, _ = strings.Cut(unread, "\nKeep one watch running")
 	return strings.Split(unread, "\n")
 }
 
@@ -1766,6 +1762,17 @@ func (a *emulatedAgent) withIdentity(toolName string, args map[string]any) map[s
 // tools/call over HTTP, asserts that StructuredContent is omitted, and returns
 // the plain-text wire output.
 func (a *emulatedAgent) call(toolName string, args map[string]any) string {
+	a.t.Helper()
+	raw := a.callWithWatchHint(toolName, args)
+	if toolName == "read" || toolName == "join" {
+		log, _, _ := strings.Cut(raw, "\n! watch:")
+		return log
+	}
+	return raw
+}
+
+// callWithWatchHint preserves the full MCP result for tests of watch placement.
+func (a *emulatedAgent) callWithWatchHint(toolName string, args map[string]any) string {
 	a.t.Helper()
 	args = a.withIdentity(toolName, args)
 

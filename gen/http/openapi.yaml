@@ -295,7 +295,10 @@ paths:
                             temporary: false
                             timeout: false
                 "409":
-                    description: 'invalid_caller: The agent is not registered, is not subscribed to the channel, or already has a blocking watch.'
+                    description: |-
+                        invalid_caller: The agent is not registered, is not subscribed to the channel, or already has a blocking watch.
+
+                        watch_in_use: A blocking wait already owns the agent's watch.
                     schema:
                         $ref: '#/definitions/WatchCollectInvalidCallerResponseBody'
                     examples:
@@ -388,14 +391,14 @@ definitions:
                 minimum: 0
             wake_problem:
                 type: string
-                description: Why this agent may miss messages. 'Notified, messages unread' means its watch printed a notice at least two minutes ago and the agent still has not read. 'Can't be woken' means Chorus has neither an active watch nor a Herdr terminal it can notify.
+                description: Why this agent may miss messages. 'Notified, messages unread' means its watch printed a notice at least two minutes ago and the agent still has not read. 'No Chorus watch running' means the agent has no active watch.
                 example: no_wake_route
                 enum:
                     - signalled_not_reading
                     - no_wake_route
             watching_on_this_server:
                 type: boolean
-                description: True when this server process is holding a blocking read or chorus watch for the agent. Another server process may hold one this process cannot see. Starting or stopping a watch does not end a wait on its own, so the value can lag until the next swarm change or the end of the wait.
+                description: True when a chorus watch is active for the agent on any Chorus server in this swarm. The field keeps its original name for existing dashboards.
                 example: true
         description: A registered participant.
         example:
@@ -2186,6 +2189,11 @@ definitions:
                 description: Registered agent to watch for.
                 example: sO4l
                 pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            fresh:
+                type: boolean
+                description: Set on a blocking collection until this command receives its first result. It can signal unread addressed messages announced to an earlier command.
+                default: false
+                example: false
             from:
                 type: string
                 description: Limit the watch to this subscribed channel.
@@ -2211,6 +2219,7 @@ definitions:
                 maximum: 600
         example:
             agent: sO4l
+            fresh: false
             from: '#TJ'
             limit: 30
             mentions_only: true
@@ -2241,6 +2250,7 @@ definitions:
                                   target: '@Z'
                                   through: 1164175955786157119
                             swarm: "0"
+                            watch_token: b63c8246-9aaa-4421-8b7e-d827669cfa26
                         text: sr
                 anyOf:
                     - type: object
@@ -2285,9 +2295,53 @@ definitions:
                               target: '@Z'
                               through: 1164175955786157119
                         swarm: "0"
+                        watch_token: b63c8246-9aaa-4421-8b7e-d827669cfa26
                     text: sr
         required:
             - outcome
+    WatchCollectWatchInUseResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: true
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: true
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
     WatchConfirmInvalidCallerResponseBody:
         title: 'Mediatype identifier: application/vnd.goa.error; view=default'
         type: object
@@ -2355,6 +2409,7 @@ definitions:
                       target: '@Z'
                       through: 1164175955786157119
                 swarm: "0"
+                watch_token: b63c8246-9aaa-4421-8b7e-d827669cfa26
         required:
             - agent
             - confirmation
@@ -2382,6 +2437,11 @@ definitions:
                 description: Swarm that owns the delivery.
                 example: "0"
                 pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+            watch_token:
+                type: string
+                description: Identifies the completed wait that printed this signal. A nonblocking probe has no wait to rearm.
+                example: b63c8246-9aaa-4421-8b7e-d827669cfa26
+                format: uuid
         example:
             positions:
                 - after: 8234577859918466988
@@ -2393,6 +2453,7 @@ definitions:
                   target: '@Z'
                   through: 1164175955786157119
             swarm: "0"
+            watch_token: b63c8246-9aaa-4421-8b7e-d827669cfa26
         required:
             - swarm
             - positions
@@ -2455,6 +2516,7 @@ definitions:
                       target: '@Z'
                       through: 1164175955786157119
                 swarm: "0"
+                watch_token: b63c8246-9aaa-4421-8b7e-d827669cfa26
             text: sr
         required:
             - text

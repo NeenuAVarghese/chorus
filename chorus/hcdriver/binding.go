@@ -30,11 +30,6 @@ type (
 		SetLabels(ctx context.Context, address string, labels map[string]string) error
 	}
 
-	// TerminalPresenceCheck verifies a swarm and handle at the time Chorus is
-	// deciding whether to refresh its saved registration. Checks within one
-	// driver pass or departure sweep share a single Herdr observation.
-	TerminalPresenceCheck func(ctx context.Context, swarm, handle string) (bool, error)
-
 	// Bindings serializes Chorus label changes. Herdr holds the only records of
 	// which terminal and process are assigned to a participant.
 	Bindings struct {
@@ -361,63 +356,6 @@ func (b *Bindings) Release(ctx context.Context, swarm, handle string) error {
 		}
 	}
 	return nil
-}
-
-// ManagedTerminalCheck returns the check used for one sweep or driver pass.
-// Its first call reads Herdr's labels. Each call checks that exactly one
-// matching pane was live and that the original process still owns its PID.
-// A failed read is returned once so the pass can report it and continue.
-func (b *Bindings) ManagedTerminalCheck() TerminalPresenceCheck {
-	var observed bool
-	var check func(string, string) bool
-	return func(ctx context.Context, swarm, handle string) (bool, error) {
-		if !observed {
-			observed = true
-			var err error
-			check, err = b.observeManagedTerminals(ctx)
-			if err != nil {
-				return false, err
-			}
-		}
-		return check != nil && check(swarm, handle), nil
-	}
-}
-
-// observeManagedTerminals bounds the shared Herdr read. Each match is checked
-// against the OS again when a caller is ready to refresh its registration.
-func (b *Bindings) observeManagedTerminals(ctx context.Context) (func(swarm, handle string) bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
-	defer cancel()
-	release, err := b.beginChange(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	terminals, err := b.hc.Terminals(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	type process struct {
-		pid      int
-		identity string
-	}
-	byHandle := make(map[[2]string]process)
-	for _, term := range terminals {
-		swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
-		if !swarmName.MatchString(swarm) || !handleName.MatchString(handle) || !b.running(term) {
-			continue
-		}
-		key := [2]string{swarm, handle}
-		if _, seen := byHandle[key]; seen {
-			byHandle[key] = process{}
-			continue
-		}
-		byHandle[key] = process{pid: boundPID(term), identity: boundProcessIdentity(term)}
-	}
-	return func(swarm, handle string) bool {
-		p := byHandle[[2]string{swarm, handle}]
-		return p.pid > 0 && p.identity != "" && b.processIdentity(p.pid) == p.identity
-	}, nil
 }
 
 // handleBoundError tells the caller which peer currently holds the handle.

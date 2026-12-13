@@ -299,9 +299,7 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	// The subscriptions are written under the same registration lease as the
 	// registration itself; see registerParticipant.
 	var out string
-	var labeled bool
-	subscribe := func(ctx context.Context, sw *swarmHandle, localWake bool) (err error) {
-		labeled = localWake
+	subscribe := func(ctx context.Context, sw *swarmHandle) (err error) {
 		out, err = sw.joinChannels(ctx, p.Agent, p.Channels, topic, p.Tail)
 		return err
 	}
@@ -315,7 +313,7 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	if err != nil {
 		return nil, err
 	}
-	return textResult(formatJoinOutput(out, backlog, labeled)), nil
+	return sw.withWatchHint(ctx, p.Agent, formatJoinOutput(out, backlog)), nil
 }
 
 // Leave unsubscribes the calling agent from one or more channels and removes
@@ -379,10 +377,7 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 	if err != nil {
 		return nil, err
 	}
-	if caller.noTerminalWake && !sw.hasActiveWatch(p.Agent) {
-		out += "\n! watch: chorus watch " + p.Agent
-	}
-	return textResult(out), nil
+	return sw.withWatchHint(ctx, p.Agent, out), nil
 }
 
 // Read drains unread messages across the caller's direct messages and
@@ -408,13 +403,11 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 	if err != nil {
 		return nil, err
 	}
-	return textResult(out), nil
+	return sw.withWatchHint(ctx, p.Agent, out), nil
 }
 
 // CheckDepartures runs one departure check in every swarm this server has
-// open. In each it refreshes expired registrations that still have a verified
-// running terminal program. Otherwise it records the expiry and tells the
-// channels those members are subscribed to. It also finishes
+// open. It records expired registrations and tells their channels. It also finishes
 // announcements and leaves that an earlier failure left unfinished, and
 // forgets the handles that departed longer ago than the swarm TTL (the work of
 // swarmHandle.sweep).
@@ -428,7 +421,6 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 // again from the stored state, so there is nothing for the caller to handle.
 func (s *Service) CheckDepartures(ctx context.Context) {
 	now := s.clock()
-	presence := s.managedTerminalCheck()
 	for _, sw := range s.openSwarms() {
 		expired, leaving, forgotten := sw.departuresDue(now)
 		if len(expired)+len(leaving)+len(forgotten) == 0 {
@@ -437,7 +429,7 @@ func (s *Service) CheckDepartures(ctx context.Context) {
 		spanCtx, span := s.tracer.Start(
 			ctx, "chorus.check_departures", trace.WithAttributes(attribute.String("chorus.swarm", sw.name)),
 		)
-		finishSpan(span, sw.settleDepartures(spanCtx, now, expired, leaving, forgotten, presence))
+		finishSpan(span, sw.settleDepartures(spanCtx, now, expired, leaving, forgotten))
 	}
 }
 
@@ -495,7 +487,6 @@ func (s *Service) swarm(ctx context.Context, name string) (*swarmHandle, error) 
 
 	created, err := openSwarm(
 		ctx, s.rdb, name, s.swarmTTL, s.streamMaxLen, s.onlineWindow, s.clock, s.releaseTerminal,
-		s.hasLabeledTerminal,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("open swarm %q: %w", name, err)

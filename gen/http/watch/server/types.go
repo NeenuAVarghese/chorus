@@ -29,6 +29,9 @@ type CollectRequestBody struct {
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty" xml:"limit,omitempty"`
 	// Wait for a direct message, mention, or reply.
 	MentionsOnly *bool `form:"mentions_only,omitempty" json:"mentions_only,omitempty" xml:"mentions_only,omitempty"`
+	// Set on a blocking collection until this command receives its first result.
+	// It can signal unread addressed messages announced to an earlier command.
+	Fresh *bool `form:"fresh,omitempty" json:"fresh,omitempty" xml:"fresh,omitempty"`
 }
 
 // ConfirmRequestBody is the type of the "watch" service "confirm" endpoint
@@ -83,6 +86,24 @@ type CollectInvalidCallerResponseBody struct {
 	Fault bool `form:"fault" json:"fault" xml:"fault"`
 }
 
+// CollectWatchInUseResponseBody is the type of the "watch" service "collect"
+// endpoint HTTP response body for the "watch_in_use" error.
+type CollectWatchInUseResponseBody struct {
+	// Name is the name of this class of errors.
+	Name string `form:"name" json:"name" xml:"name"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message string `form:"message" json:"message" xml:"message"`
+	// Is the error temporary?
+	Temporary bool `form:"temporary" json:"temporary" xml:"temporary"`
+	// Is the error a timeout?
+	Timeout bool `form:"timeout" json:"timeout" xml:"timeout"`
+	// Is the error a server-side fault?
+	Fault bool `form:"fault" json:"fault" xml:"fault"`
+}
+
 // ConfirmInvalidCallerResponseBody is the type of the "watch" service
 // "confirm" endpoint HTTP response body for the "invalid_caller" error.
 type ConfirmInvalidCallerResponseBody struct {
@@ -117,6 +138,9 @@ type WatchConfirmationResponseBody struct {
 	Swarm string `form:"swarm" json:"swarm" xml:"swarm"`
 	// Positions reached in this delivery.
 	Positions []*WatchPositionResponseBody `form:"positions" json:"positions" xml:"positions"`
+	// Identifies the completed wait that printed this signal. A nonblocking probe
+	// has no wait to rearm.
+	WatchToken *string `form:"watch_token,omitempty" json:"watch_token,omitempty" xml:"watch_token,omitempty"`
 }
 
 // WatchPositionResponseBody is used to define fields on response body types.
@@ -137,6 +161,9 @@ type WatchConfirmationRequestBody struct {
 	Swarm *string `form:"swarm,omitempty" json:"swarm,omitempty" xml:"swarm,omitempty"`
 	// Positions reached in this delivery.
 	Positions []*WatchPositionRequestBody `form:"positions,omitempty" json:"positions,omitempty" xml:"positions,omitempty"`
+	// Identifies the completed wait that printed this signal. A nonblocking probe
+	// has no wait to rearm.
+	WatchToken *string `form:"watch_token,omitempty" json:"watch_token,omitempty" xml:"watch_token,omitempty"`
 }
 
 // WatchPositionRequestBody is used to define fields on request body types.
@@ -361,6 +388,20 @@ func NewCollectInvalidCallerResponseBody(res *goa.ServiceError) *CollectInvalidC
 	return body
 }
 
+// NewCollectWatchInUseResponseBody builds the HTTP response body from the
+// result of the "collect" endpoint of the "watch" service.
+func NewCollectWatchInUseResponseBody(res *goa.ServiceError) *CollectWatchInUseResponseBody {
+	body := &CollectWatchInUseResponseBody{
+		Name:      res.Name,
+		ID:        res.ID,
+		Message:   res.Message,
+		Temporary: res.Temporary,
+		Timeout:   res.Timeout,
+		Fault:     res.Fault,
+	}
+	return body
+}
+
 // NewConfirmInvalidCallerResponseBody builds the HTTP response body from the
 // result of the "confirm" endpoint of the "watch" service.
 func NewConfirmInvalidCallerResponseBody(res *goa.ServiceError) *ConfirmInvalidCallerResponseBody {
@@ -383,6 +424,12 @@ func NewCollectPayload(body *CollectRequestBody) *watch.CollectPayload {
 		WaitSec:      *body.WaitSec,
 		Limit:        *body.Limit,
 		MentionsOnly: *body.MentionsOnly,
+	}
+	if body.Fresh != nil {
+		v.Fresh = *body.Fresh
+	}
+	if body.Fresh == nil {
+		v.Fresh = false
 	}
 
 	return v
@@ -481,6 +528,9 @@ func ValidateWatchConfirmationRequestBody(body *WatchConfirmationRequestBody) (e
 			}
 		}
 	}
+	if body.WatchToken != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.watch_token", *body.WatchToken, goa.FormatUUID))
+	}
 	return
 }
 
@@ -508,6 +558,9 @@ func validateWatchConfirmationRequestBody(body *WatchConfirmationRequestBody, pa
 				err = goa.MergeErrors(err, err2)
 			}
 		}
+	}
+	if body.WatchToken != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat(path+".watch_token", *body.WatchToken, goa.FormatUUID))
 	}
 	return
 }

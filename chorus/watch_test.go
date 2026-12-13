@@ -19,6 +19,75 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
+// TestFreshWatchSignalsUnreadAddressedAgain distinguishes a new command from
+// another collection in the same command, even when the original
+// announcement is saved by a different server.
+func TestFreshWatchSignalsUnreadAddressedAgain(t *testing.T) {
+	cluster := newTestCluster(t, 2, nil)
+	const swarm, channel = "watch-replay", "#work"
+	lead, worker := cluster.newAgent(0, swarm, "lead"), cluster.newAgent(1, swarm, "worker")
+	channels := map[string]any{"channels": []string{channel, "#other"}}
+	lead.call("join", channels)
+	worker.call("join", channels)
+	lead.send(channel, "Old passive post.", 0)
+	lead.send(channel, "@worker saved work.", 0)
+	lead.send(channel, "Another old passive post.", 0)
+	ctx := t.Context()
+	client := func(replica int) *genwatchclient.Client {
+		server := cluster.replicas[replica].httpServer
+		base, err := url.Parse(server.URL)
+		require.NoError(t, err)
+		return genwatchclient.NewClient(base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false)
+	}
+	first, next := client(0), client(1)
+	payload := &genwatch.CollectPayload{Agent: "worker", WaitSec: 1, Limit: 20}
+	raw, err := first.Collect()(ctx, payload)
+	require.NoError(t, err)
+	delivery, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
+	require.True(t, ok)
+	assert.Equal(t, "#work: 3 new, 1 mentions you. Call read.", delivery.Text)
+	_, err = first.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: "worker", Confirmation: delivery.Confirmation})
+	require.NoError(t, err)
+
+	raw, err = next.Collect()(ctx, payload)
+	require.NoError(t, err)
+	_, ok = raw.(*genwatch.CollectResult).Outcome.AsNoMessages()
+	require.True(t, ok, "a reconnect or another quiet collection keeps the announced position")
+	payload.Fresh = true
+	for range 2 {
+		raw, err = next.Collect()(ctx, payload)
+		require.NoError(t, err)
+		replayed, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
+		require.True(t, ok, "only a fresh start repeats the addressed signal")
+		assert.Equal(t, "#work: 1 new. Call read.", replayed.Text)
+		_, err = next.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: "worker", Confirmation: replayed.Confirmation})
+		require.NoError(t, err)
+		state, err := cluster.replicas[0].svc.WatchReminder(ctx, swarm, "worker")
+		require.NoError(t, err)
+		assert.False(t, state.Due.IsZero(), "the printed replay opened another reminder window")
+	}
+	assert.Contains(t, worker.call("read", nil), "saved work.")
+	raw, err = next.Collect()(ctx, payload)
+	require.NoError(t, err)
+	_, ok = raw.(*genwatch.CollectResult).Outcome.AsNoMessages()
+	require.True(t, ok, "fresh watches stay quiet after the agent reads the message")
+
+	// A read may leave the reminder owed, but leaving the conversation
+	// ends it even if that watch's confirmation arrives after a rejoin.
+	lead.send(channel, "@worker later work.", 0)
+	raw, err = next.Collect()(ctx, payload)
+	require.NoError(t, err)
+	late, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
+	require.True(t, ok)
+	worker.call("leave", map[string]any{"channels": []string{channel}})
+	worker.call("join", channels)
+	_, err = next.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: "worker", Confirmation: late.Confirmation})
+	require.NoError(t, err)
+	state, err := cluster.replicas[0].svc.WatchReminder(ctx, swarm, "worker")
+	require.NoError(t, err)
+	assert.True(t, state.Due.IsZero(), "an earlier subscription's confirmation cannot reopen a gap")
+}
+
 // TestWatchConfirmation exercises a real server and Redis because stream
 // generation and message trimming are storage contracts.
 func TestWatchConfirmation(t *testing.T) {
@@ -177,7 +246,7 @@ func TestWatchSignalsOnceAndLeavesMessagesUnread(t *testing.T) {
 	assert.False(t, ok)
 
 	// The same watcher can rearm while its signal waits for a model turn.
-	// The terminal driver must still see the unanswered mention.
+	// A new blocking CLI watch is visible to the dashboard.
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	waited := make(chan struct{})
@@ -197,9 +266,6 @@ func TestWatchSignalsOnceAndLeavesMessagesUnread(t *testing.T) {
 		}
 		return false
 	}, 3*time.Second, 15*time.Millisecond)
-	wakes, err := cluster.replicas[0].svc.AgentWakePositions(ctx, swarm, "api")
-	require.NoError(t, err)
-	assert.Equal(t, 1, wakes[channel].Addressed)
 	cancel()
 	<-waited
 

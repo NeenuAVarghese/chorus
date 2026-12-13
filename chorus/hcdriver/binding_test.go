@@ -102,15 +102,8 @@ func TestMatchingClaimUpgradesPIDOnlyBinding(t *testing.T) {
 	terminals["t1"] = term
 	require.NoError(t, bind.Bind(ctx, "t1", "work", "api"))
 	assert.Equal(t, "11:"+identity, terminals["t1"].Labels[processIdentityLabel])
-	check := bind.ManagedTerminalCheck()
-	verified, err := check(ctx, "work", "api")
-	require.NoError(t, err)
-	assert.True(t, verified)
 
 	identity = ""
-	verified, err = check(ctx, "work", "api")
-	require.NoError(t, err)
-	assert.False(t, verified, "a process that cannot be verified cannot restore a registration")
 	require.NoError(t, bind.prune(ctx, terminals["t1"]))
 	assert.Equal(t, "11", terminals["t1"].Labels[boundLabel], "an unavailable identity does not remove live labels")
 	require.NoError(t, bind.Release(ctx, "work", "api"))
@@ -132,10 +125,7 @@ func TestUnattachedProcessIdentityCannotRecover(t *testing.T) {
 			}
 			terminals := bindingTerminals{"t1": term}
 			bind := NewBindings(terminals, "zsh", func(int) bool { return true }, func(int) string { return "start" })
-			verified, err := bind.ManagedTerminalCheck()(t.Context(), "work", "api")
-			require.NoError(t, err)
-			assert.False(t, verified, "a rollback label for another process proves nothing about this one")
-			assert.True(t, bind.running(term), "the original heartbeat path still accepts the live terminal")
+			assert.True(t, bind.running(term), "a stale label leaves the running program intact")
 			assert.Equal(t, term.Labels, terminals["t1"].Labels)
 			if tc.bound != "" {
 				require.NoError(t, bind.Bind(t.Context(), "t1", "work", "api"))
@@ -197,10 +187,6 @@ func TestTerminalBindingDeadlines(t *testing.T) {
 		{"bind", func(b *Bindings, ctx context.Context) error { return b.Bind(ctx, "t1", "work", "api") }},
 		{"check_leave", func(b *Bindings, ctx context.Context) error { return b.CheckLeave(ctx, "t1", "work", "api") }},
 		{"release", func(b *Bindings, ctx context.Context) error { return b.Release(ctx, "work", "api") }},
-		{"observe", func(b *Bindings, ctx context.Context) error {
-			_, err := b.ManagedTerminalCheck()(ctx, "work", "api")
-			return err
-		}},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
 			for _, stall := range []string{"herdr", "guard"} {

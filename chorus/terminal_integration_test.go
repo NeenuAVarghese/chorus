@@ -66,7 +66,7 @@ func TestAssignedTerminalCanReplaceItsWatch(t *testing.T) {
 	peer.call("join", join)
 	client.Transport = claimedTerminalTransport{RoundTripper: underlying, address: "t1"}
 	assert.Contains(t, api.call("join", join),
-		"Chorus types into this terminal when a message waits for you; finish your turn when idle.")
+		"Keep one watch running in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn.")
 	base, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	collect := func(address string) goa.Endpoint {
@@ -166,6 +166,8 @@ func TestAssignedTerminalTakesOverUnverifiedWait(t *testing.T) {
 			cluster := newTestCluster(t, 1, []chorus.Option{chorus.WithTerminalBindings(bindings)})
 			replica := cluster.replicas[0]
 			cluster.newAgent(0, swarm, "api").call("join", map[string]any{"channels": []string{"#work"}})
+			joinedAt := cluster.currentTime().Unix()
+			cluster.advanceClock(20 * time.Second)
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
 			type readMarker struct{}
@@ -189,7 +191,7 @@ func TestAssignedTerminalTakesOverUnverifiedWait(t *testing.T) {
 			server := replica.httpServer
 			require.Eventually(t, func() bool {
 				view, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
-				return view.Agents[0].Watching &&
+				return view.Agents[0].LastSeen > joinedAt &&
 					(!tc.sending || len(view.Channels[0].Messages) == 1)
 			}, time.Second, 10*time.Millisecond, "the old request holds the slot before the terminal is assigned")
 			var oldWait context.Context
@@ -440,18 +442,18 @@ func TestTerminalClaimsFollowMCPMembership(t *testing.T) {
 	selectTerminal("t1")
 	result := api.call("join", join)
 	assert.Contains(t, result, "joined #work")
-	assert.Contains(t, result, "Chorus types into this terminal")
+	assert.Contains(t, result, "Keep one watch running")
 	assert.Equal(t, map[string]string{"chorus.swarm": swarm, "chorus.handle": "api", "chorus.bound": "11"}, labels("t1"))
 	send := map[string]any{"to": "#work", "text": "ready"}
-	assert.NotContains(t, api.call("send", send), "! watch:")
+	assert.Contains(t, api.call("send", send), "Watch: chorus watch api -wait 24h")
 
-	// A failed lookup cannot establish that the caller needs a watcher.
+	// The shared watch fact stays available when Herdr cannot read the terminal.
 	inventory.mu.Lock()
 	inventory.unavailable = true
 	inventory.mu.Unlock()
 	duringOutage := api.call("send", send)
 	assert.Contains(t, duringOutage, "sent #work#2")
-	assert.NotContains(t, duringOutage, "! watch:")
+	assert.Contains(t, duringOutage, "Watch: chorus watch api -wait 24h")
 	inventory.mu.Lock()
 	inventory.unavailable = false
 	inventory.mu.Unlock()
@@ -459,8 +461,8 @@ func TestTerminalClaimsFollowMCPMembership(t *testing.T) {
 	// An attached client can have an inherited address that Herdr no longer
 	// recognizes. It must not get wake instructions for the owner in t1.
 	selectTerminal("t9")
-	assert.Contains(t, api.call("join", join), "Chorus can't type into this session.")
-	assert.Contains(t, api.call("send", send), "! watch: chorus watch api")
+	assert.Contains(t, api.call("join", join), "Keep one watch running")
+	assert.Contains(t, api.call("send", send), "Watch: chorus watch api -wait 24h")
 	assert.Equal(t, "api", labels("t1")["chorus.handle"])
 
 	selectTerminal("t2")
@@ -663,6 +665,70 @@ func TestRecoveredFinalLeaveReleasesTerminal(t *testing.T) {
 	after, _, err := inventory.Terminal(t.Context(), "t1")
 	require.NoError(t, err)
 	assert.Empty(t, after.Labels)
+}
+
+// TestBlockingWatchKeepsTerminalOwners exercises a foreground CLI watch in
+// both ordinary and launcher-assigned terminals. The CLI never takes the
+// coding program's labels as its own.
+func TestBlockingWatchKeepsTerminalOwners(t *testing.T) {
+	for _, assigned := range []bool{false, true} {
+		name := "ordinary"
+		if assigned {
+			name = "assigned"
+		}
+		t.Run(name, func(t *testing.T) {
+			const swarm = "terminal-watch"
+			term := testAgentTerminal("t1", 11)
+			if assigned {
+				term.Labels = map[string]string{
+					"chorus.swarm": swarm, "chorus.handle": "api", hcdriver.AssignedIdentityLabel: "true",
+				}
+			}
+			inventory := &terminalInventory{records: map[string]hcdriver.Terminal{"t1": term}}
+			bindings := hcdriver.NewBindings(inventory, "zsh", func(int) bool { return true }, unverifiedProcessIdentity)
+			cluster := newTestCluster(t, 1, []chorus.Option{chorus.WithTerminalBindings(bindings)})
+			server := cluster.replicas[0].httpServer
+			client := server.Client()
+			client.Transport = claimedTerminalTransport{RoundTripper: client.Transport, address: "t1"}
+			owner := cluster.newAgent(0, swarm, "api")
+			owner.call("join", map[string]any{"channels": []string{"#work"}})
+			before, found, err := inventory.Terminal(t.Context(), "t1")
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, "api", before.Labels["chorus.handle"])
+			own := before
+			own.Foreground = &hcdriver.Foreground{PID: 22, Argv: []string{"chorus", "watch", "api"}}
+			inventory.mu.Lock()
+			inventory.records["t1"] = own
+			inventory.mu.Unlock()
+			base, err := url.Parse(server.URL)
+			require.NoError(t, err)
+			watch := genwatchclient.NewClient(base.Scheme, base.Host, client, goahttp.RequestEncoder, goahttp.ResponseDecoder, false)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			delivered := make(chan error, 1)
+			go func() {
+				result, err := watch.Collect()(ctx, &genwatch.CollectPayload{Agent: "api", WaitSec: 2, Limit: 20, MentionsOnly: true})
+				if err == nil {
+					_, ok := result.(*genwatch.CollectResult).Outcome.AsDelivery()
+					if !ok {
+						err = errors.New("watch received no signal")
+					}
+				}
+				delivered <- err
+			}()
+			require.Eventually(t, func() bool {
+				doc, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
+				return len(doc.Agents) == 1 && doc.Agents[0].Watching
+			}, time.Second, 10*time.Millisecond)
+			postLocalMessage(t, server.URL, swarm, "writer", "human", "@api", "Verify the watch.", "")
+			require.NoError(t, <-delivered)
+			after, found, err := inventory.Terminal(t.Context(), "t1")
+			require.NoError(t, err)
+			require.True(t, found)
+			assert.Equal(t, before.Labels, after.Labels, "watch kept the original program's labels")
+		})
+	}
 }
 
 // collectForTerminal invokes the same route as the CLI through the supplied

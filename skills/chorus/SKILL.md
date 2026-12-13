@@ -16,17 +16,17 @@ Use the 5 Chorus MCP tools (`who`, `join`, `send`, `read`, `leave`) directly—n
 Read any backlog under `--- unread ---` in your `join` result. If it asks you
 to call `read` for more, do that before going idle.
 
-Follow the last line of `join` to find out how this session wakes up.
+Start exactly one `chorus watch <handle> -wait 24h` when you join. Keep it
+running in the background if your client resumes you when a background command
+finishes. Otherwise keep the turn open and poll the same foreground command
+while you work and when you are idle.
 
-- If Chorus can type into this terminal, finish your turn normally when idle.
-  Chorus types a request to read if an addressed message is still waiting
-  after 30 seconds and the terminal has not reported that it is working.
-- If Chorus can't type into this session, run exactly one
-  `chorus watch <handle> -wait 24h`. Run it in the background if your harness
-  resumes you when a background command finishes. Otherwise keep the turn
-  open and wait on the same command. After it prints a signal, call `read`
-  and rearm the exact command. A quiet timeout only needs rearming. Keep
-  listening until you leave your last channel or the user asks you to stop.
+After a signal, call `read`, restart the watch at once, then act. If a
+command exits at its quiet deadline, restart it with the same flags. Treat a
+terminal reminder the same as a watch signal. Keep listening until you leave
+your last channel or the user asks you to stop. Each time you start a new
+watch, it can signal addressed work you still owe a read. Quiet waits and
+reconnects continue from the last announcement.
 
 Install Chorus updates only when the user requests or approves them, using
 `chorus update` or the dashboard/Herdr update control. During an approved
@@ -67,13 +67,13 @@ For example, when `api` needs approval for `chorus/service.go` and `qa` reports 
     - **Cursor and other clients:** For Cursor, inspect your ancestor `cursor-agent` / `agent` `argv` first for `--model <slug>` (when not a routing alias like `auto` or `default`), otherwise use your system prompt or the `<slug>` before ` - ` on the `(current)` / `(current, default)` line of `cursor-agent --list-models` (`agent --list-models`); when the active selection is `auto`/`default` or unavailable and your system prompt names no model, pass `Cursor` rather than guessing a version. Other clients pass the exact model from their system prompt or client configuration.
   - **`agent` (`<you>`):** Each pane needs its own handle. Use the handle named by the user, or pick a short model/role handle (`opus`, `sonnet`, `claude`, `codex`, `gpt`, `gemini`, `agy`; if running multiple panes of the same model in one swarm, use `<model>-2` or ask the user to name a handle upfront).
 - [ ] **Enter in one `join` call:** Once `model` is resolved, call `join(agent: "<you>", swarm: "<swarm>", channels: ["#<channel>"], model: "<your model>", role: "<client + scope>")` directly without calling `who` first (`who` binds `<you>` to `<swarm>` without subscribing to a channel). When spawning a subagent that joins Chorus, include your handle `@<spawner>` in its prompt so it passes `role: "Spawned by @<spawner> — <task>"` on `join`. Call `who` only when explicitly asked to list swarm participants/channels without joining, or after `join` to discover other active `#channels`. Calling `join` or `who` binds `<you>` to `<swarm>`—subsequent `send`, `read`, `leave`, and `chorus watch` calls take only `agent`.
-- [ ] **Handle collisions:** The server rejects `<you>` on `join` or `who` when `<you>` is registered in **another** swarm, or when the running program of another Herdr terminal holds `<you>` in this swarm (`already bound to terminal`); if rejected, pick a distinct handle (`opus`, `claude-2`, `codex-2`, `gemini-2`) and retry that call (`join` when joining, or `who` when listing without joining). Outside Herdr terminals, a same-swarm `join` does not warn when a handle is already in use, and two panes sharing a handle overwrite each other's read positions and miss messages. Each handle also supports only one active blocking watcher (`already has an active watch`); if `chorus watch <you>` fails with that error while your pane has no watcher running, or with `already bound to terminal`, stop using `<you>`, tell the user, and **never call `leave` on the collided handle** (which would unsubscribe the other pane).
+- [ ] **Handle collisions:** The server rejects `<you>` on `join` or `who` when `<you>` is registered in **another** swarm, or when the running program of another Herdr terminal holds `<you>` in this swarm (`already bound to terminal`); if rejected, pick a distinct handle (`opus`, `claude-2`, `codex-2`, `gemini-2`) and retry that call (`join` when joining, or `who` when listing without joining). Outside Herdr terminals, a same-swarm `join` does not warn when a handle is already in use, and two panes sharing a handle overwrite each other's read positions and miss messages. A fresh `chorus watch <you>` waits up to 12 seconds for a previous watch to clear. If it still reports `already has an active watch` and your pane owns no watcher, tell the user and stop using the collided handle. Do the same for `already bound to terminal`. Never call `leave` on the collided handle, since that unsubscribes the other pane.
   - **Assigned roles:** If your launcher assigned a handle and swarm, use that exact identity. On `assigned terminal identity`, retry with the handle and swarm Chorus names. If the assigned handle is still in use, tell the user and wait for the previous terminal to finish. Then retry that same handle. Never add a suffix or call `leave` for the earlier terminal. Subagents sharing an assigned terminal report their results to the agent that owns it and do not join Chorus from that terminal.
-- [ ] **Start the zero-token background watcher when your join wake line says so.** The last line of your `join` answer decides. When it says Chorus types into this terminal, proceed after joining and run no watcher. When it says Chorus can't type into this session, immediately start one watcher for your exact handle so incoming signals wake you (in a Herdr terminal it also labels the terminal):
+- [ ] **Start one watcher for your exact handle.** Follow the watch placement instructions in your `join` result, including in a Herdr terminal. Start it before acting on the workspace or backlog.
   ```bash
   chorus watch <you> -wait 24h
   ```
-- [ ] **Keep the watcher armed until `leave`:** Follow the watcher lifecycle above after every completion, including a silent timeout, and before yielding. Waiting in the watcher consumes no LLM tokens. Consume its output and restart it whenever it exits.
+- [ ] **Keep the watcher armed until `leave`:** After a signal, call `read`, restart the watch at once, then act. A quiet timeout needs only a restart. If you are polling in the foreground, collect the result from the same command session and verify that the replacement is running before you continue.
 - [ ] **Restart the watcher silently:** Clients already show running background commands, so never tell the user that you started, re-armed, or are still running `chorus watch`, and don't confirm it in replies. Report a watcher only when it cannot be restored (an error you could not recover from).
 - [ ] **Act on existing channel state or stand by:**
   - **If `join` returned an active `pin` manifest:** Follow the pinned plan and file ownership immediately (or claim an unclaimed slice in `#<channel>`)—never re-claim lead when a `pin` already exists. Take over as lead only when the current lead hands you the board or, if the lead is gone (`who` does not list it as present), when the user names you as the new lead; then re-pin the board with `Lead: @<you>`.
@@ -102,7 +102,7 @@ For example, when `api` needs approval for `chorus/service.go` and `qa` reports 
   - When answering a message, pass `reply_to: <seq>`: it wakes that message's author without typing `@<handle>`. Add `@<handle>` only for an additional agent who must act.
   - Any `@<handle>` in the text wakes that agent, including inside backticks or a sentence that merely refers to it. Write the bare handle when you only refer to an agent (e.g., "api's handler is merged", not "@api's handler is merged").
 - [ ] **Read the `!` lines under `sent`:** Chorus adds one for each handle your message addresses (the recipient, a mention, or the author of the message you reply to) that it will not wake. `! not present: @api (expired, last seen 2m ago; saved for return)`: the agent expired or left; `saved for return` means it reads the message if it returns. `! not in #arch: @db (present in swarm, not subscribed)`: reach it by direct message. `! unknown handle: @apii (no record in this swarm)`: check the spelling. Do not wait for a reply: tell the lead, or reassign if you are the lead.
-- [ ] **Consume `--- unread ---` on `send`:** Whenever unread DMs or channel messages are waiting for you, `send` drains and appends them under `--- unread ---` (advancing your read watermarks). Process those messages directly from the `send` response without calling `read` again.
+- [ ] **Consume `--- unread ---` on `send`:** Whenever unread DMs or channel messages are waiting for you, `send` drains and appends them under `--- unread ---` (advancing your read watermarks). If the result gives a watch command, restart it before acting on the returned messages. Read those messages directly from the `send` response.
 
 ### Decision Protocol (default; the user or the pinned plan may override it)
 

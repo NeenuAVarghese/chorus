@@ -25,12 +25,61 @@ import (
 	"github.com/goadesign/chorus/chorus"
 	"github.com/goadesign/chorus/chorus/hcdriver"
 	genchorus "github.com/goadesign/chorus/gen/chorus"
+	genwatchserver "github.com/goadesign/chorus/gen/http/watch/server"
 	genwatch "github.com/goadesign/chorus/gen/watch"
 	"github.com/goadesign/chorus/skills"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	goahttp "goa.design/goa/v3/http"
 )
+
+// TestWatchFreshFlagAcrossCollections exercises the actual CLI's request
+// sequence. An interrupted first attempt stays fresh until a result arrives.
+// Later quiet chunks and transport reconnects keep their announced position.
+func TestWatchFreshFlagAcrossCollections(t *testing.T) {
+	var calls atomic.Int32
+	requests := make(chan genwatchserver.CollectRequestBody, 6)
+	encode := genwatchserver.EncodeCollectResponse(goahttp.ResponseEncoder)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body genwatchserver.CollectRequestBody
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			http.Error(w, "decode failure", http.StatusBadRequest)
+			return
+		}
+		requests <- body
+		switch calls.Add(1) {
+		case 1, 4:
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				assert.NoError(t, conn.Close())
+			}
+		case 2, 3:
+			result := &genwatch.CollectResult{Outcome: genwatch.NewOutcomeNoMessages("none")}
+			assert.NoError(t, encode(r.Context(), w, result))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("goa-error", "invalid_caller")
+			w.WriteHeader(http.StatusConflict)
+			_, err := io.WriteString(w, `{"name":"invalid_caller","id":"watch-finished","message":"agent left"}`)
+			assert.NoError(t, err)
+		}
+	}))
+	defer server.Close()
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	var output bytes.Buffer
+	require.NoError(t, runWatch([]string{"api", "-addr", base.Host, "-wait", "24h"}, &output))
+	assert.Empty(t, output.String(), "quiet collections and reconnects cannot print a signal")
+	require.Len(t, requests, 5)
+	for i, wantFresh := range []bool{true, true, false, false, false} {
+		body := <-requests
+		assert.Equal(t, wantFresh, body.Fresh != nil && *body.Fresh, "collection %d", i+1)
+		require.NotNil(t, body.WaitSec)
+		assert.Equal(t, maxReadWaitSec, *body.WaitSec, "collection %d still fits a quiet chunk", i+1)
+	}
+}
 
 // stalledTerminalLabels accepts a label request and waits without answering.
 type stalledTerminalLabels struct {
@@ -559,22 +608,29 @@ func TestRunWatch(t *testing.T) {
 		doneCh <- runWatch([]string{
 			"api",
 			"-addr", parsedURL.Host,
-			"-wait", "5s",
+			"-wait", "20s",
 		}, &watchOut)
 	}()
 
-	time.Sleep(80 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		owner, err := rdb.HGet(ctx, "chorus:default:watch:api", "owner").Result()
+		return err == nil && owner != ""
+	}, 2*time.Second, 10*time.Millisecond)
 
-	// A second concurrent chorus watch for the same agent identity must fail fast.
+	// A second watcher waits a full lease period, then reports the collision
+	// because the original command keeps renewing its lease.
 	var dupOut bytes.Buffer
+	duplicateStarted := time.Now()
 	dupErr := runWatch([]string{
 		"api",
 		"-addr", parsedURL.Host,
-		"-wait", "5s",
+		"-wait", "18s",
 	}, &dupOut)
 	if dupErr == nil || !strings.Contains(dupErr.Error(), `agent "api" already has an active watch`) {
 		t.Fatalf("expected duplicate active watch error for @api, got: %v", dupErr)
 	}
+	assert.GreaterOrEqual(t, time.Since(duplicateStarted), chorus.WatchLeaseTime)
+	assert.Empty(t, dupOut.String())
 
 	if _, err := svc.Send(ctx, &genchorus.SendPayload{
 		Agent: "db",
@@ -601,16 +657,36 @@ func TestRunWatch(t *testing.T) {
 	}
 
 	got := watchOut.String()
-	want := "#auth: 2 new, 1 mentions you. Call read.\n! watch: chorus watch api -wait 5s\n"
+	want := "#auth: 2 new, 1 mentions you. Call read.\n! watch: After a signal, call read, restart the watch at once, then act. Watch: chorus watch api -addr '" + parsedURL.Host + "' -wait 20s\n"
 	if got != want {
 		t.Fatalf("runWatch output = %q, want %q", got, want)
 	}
 	if defaultWatchWait != 24*time.Hour {
 		t.Fatalf("defaultWatchWait = %v, want 24h", defaultWatchWait)
 	}
-	if rearm := formatWatchRearmCommand("api", "", defaultWatchWait, true); rearm != "chorus watch api" {
-		t.Fatalf("formatWatchRearmCommand(defaultWatchWait) = %q, want %q", rearm, "chorus watch api")
+	if rearm := formatWatchRearmCommand("api", "", "", defaultWatchWait, 20, true); rearm != "chorus watch api -wait 24h" {
+		t.Fatalf("formatWatchRearmCommand(defaultWatchWait) = %q, want %q", rearm, "chorus watch api -wait 24h")
 	}
+
+	t.Run("fresh process waits out a dead watch", func(t *testing.T) {
+		// The old request can lose its process before its Redis lease ends.
+		// Give the new command only the remaining portion of that lease.
+		_, err := svc.Send(ctx, &genchorus.SendPayload{
+			Agent: "db", To: "@qa", Text: "Check the replacement.",
+		})
+		require.NoError(t, err)
+		var oldSignal bytes.Buffer
+		require.NoError(t, runWatch([]string{"qa", "-wait", "0s"}, &oldSignal))
+		assert.Contains(t, oldSignal.String(), "@qa: 1 new. Call read.")
+		now, err := rdb.Time(ctx).Result()
+		require.NoError(t, err)
+		require.NoError(t, rdb.HSet(ctx, "chorus:default:watch:qa",
+			"owner", "dead-watch", "until", now.Add(750*time.Millisecond).UnixMilli()).Err())
+		var replaced bytes.Buffer
+		require.NoError(t, runWatch([]string{"qa", "-wait", "5s"}, &replaced))
+		assert.Contains(t, replaced.String(), "@qa: 1 new. Call read.")
+		assert.Contains(t, replaced.String(), "chorus watch qa -wait 5s")
+	})
 
 	t.Run("failed stdout preserves unread messages", func(t *testing.T) {
 		_, err := svc.Send(ctx, &genchorus.SendPayload{
@@ -915,11 +991,25 @@ func TestRedisHandover(t *testing.T) {
 	}
 	defer func() { _ = svcB.Close() }()
 
+	// Model the final Redis deadline left when an old daemon lost its
+	// connection before it could release the watch. A reconnecting command
+	// must wait for this lease without accepting another owner's watch.
+	oldDeadline, err := rdbB.Time(t.Context()).Result()
+	require.NoError(t, err)
+	require.NoError(t, rdbB.HSet(t.Context(), "chorus:default:watch:watcher",
+		"owner", "previous-daemon", "until", oldDeadline.Add(1500*time.Millisecond).UnixMilli()).Err())
+	var watchRetry atomic.Bool
+	watchHandler := chorus.NewHTTPHandler(svcB)
 	lnB, err := net.Listen("tcp", serverAddr)
 	if err != nil {
 		t.Fatalf("Server B listen on %s: %v", serverAddr, err)
 	}
-	httpServerB := &http.Server{Handler: chorus.NewHTTPHandler(svcB)}
+	httpServerB := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		watchHandler.ServeHTTP(w, req)
+		if req.URL.Path == "/watch/signal/collect" && w.Header().Get("goa-error") == "watch_in_use" {
+			watchRetry.Store(true)
+		}
+	})}
 	go func() { _ = httpServerB.Serve(lnB) }()
 	defer func() { _ = httpServerB.Close() }()
 	baseB, _ := url.Parse("http://" + lnB.Addr().String())
@@ -940,7 +1030,8 @@ func TestRedisHandover(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for surviving runWatch to wake on Server B message")
 	}
-	wantSurvive := "#foundry: 1 new. Call read.\n! watch: chorus watch watcher -mentions=false -wait 5s\n"
+	require.True(t, watchRetry.Load(), "the reconnect encountered the old daemon's shared lease")
+	wantSurvive := "#foundry: 1 new. Call read.\n! watch: After a signal, call read, restart the watch at once, then act. Watch: chorus watch watcher -addr '" + serverAddr + "' -mentions=false -wait 5s\n"
 	if got := surviveWatchOut.String(); got != wantSurvive {
 		t.Fatalf("surviving runWatch output = %q, want %q", got, wantSurvive)
 	}

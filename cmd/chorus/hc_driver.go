@@ -109,8 +109,8 @@ func (hc hcConnect) Subscribe(ctx context.Context, emit func(hcdriver.Update)) e
 	return err
 }
 
-// Send submits a wake through hc's normal draft and dialog checks. An empty
-// status omits the guard for versions that cannot guard a completed turn.
+// Send submits a reminder through Herdr's normal draft and dialog checks.
+// A program without a reported status cannot supply a status guard.
 func (hc hcConnect) Send(ctx context.Context, address, status, message string) error {
 	_, err := hc.SendWithTurn(ctx, address, status, message)
 	return err
@@ -137,7 +137,8 @@ func (hc hcConnect) SendWithTurn(ctx context.Context, address, status, message s
 			}
 			return nil
 		}
-		if status == "done" && reply.Error.Code == -32602 {
+		if status == "done" && reply.Error.Code == -32602 && reply.Error.Data.Kind == "invalid_params" &&
+			reply.Error.Message == "unknown variant `done`, expected `idle` or `working`" {
 			return hcdriver.ErrGuardUnsupported
 		}
 		switch reply.Error.Data.Kind {
@@ -244,7 +245,7 @@ func processIdentityToken(pid int, boot, start string) string {
 // startHCDriver runs while the Chorus HTTP listener is serving, if hc is
 // installed. The returned function waits for shutdown after canceling ctx.
 func startHCDriver(
-	ctx context.Context, hc hcConnect, bindings *hcdriver.Bindings, svc *chorus.Service, onlineWindow time.Duration,
+	ctx context.Context, hc hcConnect, bindings *hcdriver.Bindings, svc *chorus.Service,
 ) func() {
 	if bindings == nil {
 		return func() {}
@@ -253,7 +254,7 @@ func startHCDriver(
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		hcdriver.Run(ctx, hc, svc, bindings, onlineWindow)
+		hcdriver.Run(ctx, hc, svc, bindings)
 	}()
 	return func() {
 		cancel()

@@ -60,6 +60,7 @@ func EncodeCollectRequest(encoder func(*http.Request) goahttp.Encoder) func(*htt
 // DecodeCollectResponse may return the following errors:
 //   - "invalid_pattern" (type *goa.ServiceError): http.StatusBadRequest
 //   - "invalid_caller" (type *goa.ServiceError): http.StatusConflict
+//   - "watch_in_use" (type *goa.ServiceError): http.StatusConflict
 //   - error: internal error
 func DecodeCollectResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
 	return func(resp *http.Response) (result any, decodeErr error) {
@@ -112,19 +113,43 @@ func DecodeCollectResponse(decoder func(*http.Response) goahttp.Decoder, restore
 			}
 			return nil, NewCollectInvalidPattern(&body)
 		case http.StatusConflict:
-			var (
-				body CollectInvalidCallerResponseBody
-				err  error
-			)
-			err = decoder(resp).Decode(&body)
-			if err != nil {
-				return nil, goahttp.ErrDecodingError("watch", "collect", err)
+			en := resp.Header.Get("goa-error")
+			switch en {
+			case "invalid_caller":
+				var (
+					body CollectInvalidCallerResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("watch", "collect", err)
+				}
+				err = ValidateCollectInvalidCallerResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("watch", "collect", err)
+				}
+				return nil, NewCollectInvalidCaller(&body)
+			case "watch_in_use":
+				var (
+					body CollectWatchInUseResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("watch", "collect", err)
+				}
+				err = ValidateCollectWatchInUseResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("watch", "collect", err)
+				}
+				return nil, NewCollectWatchInUse(&body)
+			default:
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("watch", "collect", err)
+				}
+				return nil, goahttp.ErrInvalidResponse("watch", "collect", resp.StatusCode, string(body))
 			}
-			err = ValidateCollectInvalidCallerResponseBody(&body)
-			if err != nil {
-				return nil, goahttp.ErrValidationError("watch", "collect", err)
-			}
-			return nil, NewCollectInvalidCaller(&body)
 		default:
 			body, err := io.ReadAll(resp.Body)
 			if err != nil {
@@ -239,7 +264,8 @@ func unmarshalOutcomeDeliveryResponseBodyToWatchOutcomeDelivery(v *OutcomeDelive
 // *WatchConfirmationResponseBody.
 func unmarshalWatchConfirmationResponseBodyToWatchWatchConfirmation(v *WatchConfirmationResponseBody) *watch.WatchConfirmation {
 	res := &watch.WatchConfirmation{
-		Swarm: *v.Swarm,
+		Swarm:      *v.Swarm,
+		WatchToken: v.WatchToken,
 	}
 	res.Positions = make([]*watch.WatchPosition, len(v.Positions))
 	for i, val := range v.Positions {
@@ -271,7 +297,8 @@ func unmarshalWatchPositionResponseBodyToWatchWatchPosition(v *WatchPositionResp
 // *watch.WatchConfirmation.
 func marshalWatchWatchConfirmationToWatchConfirmationRequestBody(v *watch.WatchConfirmation) *WatchConfirmationRequestBody {
 	res := &WatchConfirmationRequestBody{
-		Swarm: v.Swarm,
+		Swarm:      v.Swarm,
+		WatchToken: v.WatchToken,
 	}
 	if v.Positions != nil {
 		res.Positions = make([]*WatchPositionRequestBody, len(v.Positions))
@@ -307,7 +334,8 @@ func marshalWatchWatchPositionToWatchPositionRequestBody(v *watch.WatchPosition)
 // *WatchConfirmationRequestBody.
 func marshalWatchConfirmationRequestBodyToWatchWatchConfirmation(v *WatchConfirmationRequestBody) *watch.WatchConfirmation {
 	res := &watch.WatchConfirmation{
-		Swarm: v.Swarm,
+		Swarm:      v.Swarm,
+		WatchToken: v.WatchToken,
 	}
 	if v.Positions != nil {
 		res.Positions = make([]*watch.WatchPosition, len(v.Positions))

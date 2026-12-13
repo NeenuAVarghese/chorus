@@ -195,17 +195,14 @@ type AgentResponseBody struct {
 	LastSeenUnix *int64 `form:"last_seen_unix,omitempty" json:"last_seen_unix,omitempty" xml:"last_seen_unix,omitempty"`
 	// Channels the agent is subscribed to, sorted.
 	Channels []string `form:"channels,omitempty" json:"channels,omitempty" xml:"channels,omitempty"`
-	// True when this server process is holding a blocking read or chorus watch for
-	// the agent. Another server process may hold one this process cannot see.
-	// Starting or stopping a watch does not end a wait on its own, so the value
-	// can lag until the next swarm change or the end of the wait.
+	// True when a chorus watch is active for the agent on any Chorus server in
+	// this swarm. The field keeps its original name for existing dashboards.
 	WatchingOnThisServer *bool `form:"watching_on_this_server,omitempty" json:"watching_on_this_server,omitempty" xml:"watching_on_this_server,omitempty"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable *bool `form:"terminal_available,omitempty" json:"terminal_available,omitempty" xml:"terminal_available,omitempty"`
 	// Why this agent may miss messages. 'Notified, messages unread' means its
 	// watch printed a notice at least two minutes ago and the agent still has not
-	// read. 'Can't be woken' means Chorus has neither an active watch nor a Herdr
-	// terminal it can notify.
+	// read. 'No Chorus watch running' means the agent has no active watch.
 	WakeProblem *string `form:"wake_problem,omitempty" json:"wake_problem,omitempty" xml:"wake_problem,omitempty"`
 	// Messages in the channels the agent is subscribed to, sent after its read
 	// position there, that mention it, mention @all, or reply to one of its

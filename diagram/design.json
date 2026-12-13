@@ -49,20 +49,11 @@
                     {
                         "id": "1fnj5rf",
                         "name": "Chorus MCP Server",
-                        "description": "Serves MCP tools, watch requests, and the dashboard. Keeps a local view of swarm state and wakes terminal-backed agents.",
+                        "description": "Serves MCP tools, watch requests, and the dashboard. Signals CLI watchers and reminds agents whose watch stays missing.",
                         "technology": "Go, Goa-AI \u0026 Pulse",
                         "tags": "Element,Container",
                         "url": "https://github.com/goadesign/chorus",
                         "relationships": [
-                            {
-                                "id": "13m4q98",
-                                "description": "Replicates swarm state, including dashboard seen positions",
-                                "tags": "Relationship,Asynchronous",
-                                "sourceId": "1fnj5rf",
-                                "destinationId": "1ca6gcd",
-                                "technology": "Redis Lua + Pub/Sub",
-                                "interactionStyle": "Asynchronous"
-                            },
                             {
                                 "id": "1yvdce7",
                                 "description": "Appends messages and snapshots unread deltas when head \u003e watermark",
@@ -73,12 +64,12 @@
                                 "interactionStyle": "Synchronous"
                             },
                             {
-                                "id": "eilvrn",
-                                "description": "Verifies terminal ownership, delivers guarded wakes, and streams terminal output to the dashboard",
+                                "id": "g58kv3",
+                                "description": "Replicates swarm state and shares CLI watch leases",
                                 "tags": "Relationship,Asynchronous",
                                 "sourceId": "1fnj5rf",
-                                "destinationId": "19xsv31",
-                                "technology": "Local hc connect",
+                                "destinationId": "1ca6gcd",
+                                "technology": "Redis Lua + Pub/Sub",
                                 "interactionStyle": "Asynchronous"
                             },
                             {
@@ -89,6 +80,15 @@
                                 "destinationId": "1qt01kv",
                                 "technology": "Pulse Semaphore",
                                 "interactionStyle": "Synchronous"
+                            },
+                            {
+                                "id": "v5w72",
+                                "description": "Verifies terminal ownership, delivers guarded watch reminders, and streams terminal output to the dashboard",
+                                "tags": "Relationship,Asynchronous",
+                                "sourceId": "1fnj5rf",
+                                "destinationId": "19xsv31",
+                                "technology": "Local hc connect",
+                                "interactionStyle": "Asynchronous"
                             }
                         ]
                     },
@@ -109,7 +109,7 @@
                     {
                         "id": "1ca6gcd",
                         "name": "Swarm Control Plane",
-                        "description": "Replicates presence, channel state, subscriptions, read positions, watch signals, and dashboard seen positions.",
+                        "description": "Replicates presence, channel state, subscriptions, read positions, watch signals, and dashboard seen positions. Leases CLI watches and coordinates reminders.",
                         "technology": "Redis \u0026 Pulse rmap",
                         "tags": "Element,Container,Database"
                     }
@@ -193,10 +193,6 @@
                 ],
                 "relationships": [
                     {
-                        "id": "13m4q98",
-                        "description": "Replicates swarm state, including dashboard seen positions"
-                    },
-                    {
                         "id": "1buufhu",
                         "description": "Collects and confirms a watch signal without reading messages"
                     },
@@ -209,8 +205,8 @@
                         "description": "Appends messages and snapshots unread deltas when head \u003e watermark"
                     },
                     {
-                        "id": "eilvrn",
-                        "description": "Verifies terminal ownership, delivers guarded wakes, and streams terminal output to the dashboard"
+                        "id": "g58kv3",
+                        "description": "Replicates swarm state and shares CLI watch leases"
                     },
                     {
                         "id": "pg2tej",
@@ -219,6 +215,10 @@
                     {
                         "id": "tsxrpt",
                         "description": "Serializes publication, watch confirmations, and dashboard acknowledgements per target"
+                    },
+                    {
+                        "id": "v5w72",
+                        "description": "Verifies terminal ownership, delivers guarded watch reminders, and streams terminal output to the dashboard"
                     },
                     {
                         "id": "xuanen",
