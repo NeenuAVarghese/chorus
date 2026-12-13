@@ -35,9 +35,10 @@ func TestGuardedWake(t *testing.T) {
 	assert.Contains(t, hc.text, "agent \"guide\"")
 	assert.Equal(t, terminal.Address, hc.address)
 
-	terminal.Turn++
+	bus.reads = map[string]int{"@guide": 1}
 	attemptWake(ctx, d, terminal)
-	assert.Len(t, hc.guards, 3, "stale unread mail must not start an automatic loop")
+	assert.Len(t, hc.guards, 3, "reading the prompt does not wake the same turn again")
+	terminal.Turn++
 	bus.sequences = map[string]int{"#review": 1}
 	terminal.Status = &Status{State: "working"}
 	attemptWake(ctx, d, terminal)
@@ -176,6 +177,77 @@ func TestTerminalWakeAfterDelay(t *testing.T) {
 			assert.Len(t, hc.guards, 1, "a working terminal must not be interrupted")
 		})
 	}
+}
+
+// TestUnreportedWakeWaitsForRead verifies that new mail in any conversation
+// cannot stack prompts on a terminal that has not reported a completed turn.
+func TestUnreportedWakeWaitsForRead(t *testing.T) {
+	term := trackedTerminal()
+	bus := &testBus{sequences: map[string]int{"#review": 2}, reads: make(map[string]int)}
+	hc := &testHC{}
+	d := &driver{bus: bus, hc: hc, wakes: make(map[string]delivery)}
+	attemptWake(t.Context(), d, term)
+	require.Equal(t, []string{""}, hc.guards)
+
+	// A publisher can set the next mention before committing its head. This
+	// leaves the saved read position unchanged while no mention can be sent.
+	bus.sequences["#review"] = 0
+	bus.sequences["@guide"] = 1
+	attemptWake(t.Context(), d, term)
+	bus.sequences["#review"] = 3
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 1, "new mail cannot stack a second prompt without a read")
+
+	// A limited read can make progress without reading the whole conversation.
+	bus.reads["#review"] = 1
+	attemptWake(t.Context(), d, term)
+	require.Len(t, hc.guards, 2, "read progress lets newer mail wake the terminal")
+	bus.reads["#review"] = 2
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 2, "partial reads do not repeat a prompt for the same mail")
+
+	bus.reads["#review"] = 3
+	bus.sequences["@guide"] = 2
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 3, "a caught-up conversation also records read progress")
+}
+
+// TestReportedWakeAfterMissedRead verifies one retry for ignored mail and
+// further prompts for newer mail after a terminal reports a later turn.
+func TestReportedWakeAfterMissedRead(t *testing.T) {
+	term := trackedTerminal()
+	term.Status = &Status{State: "idle"}
+	bus := &testBus{sequences: map[string]int{"#review": 1}}
+	hc := &testHC{}
+	d := &driver{bus: bus, hc: hc, wakes: make(map[string]delivery)}
+	attemptWake(t.Context(), d, term)
+	attemptWake(t.Context(), d, term)
+	require.Equal(t, []string{"idle"}, hc.guards)
+
+	term.Turn++
+	term.Status = &Status{State: "done"}
+	hc.sendErr = ErrGuardUnsupported
+	attemptWake(t.Context(), d, term)
+	attemptWake(t.Context(), d, term)
+	term.Status = &Status{State: "idle"}
+	hc.sendErr = nil
+	attemptWake(t.Context(), d, term)
+	attemptWake(t.Context(), d, term)
+	assert.Equal(t, []string{"idle", "done", "idle"}, hc.guards, "a refusal leaves the one retry available")
+
+	term.Turn++
+	attemptWake(t.Context(), d, term)
+	term.Status = &Status{State: "working"}
+	bus.sequences["#review"] = 2
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 3, "a completed turn alone cannot repeat again, and working is ineligible")
+	term.Turn++
+	term.Status = &Status{State: "done"}
+	attemptWake(t.Context(), d, term)
+	assert.Equal(t, []string{"idle", "done", "idle", "done"}, hc.guards, "new addressed mail after a later turn can wake")
+	term.Turn++
+	attemptWake(t.Context(), d, term)
+	assert.Len(t, hc.guards, 4, "new mail does not reset the retry while nothing has been read")
 }
 
 // TestWakeDeadlineWithoutAnotherEvent proves a quiet terminal still receives
@@ -536,7 +608,7 @@ func TestWakeStateAcrossReconnect(t *testing.T) {
 	}}
 	term := trackedTerminal()
 	term.Status = &Status{State: "idle"}
-	previous := delivery{owner: terminalIdentity(term), turn: 1, sequences: map[string]int{"#review": 1}}
+	previous := delivery{owner: terminalIdentity(term), turn: 1, covered: map[string]WakePosition{"#review": {Addressed: 1}}}
 	d := &driver{bus: bus, hc: hc, wakes: map[string]delivery{term.Address: previous}}
 	done := make(chan error, 1)
 	go func() { done <- d.runSession(ctx, nil) }()
@@ -712,9 +784,11 @@ func (i *unavailableBindingInventory) Terminals(context.Context, bool) ([]Termin
 func (b *testBus) AgentWakePositions(context.Context, string, string) (map[string]WakePosition, error) {
 	positions := make(map[string]WakePosition)
 	for target, sequence := range b.sequences {
-		if b.reads[target] < sequence {
-			positions[target] = WakePosition{Read: b.reads[target], Addressed: sequence}
+		read := b.reads[target]
+		if sequence <= read {
+			sequence = 0
 		}
+		positions[target] = WakePosition{Read: read, Addressed: sequence}
 	}
 	return positions, nil
 }

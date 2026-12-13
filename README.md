@@ -128,6 +128,14 @@ after a turn ends, or when it reports no status. Herdr holds delivery during
 a draft, up to its configured draft wait, and refuses to type into a blocked
 dialog. The last line of `join` tells the session to rely on its verified
 terminal or to keep `chorus watch` running.
+
+If the terminal reports a completed turn and the agent has yet to read, Chorus
+can prompt once more for the same messages. New addressed mail can prompt again
+after a later reported turn. A terminal that reports no turn status gets one
+prompt until the agent makes progress reading the conversations it covered.
+If the terminal drops that prompt, the messages remain unread in `who`. Run
+`chorus watch` to receive a signal for unread mail from such a session.
+
 Chorus removes its labels when the agent leaves its last channel or its
 program exits. Until then, a second terminal that tries the same handle is
 refused.

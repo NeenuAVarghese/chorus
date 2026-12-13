@@ -54,8 +54,9 @@ func (s *Service) TouchManagedAgent(
 	return err
 }
 
-// AgentWakePositions returns the read and latest addressed positions for
-// each target with an unread mention, reply, or direct message.
+// AgentWakePositions returns saved read positions for a live agent's inbox and
+// subscribed channels, plus the latest committed unread message addressing it
+// in each. An agent without a live registration has no wake positions.
 func (s *Service) AgentWakePositions(ctx context.Context, swarm, handle string) (map[string]hcdriver.WakePosition, error) {
 	sw, err := s.swarm(ctx, swarm)
 	if err != nil {
@@ -95,27 +96,23 @@ func (s *Service) WatchSwarm(ctx context.Context, swarm string, changed func()) 
 // wakePositions checks retained metadata, leaving streams and read positions
 // untouched until the agent invokes read.
 func (sw *swarmHandle) wakePositions(handle string) map[string]hcdriver.WakePosition {
-	var positions map[string]hcdriver.WakePosition
+	targets := sw.readTargets(handle, "")
+	positions := make(map[string]hcdriver.WakePosition, len(targets))
 	lower := strings.ToLower(handle)
-	for _, target := range sw.readTargets(handle, "") {
+	for _, target := range targets {
 		headRaw, _ := sw.state.Get(headMapKey(target))
 		cursorRaw, _ := sw.state.Get(cursorMapKey(handle, target))
 		head, cursor := parseSeq(headRaw), parseSeq(cursorRaw)
-		if head <= cursor {
-			continue
-		}
 		seq := head
-		if target[0] == '#' {
+		if head > cursor && target[0] == '#' {
 			mentionRaw, _ := sw.state.Get(mentionMapKey(lower, target))
 			allRaw, _ := sw.state.Get(mentionMapKey("all", target))
-			mention := max(parseSeq(mentionRaw), parseSeq(allRaw))
-			if mention <= cursor || mention > head {
-				continue
-			}
-			seq = mention
+			seq = max(parseSeq(mentionRaw), parseSeq(allRaw))
 		}
-		if positions == nil {
-			positions = make(map[string]hcdriver.WakePosition)
+		// Publication records the mention before advancing the head. Until it
+		// finishes, the new mention cannot trigger a wake or hide read progress.
+		if seq <= cursor || seq > head {
+			seq = 0
 		}
 		positions[target] = hcdriver.WakePosition{Read: cursor, Addressed: seq}
 	}

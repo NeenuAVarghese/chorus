@@ -32,14 +32,17 @@ type (
 	// message history or consuming an agent's unread messages.
 	Chorus interface {
 		TouchAgent(ctx context.Context, swarm, handle string) error
+		// AgentWakePositions returns one position per current conversation.
 		AgentWakePositions(ctx context.Context, swarm, handle string) (map[string]WakePosition, error)
 		WatchSwarm(ctx context.Context, swarm string, changed func()) error
 	}
 
-	// WakePosition reports the agent's read and latest addressed positions in
-	// one conversation. An addressed message stays unread until Read reaches it.
+	// WakePosition reports the agent's saved read position and latest committed
+	// unread message that addresses it in one conversation.
 	WakePosition struct {
-		Read      int
+		// Read is the last sequence the agent has read through.
+		Read int
+		// Addressed is zero when there is no committed unread addressed message.
 		Addressed int
 	}
 
@@ -115,8 +118,10 @@ type (
 		owner terminalOwner
 		// turn is the reported turn when the request was sent.
 		turn uint64
-		// sequences are the unread messages that prompted the request.
-		sequences map[string]int
+		// covered records addressed messages and read positions at submission.
+		covered map[string]WakePosition
+		// repeated means this unread batch has already had its recovery prompt.
+		repeated bool
 		// unsupported records a definitely refused done guard on older hc.
 		unsupported bool
 	}
@@ -474,25 +479,21 @@ func (d *driver) planWake(ctx context.Context, term Terminal) (*wakeAttempt, tim
 		recordFailure(ctx, "wake_positions", err)
 		return nil, time.Time{}
 	}
-	for target, sequence := range previous.sequences {
-		if position, unread := positions[target]; !unread || position.Read >= sequence {
-			delete(previous.sequences, target)
-		}
-	}
 	owner := terminalIdentity(term)
 	pending := d.pending[term.Address]
 	if pending.owner != owner {
 		pending = pendingWake{owner: owner}
 	}
 	for target := range pending.targets {
-		if position, unread := positions[target]; !unread || position.Addressed == previous.sequences[target] {
+		position := positions[target]
+		if position.Addressed == 0 || position.Addressed == previous.covered[target].Addressed {
 			delete(pending.targets, target)
 		}
 	}
 	now := d.wakeNow()
 	var due time.Time
 	for target, position := range positions {
-		if position.Addressed == previous.sequences[target] {
+		if position.Addressed == 0 || position.Addressed == previous.covered[target].Addressed {
 			continue
 		}
 		waiting, tracked := pending.targets[target]
@@ -509,34 +510,74 @@ func (d *driver) planWake(ctx context.Context, term Terminal) (*wakeAttempt, tim
 	}
 	if due.IsZero() {
 		delete(d.pending, term.Address)
-		return nil, time.Time{}
+	} else {
+		if d.pending == nil {
+			d.pending = make(map[string]pendingWake)
+		}
+		d.pending[term.Address] = pending
 	}
-	if d.pending == nil {
-		d.pending = make(map[string]pendingWake)
-	}
-	d.pending[term.Address] = pending
 	guard := term.wakeGuard()
 	if guard != "" && guard != "idle" && guard != "done" {
 		return nil, time.Time{}
 	}
-	if guard != "" && seen && previous.turn == term.Turn && (!previous.unsupported || guard == "done") {
+	// A definitely refused done guard leaves that same turn eligible for an
+	// idle send. Otherwise a reported turn must be newer than the last wake.
+	retryIdle := previous.unsupported && guard == "idle" && term.Turn == previous.turn
+	if guard != "" && seen && term.Turn <= previous.turn && !retryIdle {
 		return nil, time.Time{}
 	}
-	if now.Before(due) {
+	// Without a reported turn boundary, only a read can confirm the agent
+	// acted on a previous wake. New mail alone could stack another queued line.
+	awaitingRead := previous.awaitingRead(positions)
+	if guard == "" && awaitingRead {
+		return nil, time.Time{}
+	}
+	repeat := due.IsZero()
+	if repeat && (!awaitingRead || previous.repeated) {
+		return nil, time.Time{}
+	}
+	if !repeat && now.Before(due) {
 		return nil, due
 	}
-	sequences := make(map[string]int, len(positions))
+	covered := make(map[string]WakePosition)
 	for target, position := range positions {
-		sequences[target] = position.Addressed
+		if position.Addressed > 0 {
+			covered[target] = position
+		}
+	}
+	if len(covered) == 0 {
+		return nil, time.Time{}
 	}
 	attempt := &wakeAttempt{
 		terminal: term,
-		current:  delivery{owner: owner, turn: term.Turn, sequences: sequences},
+		current: delivery{
+			owner:    owner,
+			turn:     term.Turn,
+			covered:  covered,
+			repeated: repeat || awaitingRead && previous.repeated,
+		},
 	}
 	if seen {
 		attempt.prior = &previous
 	}
 	return attempt, time.Time{}
+}
+
+// awaitingRead reports whether any of the conversations covered by the
+// previous prompt remain subscribed and none of their read positions moved.
+func (w delivery) awaitingRead(positions map[string]WakePosition) bool {
+	awaiting := false
+	for target, previous := range w.covered {
+		current, subscribed := positions[target]
+		if !subscribed {
+			continue
+		}
+		if current.Read > previous.Read {
+			return false
+		}
+		awaiting = true
+	}
+	return awaiting
 }
 
 // sendWake can wait for a draft to clear without stopping sibling wakes or
@@ -584,7 +625,12 @@ func (d *driver) finishWake(result wakeResult) {
 	address := attempt.terminal.Address
 	switch {
 	case errors.Is(err, ErrGuardUnsupported):
-		d.wakes[address] = delivery{owner: attempt.current.owner, turn: attempt.current.turn, unsupported: true}
+		refusal := delivery{owner: attempt.current.owner, turn: attempt.current.turn, unsupported: true}
+		if attempt.prior != nil {
+			refusal.covered = attempt.prior.covered
+			refusal.repeated = attempt.prior.repeated
+		}
+		d.wakes[address] = refusal
 	case errors.Is(err, ErrStatusChanged) || errors.Is(err, ErrWakeNotSubmitted):
 		if attempt.prior == nil {
 			delete(d.wakes, address)
