@@ -8,8 +8,10 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +37,14 @@ type terminalInventory struct {
 	unavailable bool
 }
 
+// presenceTerminals observes the same records used by the real watch handler.
+// It captures any reminder the driver would have submitted.
+type presenceTerminals struct {
+	*terminalInventory
+	pastes chan string
+	lists  atomic.Int64
+}
+
 // pausedTerminalLookup holds a claimed read after it resolved its registration.
 type pausedTerminalLookup struct {
 	*terminalInventory
@@ -45,6 +55,117 @@ type pausedTerminalLookup struct {
 // unverifiedProcessIdentity models a system that can check a PID but cannot
 // verify its process start time.
 func unverifiedProcessIdentity(int) string { return "" }
+
+// TestWatchBoundChildKeepsItsRegistration uses an unreported agent whose
+// terminal root is a shell. Only the bound child's lifetime keeps it present.
+func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
+	const swarm, channel, agent = "terminal-presence", "#work", "api"
+	const onlineWindow = 2 * time.Second
+	term := testAgentTerminal("t1", 73)
+	shellPID := 5
+	term.PID = &shellPID
+	hc := &presenceTerminals{
+		terminalInventory: &terminalInventory{records: map[string]hcdriver.Terminal{term.Address: term}},
+		pastes:            make(chan string, 2),
+	}
+	var live atomic.Bool
+	live.Store(true)
+	bindings := hcdriver.NewBindings(hc, "zsh", func(pid int) bool {
+		return pid == shellPID || (pid == 73 && live.Load())
+	}, func(pid int) string {
+		if pid == 73 && live.Load() {
+			return "agent-start"
+		}
+		return ""
+	})
+	c := newTestCluster(t, 1, []chorus.Option{
+		chorus.WithTerminalBindings(bindings), chorus.WithOnlineWindow(onlineWindow),
+	})
+	server := c.replicas[0].httpServer
+	worker := c.newAgent(0, swarm, agent)
+	writer := c.newAgent(0, swarm, "lead")
+	join := map[string]any{"channels": []string{channel}}
+	worker.call("join", join)
+	writer.call("join", join)
+	writer.send(channel, "@api saved work.", 0)
+
+	ctx := t.Context()
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	httpClient := *server.Client()
+	httpClient.Transport = claimedTerminalTransport{RoundTripper: httpClient.Transport, address: term.Address}
+	watcher := genwatchclient.NewClient(base.Scheme, base.Host, &httpClient, goahttp.RequestEncoder, goahttp.ResponseDecoder, false)
+	raw, err := watcher.Collect()(ctx, &genwatch.CollectPayload{Agent: agent, WaitSec: 1, MentionsOnly: true, Limit: 20})
+	require.NoError(t, err)
+	delivery, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
+	require.True(t, ok)
+	_, err = watcher.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: agent, Confirmation: delivery.Confirmation})
+	require.NoError(t, err)
+	current, found, err := hc.Terminal(ctx, term.Address)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "73", current.Labels["chorus.bound"])
+	require.Equal(t, "73:agent-start", current.Labels["chorus.process-start"])
+	require.Nil(t, current.Status)
+
+	// Age the reported-status obligation to make any erroneous reminder
+	// immediately visible while the unreported child is still running.
+	key := "chorus:" + swarm + ":watch:" + agent
+	entry, err := c.rdb.HGet(ctx, key, channel).Result()
+	require.NoError(t, err)
+	_, sequence, ok := strings.Cut(entry, ":")
+	require.True(t, ok)
+	require.NoError(t, c.rdb.HSet(ctx, key, channel, "1:"+sequence).Err())
+
+	c.advanceClock(time.Second)
+	driverCtx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		hcdriver.Run(driverCtx, hc, c.replicas[0].svc, bindings, onlineWindow)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	// A new list proves the previous pass, including its possible write,
+	// finished. Wait for two lists after changing the test clock or process.
+	waitForPass := func() {
+		before := hc.lists.Load()
+		require.Eventually(t, func() bool { return hc.lists.Load() >= before+2 },
+			4*time.Second, 10*time.Millisecond)
+	}
+	for _, advance := range []time.Duration{0, time.Second, time.Second} {
+		c.advanceClock(advance)
+		waitForPass()
+		view, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
+		require.NotEmpty(t, view.Agents)
+		require.Equal(t, agent, view.Agents[0].Handle, "the running child is missing from the roster")
+		assert.Equal(t, c.currentTime().Unix(), view.Agents[0].LastSeen)
+		assert.False(t, view.Agents[0].Watching, "the registration check does not start a watch")
+	}
+	assert.Empty(t, hc.pastes, "the closed watch already signalled the addressed publication")
+
+	// Losing the original process stops renewal even while the terminal
+	// shell is alive. A later pass cannot revive an expired registration.
+	lastSeen := c.currentTime().Unix()
+	live.Store(false)
+	c.advanceClock(time.Second)
+	waitForPass()
+	view, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
+	require.NotEmpty(t, view.Agents)
+	require.Equal(t, agent, view.Agents[0].Handle, "a recent registration still has time left")
+	assert.Equal(t, lastSeen, view.Agents[0].LastSeen)
+
+	c.advanceClock(2 * time.Second)
+	live.Store(true)
+	waitForPass()
+	view, _ = getView(t, server.URL, swarm, "", 0, http.StatusOK)
+	assert.True(t, slices.ContainsFunc(view.Departed, func(member viewDeparted) bool {
+		return member.Handle == agent && member.Gone == "expired"
+	}), "an expired registration stays expired even when the process can be verified again")
+	assert.Empty(t, hc.pastes)
+}
 
 // TestAssignedTerminalCanReplaceItsWatch proves a restarted assigned
 // terminal receives the reply using the original handle and read position.
@@ -804,4 +925,31 @@ func (f *pausedTerminalLookup) Terminal(ctx context.Context, address string) (hc
 	case <-ctx.Done():
 		return hcdriver.Terminal{}, false, ctx.Err()
 	}
+}
+
+// Subscribe publishes the initial Herdr snapshot and waits for shutdown.
+func (f *presenceTerminals) Subscribe(ctx context.Context, emit func(hcdriver.Update)) error {
+	terms, err := f.Terminals(ctx, false)
+	if err != nil {
+		return err
+	}
+	emit(hcdriver.Update{Snapshot: true, Terminals: terms})
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// Send records the requested terminal input.
+func (f *presenceTerminals) Send(ctx context.Context, _, _, text string) error {
+	select {
+	case f.pastes <- text:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Terminals counts inventory reads so assertions can wait for a full pass.
+func (f *presenceTerminals) Terminals(ctx context.Context, finished bool) ([]hcdriver.Terminal, error) {
+	f.lists.Add(1)
+	return f.terminalInventory.Terminals(ctx, finished)
 }

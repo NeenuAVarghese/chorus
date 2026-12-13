@@ -11,9 +11,12 @@ import (
 )
 
 // WatchReminder reports when a labeled agent is due to receive one reminder.
+// A program that reports status may also be reminded after a watch signals.
 // A saved claim still belongs to the driver until Chorus sees a rearm or leave.
-func (s *Service) WatchReminder(ctx context.Context, swarm, handle string) (hcdriver.Reminder, error) {
-	_, state, err := s.watchReminderState(ctx, swarm, handle)
+func (s *Service) WatchReminder(
+	ctx context.Context, swarm, handle string, reportsStatus bool,
+) (hcdriver.Reminder, error) {
+	_, state, err := s.watchReminderState(ctx, swarm, handle, reportsStatus)
 	if err != nil || state.deadline.IsZero() {
 		return hcdriver.Reminder{}, err
 	}
@@ -26,13 +29,15 @@ func (s *Service) WatchReminder(ctx context.Context, swarm, handle string) (hcdr
 
 // ClaimWatchReminder reserves one due reminder across replicas. The driver
 // releases the reservation only if it knows Herdr did not accept the prompt.
-func (s *Service) ClaimWatchReminder(ctx context.Context, swarm, handle string) (string, error) {
-	sw, state, err := s.watchReminderState(ctx, swarm, handle)
-	if err != nil || state.remaining > 0 || state.target == "" || state.now.Before(state.deadline) {
+func (s *Service) ClaimWatchReminder(
+	ctx context.Context, swarm, handle string, reportsStatus bool,
+) (string, error) {
+	sw, state, err := s.watchReminderState(ctx, swarm, handle, reportsStatus)
+	if err != nil || state.remaining > 0 || state.field == "" || state.now.Before(state.deadline) {
 		return "", err
 	}
 	claim := uuid.NewString()
-	ok, err := sw.changeWatch(ctx, handle, "claim", state.target, state.obligation, claim)
+	ok, err := sw.changeWatch(ctx, handle, "claim", state.field, state.obligation, claim)
 	if err != nil || !ok {
 		return "", err
 	}
@@ -85,7 +90,7 @@ func (s *Service) WatchSwarm(ctx context.Context, swarm string, changed func()) 
 // watchReminderState checks registration before consulting the shared gap.
 // Terminal labels alone cannot give an expired handle a reminder.
 func (s *Service) watchReminderState(
-	ctx context.Context, swarm, handle string,
+	ctx context.Context, swarm, handle string, reportsStatus bool,
 ) (*swarmHandle, watchReachability, error) {
 	sw, err := s.swarm(ctx, swarm)
 	if err != nil {
@@ -95,6 +100,6 @@ func (s *Service) watchReminderState(
 	if !sw.isLiveAgent(handle) || isHTTPParticipant(model) {
 		return sw, watchReachability{}, nil
 	}
-	state, err := sw.observeWatch(ctx, handle)
+	state, err := sw.observeWatch(ctx, handle, reportsStatus)
 	return sw, state, err
 }

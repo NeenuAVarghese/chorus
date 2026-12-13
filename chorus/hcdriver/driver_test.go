@@ -100,7 +100,7 @@ func TestWatchReminderLostReply(t *testing.T) {
 	}
 	close(hc.updates)
 	require.ErrorIs(t, <-done, io.EOF)
-	state, err := bus.WatchReminder(ctx, "work", "builder")
+	state, err := bus.WatchReminder(ctx, "work", "builder", true)
 	require.NoError(t, err)
 	require.Equal(t, "claim", state.Claim)
 }
@@ -195,6 +195,40 @@ func TestCompletedReminderCancelsOnTurnChange(t *testing.T) {
 			assert.Empty(t, hc.sent, "an uncertain paste is never repeated in the same gap")
 		})
 	}
+}
+
+// TestCompletedReminderRetriesWhenForegroundChanges verifies that a guard
+// refusal on one foreground process does not block the same turn forever.
+func TestCompletedReminderRetriesWhenForegroundChanges(t *testing.T) {
+	term := observableTerminal("t1", 73)
+	term.Status, term.Turn = &Status{State: "done"}, 2
+	bus := &reminderBus{state: Reminder{Due: time.Now().Add(-time.Second), Gap: "gap"}}
+	hc := newReminderTerminal(term)
+	hc.send = func(context.Context, string) error { return ErrStatusChanged }
+	ctx, done := runReminderSession(t, hc, bus)
+	hc.updates <- Update{Snapshot: true, Terminals: []Terminal{term}}
+	select {
+	case sent := <-hc.sent:
+		require.Equal(t, "done", sent.guard)
+	case <-ctx.Done():
+		t.Fatal("the first attempt never reached the guard")
+	}
+	require.Eventually(t, func() bool {
+		state, _ := bus.WatchReminder(ctx, "work", "builder", true)
+		return state.Claim == ""
+	}, time.Second, time.Millisecond)
+
+	term.Foreground = &Foreground{PID: 74, Argv: []string{"codex"}}
+	hc.setTerminal(term)
+	hc.updates <- Update{Terminals: []Terminal{term}}
+	select {
+	case sent := <-hc.sent:
+		assert.Equal(t, "done", sent.guard)
+	case <-ctx.Done():
+		t.Fatal("the changed foreground did not get a new guard attempt")
+	}
+	close(hc.updates)
+	require.ErrorIs(t, <-done, io.EOF)
 }
 
 // TestCompletedReminderRechecksAfterRefusal changes the terminal or claim
@@ -305,7 +339,7 @@ func runReminderSession(t *testing.T, hc *reminderTerminal, bus *reminderBus) (c
 	t.Cleanup(cancel)
 	d := &driver{hc: hc, bus: bus, bindings: hc.bindings}
 	done := make(chan error, 1)
-	go func() { done <- d.runSession(ctx) }()
+	go func() { done <- d.runSession(ctx, nil) }()
 	return ctx, done
 }
 
@@ -380,13 +414,13 @@ type reminderBus struct {
 	notify func()
 }
 
-func (b *reminderBus) WatchReminder(context.Context, string, string) (Reminder, error) {
+func (b *reminderBus) WatchReminder(context.Context, string, string, bool) (Reminder, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.state, nil
 }
 
-func (b *reminderBus) ClaimWatchReminder(context.Context, string, string) (string, error) {
+func (b *reminderBus) ClaimWatchReminder(context.Context, string, string, bool) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.state.Claim != "" || b.state.Due.IsZero() {
@@ -402,6 +436,10 @@ func (b *reminderBus) RefuseWatchReminder(_ context.Context, _, _, claim string)
 	if b.state.Claim == claim {
 		b.state.Claim = ""
 	}
+	return nil
+}
+
+func (*reminderBus) RefreshTerminalRegistration(context.Context, string, string, Terminal) error {
 	return nil
 }
 

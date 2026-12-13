@@ -245,7 +245,7 @@ func processIdentityToken(pid int, boot, start string) string {
 // startHCDriver runs while the Chorus HTTP listener is serving, if hc is
 // installed. The returned function waits for shutdown after canceling ctx.
 func startHCDriver(
-	ctx context.Context, hc hcConnect, bindings *hcdriver.Bindings, svc *chorus.Service,
+	ctx context.Context, hc hcConnect, bindings *hcdriver.Bindings, svc *chorus.Service, onlineWindow time.Duration,
 ) func() {
 	if bindings == nil {
 		return func() {}
@@ -254,7 +254,7 @@ func startHCDriver(
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		hcdriver.Run(ctx, hc, svc, bindings)
+		hcdriver.Run(ctx, hc, svc, bindings, onlineWindow)
 	}()
 	return func() {
 		cancel()

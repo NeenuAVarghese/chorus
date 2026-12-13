@@ -125,16 +125,20 @@ restart the watch at once, then act.
 
 Chorus labels a joining local terminal so the dashboard can open it. For a
 client whose MCP calls do not carry the terminal ID, its first compatible
-watch can verify the running program. Chorus removes its labels when the
-agent leaves its last channel or its program exits. A second terminal that
-tries the same handle while the first is running is refused.
+watch can verify the running program. While Chorus can verify that the same
+program is still running, its registration stays active through long turns
+and idle periods. Chorus removes its labels when the agent leaves its last
+channel or its program exits. A second terminal that tries the same handle
+while the first is running is refused.
 
-If an agent's watch stops after a signal or an addressed message arrives
-while the agent has no watch, Chorus gives the agent 30 seconds to start
-one. After that, a safely available, labeled Herdr terminal can receive one
-reminder to read and rearm. Herdr waits on drafts and refuses to type into
-blocked dialogs. An agent returning after its registration expires calls
-`join` to get its saved messages.
+If an addressed message arrives without a watch, Chorus gives the agent
+30 seconds to start one. After that, a safely available, labeled Herdr
+terminal can receive one reminder to read and rearm. A client that reports
+idle or completed status can also receive a reminder if it stops watching
+after a signal. A watch in a detached shell can print its signal while the
+coding client stays idle. Herdr waits on drafts and refuses to type into
+blocked dialogs. If an agent's registration expires, it calls `join` to get
+its saved messages.
 
 ---
 
@@ -252,7 +256,7 @@ Global setup (`chorus up` or `chorus setup -global`) installs the launcher into 
 | `-redis-db` | `0` | Redis database index |
 | `-swarm-ttl` | `24h` | Sliding expiration window for swarm state and message streams |
 | `-stream-max-len` | `500` | Maximum retained messages per channel or DM inbox |
-| `-online-window` | `5m` | Inactivity window before an idle agent's registration expires. Tool calls and an active `chorus watch` refresh the registration. Chorus then tells the agent's channels with an `expired` line and lists it under `departed:` in `who`; its subscriptions and read positions stay, so it reads what it missed when it joins again. Channels and pins remain until the last member calls `leave` or `-swarm-ttl` elapses |
+| `-online-window` | `5m` | Inactivity window before an idle agent's registration expires. Tool calls, an active `chorus watch`, and a verified running Herdr program refresh the registration. Chorus then tells the agent's channels with an `expired` line and lists it under `departed:` in `who`; its subscriptions and read positions stay, so it reads what it missed when it joins again. Channels and pins remain until the last member calls `leave` or `-swarm-ttl` elapses |
 | `-origins` | `""` | Comma-separated allowed HTTP `Origin` headers |
 
 #### Manual MCP Configuration (`.mcp.json`)

@@ -29,13 +29,14 @@ type (
 		Send(ctx context.Context, address, status, message string) error
 	}
 
-	// Chorus owns the shared reminder claim and notifies the driver when it
-	// might have changed.
+	// Chorus owns participant registrations and the shared reminder claim.
+	// It notifies the driver when that claim might have changed.
 	Chorus interface {
-		WatchReminder(ctx context.Context, swarm, handle string) (Reminder, error)
-		ClaimWatchReminder(ctx context.Context, swarm, handle string) (string, error)
+		WatchReminder(ctx context.Context, swarm, handle string, reportsStatus bool) (Reminder, error)
+		ClaimWatchReminder(ctx context.Context, swarm, handle string, reportsStatus bool) (string, error)
 		RefuseWatchReminder(ctx context.Context, swarm, handle, claim string) error
 		WatchSwarm(ctx context.Context, swarm string, changed func()) error
+		RefreshTerminalRegistration(ctx context.Context, swarm, handle string, observed Terminal) error
 	}
 
 	// Reminder describes when to check for a missing watch and whether an
@@ -146,10 +147,12 @@ var (
 
 // Run observes terminal connections until the Chorus server cancels ctx.
 // The caller waits for it to return before closing the service.
-func Run(ctx context.Context, hc HCClient, bus Chorus, bindings *Bindings) {
+func Run(ctx context.Context, hc HCClient, bus Chorus, bindings *Bindings, onlineWindow time.Duration) {
 	d := &driver{hc: hc, bus: bus, bindings: bindings}
+	presence := time.NewTicker(min(time.Minute, max(time.Second, onlineWindow/2)))
+	defer presence.Stop()
 	for ctx.Err() == nil {
-		recordFailure(ctx, "subscribe", d.runSession(ctx))
+		recordFailure(ctx, "subscribe", d.runSession(ctx, presence.C))
 		if !waitRetry(ctx) {
 			return
 		}
@@ -158,7 +161,7 @@ func Run(ctx context.Context, hc HCClient, bus Chorus, bindings *Bindings) {
 
 // runSession owns one Herdr connection, its inventory, and one change
 // subscription for each swarm with a tracked terminal.
-func (d *driver) runSession(ctx context.Context) error {
+func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	inFlight := make(map[string]*wakeAttempt)
@@ -174,6 +177,8 @@ func (d *driver) runSession(ctx context.Context) error {
 	changes := make(chan Update)
 	ended := make(chan error, 1)
 	workers.Go(func() { d.subscribe(ctx, changes, ended) })
+	refresh := make(chan struct{}, 1)
+	workers.Go(func() { d.refreshRegistrations(ctx, refresh, presence) })
 
 	inventory := &d.bindings.live
 	inventory.replace(make(map[string]Terminal))
@@ -192,6 +197,12 @@ func (d *driver) runSession(ctx context.Context) error {
 			return err
 		case update := <-changes:
 			d.applyUpdate(ctx, inventory, update)
+			if update.Snapshot {
+				select {
+				case refresh <- struct{}{}:
+				default:
+				}
+			}
 			d.watchSwarms(ctx, &workers, inventory.terminals, swarms, changed)
 		case result := <-results:
 			address := result.attempt.terminal.Address
@@ -221,7 +232,7 @@ func (d *driver) runSession(ctx context.Context) error {
 		}
 		for address, term := range inventory.terminals {
 			swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
-			state, err := d.watchReminder(ctx, swarm, handle)
+			state, err := d.watchReminder(ctx, term)
 			if err != nil {
 				recordFailure(ctx, "watch_reminder", err)
 				next = firstDeadline(next, time.Now().Add(retryInterval))
@@ -239,7 +250,7 @@ func (d *driver) runSession(ctx context.Context) error {
 			now := time.Now()
 			if block, found := refused[address]; found {
 				if block.gap == state.Gap && sameTerminalProgram(term, block.terminal) &&
-					term.Turn == block.terminal.Turn && term.wakeGuard() == block.terminal.wakeGuard() {
+					sameTerminalTurn(term, block.terminal) {
 					if block.retryAt.IsZero() {
 						continue
 					}
@@ -254,7 +265,7 @@ func (d *driver) runSession(ctx context.Context) error {
 				continue
 			}
 			claimCtx, stop := context.WithTimeout(ctx, activityTimeout)
-			claim, err := d.bus.ClaimWatchReminder(claimCtx, swarm, handle)
+			claim, err := d.bus.ClaimWatchReminder(claimCtx, swarm, handle, term.wakeGuard() != "")
 			stop()
 			if err != nil {
 				recordFailure(ctx, "claim_watch_reminder", err)
@@ -349,10 +360,10 @@ func (d *driver) watchSwarm(ctx context.Context, swarm string, changed chan<- st
 }
 
 // watchReminder bounds state reads so a failed store cannot hang the driver.
-func (d *driver) watchReminder(ctx context.Context, swarm, handle string) (Reminder, error) {
+func (d *driver) watchReminder(ctx context.Context, term Terminal) (Reminder, error) {
 	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
 	defer cancel()
-	return d.bus.WatchReminder(ctx, swarm, handle)
+	return d.bus.WatchReminder(ctx, term.Labels[swarmLabel], term.Labels[handleLabel], term.wakeGuard() != "")
 }
 
 // sendWake keeps draft waits off the terminal event loop. The current
@@ -416,7 +427,7 @@ func (d *driver) checkReminder(ctx context.Context, term Terminal, claim string)
 	if !sameTerminalProgram(current, term) || !sameTerminalTurn(current, term) {
 		return ErrStatusChanged
 	}
-	state, err := d.watchReminder(ctx, swarm, handle)
+	state, err := d.watchReminder(ctx, term)
 	if err != nil {
 		return fmt.Errorf("%w: verify reminder claim: %w", ErrWakeNotSubmitted, err)
 	}
@@ -480,7 +491,7 @@ func sameTerminalTurn(a, b Terminal) bool {
 // An unreported program still has Herdr's draft and dialog protections.
 func (t Terminal) canReceiveReminder() bool {
 	guard := t.wakeGuard()
-	return guard == "" || guard == "idle" || guard == "done"
+	return guard == "" || guard == "idle" || guard == "done" && t.Foreground != nil
 }
 
 // wakeGuard returns the state Herdr checks before it pastes. A program
