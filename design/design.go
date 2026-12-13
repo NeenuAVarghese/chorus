@@ -370,9 +370,9 @@ var AgentType = Type("Agent", func() {
 	Attribute("channels", ArrayOf(String), "Channels the agent is subscribed to, sorted.", func() {
 		Example([]string{"#arch"})
 	})
-	Attribute("watching_on_this_server", Boolean, "True when this server process is holding a blocking read or chorus watch for the agent. Another server process may hold one this process cannot see. Starting or stopping a watch does not end a wait on its own, so the value can lag until the next swarm change or the end of the wait.")
+	Attribute("watching_on_this_server", Boolean, "True when a chorus watch is active for the agent on any Chorus server in this swarm. The field keeps its original name for existing dashboards.")
 	Attribute("terminal_available", Boolean, "True when the dashboard can open the participant's live local Herdr terminal.")
-	Attribute("wake_problem", String, "Why this agent may miss messages. 'Notified, messages unread' means its watch printed a notice at least two minutes ago and the agent still has not read. 'Can't be woken' means Chorus has neither an active watch nor a Herdr terminal it can notify.", func() {
+	Attribute("wake_problem", String, "Why this agent may miss messages. 'Notified, messages unread' means its watch printed a notice at least two minutes ago and the agent still has not read. 'No Chorus watch running' means the agent has no active watch.", func() {
 		Enum("signalled_not_reading", "no_wake_route")
 	})
 	Attribute("unread_mentions", Int, unreadMentionsDescription, func() {

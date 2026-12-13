@@ -31,6 +31,7 @@ import (
 	genmcpchorusclient "github.com/goadesign/chorus/gen/jsonrpc/mcp_chorus/client"
 	genmcpchorus "github.com/goadesign/chorus/gen/mcp_chorus"
 	genwatch "github.com/goadesign/chorus/gen/watch"
+	"github.com/goadesign/chorus/internal/watchhint"
 	goahttp "goa.design/goa/v3/http"
 )
 
@@ -278,7 +279,7 @@ func runUI(args []string, out io.Writer, open func(string) error) error {
 // runWatch blocks until unread Chorus messages arrive for the specified agent
 // (consuming zero LLM tokens while waiting in a background shell or hook),
 // writes the unread wire lines to out, and exits 0. When no matching messages
-// arrive before -wait elapses, runWatch writes nothing to out and exits 0.
+// arrive before -wait elapses, a blocking runWatch prints how to rearm.
 func runWatch(args []string, out io.Writer) error {
 	var (
 		addr            string
@@ -337,6 +338,13 @@ func runWatch(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("parse chorus address %q: %w", addr, err)
 	}
+	var rearmAddr string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "addr" {
+			rearmAddr = addr
+		}
+	})
+	rearm := "! watch: " + watchhint.Rearm(formatWatchRearmCommand(agent, from, rearmAddr, wait, limit, mentionsOnly))
 
 	// A broken stdout pipe still reports EPIPE. A broken HTTP connection can
 	// also send SIGPIPE and must go through the normal reconnect path.
@@ -351,15 +359,15 @@ func runWatch(args []string, out io.Writer) error {
 
 	deadline := time.Now().Add(wait)
 	var (
-		reconnectDeadline time.Time
-		watchedOnce       bool
+		retryDeadline time.Time
+		watchedOnce   bool
 	)
 	for {
 		chunkSec := 0
 		if wait > 0 {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
-				return nil
+				return writeWatchOutput(out, rearm)
 			}
 			chunkSec = max(1, int(remaining.Round(time.Second).Seconds()))
 			if chunkSec > maxReadWaitSec {
@@ -375,7 +383,8 @@ func runWatch(args []string, out io.Writer) error {
 			if errors.Is(err, errWatchUnsupported) {
 				return err
 			}
-			callerError := isWatchCallerError(err)
+			inUse := watchInUse(err)
+			callerError := isWatchCallerError(err) && !inUse
 			if callerError && watchedOnce {
 				return nil
 			}
@@ -383,10 +392,16 @@ func runWatch(args []string, out io.Writer) error {
 				return err
 			}
 			now := time.Now()
-			if reconnectDeadline.IsZero() {
-				reconnectDeadline = now.Add(watchReconnectWindow)
+			if retryDeadline.IsZero() {
+				// A fresh command may have arrived just after its predecessor
+				// stopped. A live predecessor keeps renewing its lease.
+				retryFor := watchReconnectWindow
+				if inUse {
+					retryFor = chorus.WatchLeaseTime
+				}
+				retryDeadline = now.Add(retryFor)
 			}
-			retryLimit := reconnectDeadline
+			retryLimit := retryDeadline
 			if deadline.Before(retryLimit) {
 				retryLimit = deadline
 			}
@@ -398,24 +413,24 @@ func runWatch(args []string, out io.Writer) error {
 			case <-watchCtx.Done():
 				return nil
 			case <-time.After(sleepDur):
-				if !time.Now().Before(retryLimit) {
+				if !time.Now().Before(deadline) {
 					return err
 				}
 				continue
 			}
 		}
-		reconnectDeadline = time.Time{}
+		retryDeadline = time.Time{}
 		watchedOnce = true
 		if delivery != nil {
 			text := delivery.Text
 			if wait > 0 {
-				text += "\n! watch: " + formatWatchRearmCommand(agent, from, wait, mentionsOnly)
+				text += "\n" + rearm
 			}
-			if _, err := fmt.Fprintln(out, text); err != nil {
+			if err := writeWatchOutput(out, text); err != nil {
 				if errors.Is(err, syscall.EPIPE) {
 					return nil
 				}
-				return fmt.Errorf("write watch output: %w", err)
+				return err
 			}
 			// Keep the printed signal from repeating even if the reader closes.
 			if err := confirmWatch(sigCtx, parsedURL, &genwatch.ConfirmPayload{
@@ -429,33 +444,57 @@ func runWatch(args []string, out io.Writer) error {
 			}
 			return nil
 		}
-		if wait == 0 || !time.Now().Before(deadline) {
+		if wait == 0 {
 			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return writeWatchOutput(out, rearm)
 		}
 	}
 }
 
+// writeWatchOutput sends the signal or next command to the listening client.
+func writeWatchOutput(out io.Writer, text string) error {
+	if _, err := fmt.Fprintln(out, text); err != nil {
+		return fmt.Errorf("write watch output: %w", err)
+	}
+	return nil
+}
+
 // formatWatchRearmCommand renders the exact "chorus watch" command string an
 // agent should run to re-arm its background watcher after a one-shot wakeup.
-func formatWatchRearmCommand(agent, from string, wait time.Duration, mentionsOnly bool) string {
+func formatWatchRearmCommand(
+	agent, from, addr string, wait time.Duration, limit int, mentionsOnly bool,
+) string {
 	var b strings.Builder
 	b.WriteString("chorus watch ")
 	b.WriteString(agent)
+	if addr != "" {
+		b.WriteString(" -addr '")
+		b.WriteString(strings.ReplaceAll(addr, "'", "'\\''"))
+		b.WriteByte('\'')
+	}
 	if from != "" {
-		b.WriteString(" -from ")
+		b.WriteString(" -from '")
 		b.WriteString(from)
+		b.WriteByte('\'')
 	}
 	if !mentionsOnly {
 		b.WriteString(" -mentions=false")
 	}
-	if wait != defaultWatchWait {
-		waitStr := wait.String()
-		if wait >= time.Minute && wait%time.Minute == 0 {
-			waitStr = strings.TrimSuffix(waitStr, "0s")
-		}
-		b.WriteString(" -wait ")
-		b.WriteString(waitStr)
+	if limit != 20 {
+		b.WriteString(" -limit ")
+		b.WriteString(strconv.Itoa(limit))
 	}
+	waitStr := wait.String()
+	if wait >= time.Minute && wait%time.Minute == 0 {
+		waitStr = strings.TrimSuffix(waitStr, "0s")
+	}
+	if wait >= time.Hour && wait%time.Hour == 0 {
+		waitStr = strings.TrimSuffix(waitStr, "0m")
+	}
+	b.WriteString(" -wait ")
+	b.WriteString(waitStr)
 	return b.String()
 }
 

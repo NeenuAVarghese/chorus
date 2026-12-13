@@ -70,7 +70,7 @@ func BuildConfirmPayload(watchConfirmBody *string) (*watch.ConfirmPayload, error
 		}
 		err = json.Unmarshal([]byte(*watchConfirmBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"agent\": \"z\",\n      \"confirmation\": {\n         \"positions\": [\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            },\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            }\n         ],\n         \"swarm\": \"0\"\n      }\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"agent\": \"z\",\n      \"confirmation\": {\n         \"positions\": [\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            },\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            }\n         ],\n         \"swarm\": \"0\",\n         \"watch_token\": \"b63c8246-9aaa-4421-8b7e-d827669cfa26\"\n      }\n   }'")
 		}
 		if body.Confirmation == nil {
 			err = goa.MergeErrors(err, goa.MissingFieldError("confirmation", "body"))

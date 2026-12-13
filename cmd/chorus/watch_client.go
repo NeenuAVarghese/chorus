@@ -108,3 +108,10 @@ func isWatchCallerError(err error) bool {
 	var serviceErr *goa.ServiceError
 	return errors.As(err, &serviceErr) && !serviceErr.Fault && !serviceErr.Temporary && !serviceErr.Timeout
 }
+
+// watchInUse distinguishes an occupied wait from an invalid registration.
+// A replacement that starts before the previous lease expires can retry.
+func watchInUse(err error) bool {
+	var serviceErr *goa.ServiceError
+	return errors.As(err, &serviceErr) && serviceErr.Name == "watch_in_use"
+}

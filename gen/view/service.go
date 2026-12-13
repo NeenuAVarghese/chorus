@@ -108,17 +108,14 @@ type Agent struct {
 	LastSeenUnix int64
 	// Channels the agent is subscribed to, sorted.
 	Channels []string
-	// True when this server process is holding a blocking read or chorus watch for
-	// the agent. Another server process may hold one this process cannot see.
-	// Starting or stopping a watch does not end a wait on its own, so the value
-	// can lag until the next swarm change or the end of the wait.
+	// True when a chorus watch is active for the agent on any Chorus server in
+	// this swarm. The field keeps its original name for existing dashboards.
 	WatchingOnThisServer bool
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable bool
 	// Why this agent may miss messages. 'Notified, messages unread' means its
 	// watch printed a notice at least two minutes ago and the agent still has not
-	// read. 'Can't be woken' means Chorus has neither an active watch nor a Herdr
-	// terminal it can notify.
+	// read. 'No Chorus watch running' means the agent has no active watch.
 	WakeProblem *string
 	// Messages in the channels the agent is subscribed to, sent after its read
 	// position there, that mention it, mention @all, or reply to one of its
@@ -600,17 +597,14 @@ type jsonAgentTransport struct {
 	LastSeenUnix *agentInt64Transport `json:"last_seen_unix"`
 	// Channels the agent is subscribed to, sorted.
 	Channels []string `json:"channels"`
-	// True when this server process is holding a blocking read or chorus watch for
-	// the agent. Another server process may hold one this process cannot see.
-	// Starting or stopping a watch does not end a wait on its own, so the value
-	// can lag until the next swarm change or the end of the wait.
+	// True when a chorus watch is active for the agent on any Chorus server in
+	// this swarm. The field keeps its original name for existing dashboards.
 	WatchingOnThisServer *bool `json:"watching_on_this_server"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable *bool `json:"terminal_available"`
 	// Why this agent may miss messages. 'Notified, messages unread' means its
 	// watch printed a notice at least two minutes ago and the agent still has not
-	// read. 'Can't be woken' means Chorus has neither an active watch nor a Herdr
-	// terminal it can notify.
+	// read. 'No Chorus watch running' means the agent has no active watch.
 	WakeProblem *string `json:"wake_problem,omitempty"`
 	// Messages in the channels the agent is subscribed to, sent after its read
 	// position there, that mention it, mention @all, or reply to one of its
@@ -4022,14 +4016,14 @@ func validateAgentJSONValue(path string, value any, description string) error {
 		case "wake_problem":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Why this agent may miss messages. 'Notified, messages unread' means its watch printed a notice at least two minutes ago and the agent still has not read. 'Can't be woken' means Chorus has neither an active watch nor a Herdr terminal it can notify.",
+				typed[key], "Why this agent may miss messages. 'Notified, messages unread' means its watch printed a notice at least two minutes ago and the agent still has not read. 'No Chorus watch running' means the agent has no active watch.",
 			); err != nil {
 				return err
 			}
 		case "watching_on_this_server":
 			if err := validateAgentJSONValue5(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "True when this server process is holding a blocking read or chorus watch for the agent. Another server process may hold one this process cannot see. Starting or stopping a watch does not end a wait on its own, so the value can lag until the next swarm change or the end of the wait.",
+				typed[key], "True when a chorus watch is active for the agent on any Chorus server in this swarm. The field keeps its original name for existing dashboards.",
 			); err != nil {
 				return err
 			}

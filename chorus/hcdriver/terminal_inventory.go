@@ -32,20 +32,6 @@ func (b *Bindings) ObservableHandles(swarm string) map[string]bool {
 	return available
 }
 
-// HasLabeledTerminal reports whether the live inventory holds a running
-// terminal labeled for handle in swarm: a terminal Chorus can type a wake
-// message into for that handle.
-func (b *Bindings) HasLabeledTerminal(swarm, handle string) bool {
-	b.live.mu.RLock()
-	defer b.live.mu.RUnlock()
-	for _, term := range b.live.terminals {
-		if labelsMatch(term, swarm, handle) && b.running(term) {
-			return true
-		}
-	}
-	return false
-}
-
 // WatchObservation lets a long poll wait for changes to a local terminal in
 // swarm. Call stop when the poll ends. Callers subscribe before reading state.
 func (b *Bindings) WatchObservation(swarm string) (<-chan struct{}, func()) {

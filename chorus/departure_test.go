@@ -177,8 +177,8 @@ func TestExpiryIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	reading := make(chan string, 1)
 	go func() { reading <- api.call("read", map[string]any{"wait_sec": 30}) }()
 	require.Eventually(t, func() bool {
-		_, watching, seen := memberPresence()
-		return watching && seen > lastSeen
+		_, _, seen := memberPresence()
+		return seen > lastSeen
 	}, 5*time.Second, 10*time.Millisecond, "the member's read refreshed its registration")
 
 	c.advanceClock(90 * time.Second)

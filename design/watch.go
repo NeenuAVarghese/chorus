@@ -29,6 +29,9 @@ var WatchConfirmation = Type("WatchConfirmation", func() {
 	Attribute("positions", ArrayOfRequired(WatchPosition), "Positions reached in this delivery.", func() {
 		MinLength(1)
 	})
+	Attribute("watch_token", String, "Identifies the completed wait that printed this signal. A nonblocking probe has no wait to rearm.", func() {
+		Format(FormatUUID)
+	})
 	Required("swarm", "positions")
 })
 
@@ -72,11 +75,13 @@ var _ = Service("watch", func() {
 		})
 		Error("invalid_pattern", ErrorResult, "The agent handle or channel filter is malformed.")
 		Error("invalid_caller", ErrorResult, "The agent is not registered, is not subscribed to the channel, or already has a blocking watch.")
+		Error("watch_in_use", ErrorResult, "A blocking wait already owns the agent's watch.")
 		HTTP(func() {
 			POST("/watch/signal/collect")
 			Response(StatusOK)
 			Response("invalid_pattern", StatusBadRequest)
 			Response("invalid_caller", StatusConflict)
+			Response("watch_in_use", StatusConflict)
 		})
 	})
 

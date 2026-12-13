@@ -96,6 +96,19 @@ func EncodeCollectError(encoder func(context.Context, http.ResponseWriter) goaht
 			w.Header().Set("goa-error", res.GoaErrorName())
 			w.WriteHeader(http.StatusConflict)
 			return enc.Encode(body)
+		case "watch_in_use":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewCollectWatchInUseResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusConflict)
+			return enc.Encode(body)
 		default:
 			return encodeError(ctx, w, v)
 		}
@@ -189,7 +202,8 @@ func marshalWatchOutcomeDeliveryToOutcomeDeliveryResponseBody(v *watch.OutcomeBr
 // *watch.WatchConfirmation.
 func marshalWatchWatchConfirmationToWatchConfirmationResponseBody(v *watch.WatchConfirmation) *WatchConfirmationResponseBody {
 	res := &WatchConfirmationResponseBody{
-		Swarm: v.Swarm,
+		Swarm:      v.Swarm,
+		WatchToken: v.WatchToken,
 	}
 	if v.Positions != nil {
 		res.Positions = make([]*WatchPositionResponseBody, len(v.Positions))
@@ -225,7 +239,8 @@ func marshalWatchWatchPositionToWatchPositionResponseBody(v *watch.WatchPosition
 // *WatchConfirmationRequestBody.
 func unmarshalWatchConfirmationRequestBodyToWatchWatchConfirmation(v *WatchConfirmationRequestBody) *watch.WatchConfirmation {
 	res := &watch.WatchConfirmation{
-		Swarm: *v.Swarm,
+		Swarm:      *v.Swarm,
+		WatchToken: v.WatchToken,
 	}
 	res.Positions = make([]*watch.WatchPosition, len(v.Positions))
 	for i, val := range v.Positions {

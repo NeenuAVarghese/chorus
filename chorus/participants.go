@@ -64,7 +64,7 @@ func isHTTPParticipant(model string) bool {
 // through MCP and then registers agent; see registerParticipant for enter.
 func (s *Service) registerMCPAgent(
 	ctx context.Context, agent, swarm, model string, role *string,
-	enter func(context.Context, *swarmHandle, bool) error,
+	enter func(context.Context, *swarmHandle) error,
 ) (*swarmHandle, error) {
 	if isHTTPParticipant(model) {
 		return nil, fmt.Errorf("%w: model %q is reserved for HTTP message senders", errInvalidCallerState, model)
@@ -77,8 +77,8 @@ func (s *Service) registerMCPAgent(
 //
 // The registration runs under the handle's registration lease, which
 // serializes claims for one handle across server replicas. enter, when not
-// nil, runs after registration under the same lease and receives whether the
-// caller's terminal was labeled. Join passes its channel subscriptions here.
+// nil, runs after registration under the same lease. Join passes its channel
+// subscriptions here.
 // A leave of the same handle holds that lease
 // too, so it runs entirely before or entirely after: it can never record as
 // left a handle that has just registered and is about to subscribe. For the
@@ -90,15 +90,15 @@ func (s *Service) registerMCPAgent(
 // hold two.
 func (s *Service) registerParticipant(
 	ctx context.Context, handle, swarm, model string, role *string,
-	enter func(context.Context, *swarmHandle, bool) error,
+	enter func(context.Context, *swarmHandle) error,
 ) (*swarmHandle, error) {
 	leaseCtx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
 		return nil, err
 	}
-	sw, labeled, err := s.claimParticipant(leaseCtx, handle, swarm, model, role)
+	sw, err := s.claimParticipant(leaseCtx, handle, swarm, model, role)
 	if err == nil && enter != nil {
-		err = enter(leaseCtx, sw, labeled)
+		err = enter(leaseCtx, sw)
 	}
 	if err == nil {
 		err = sw.supersedeLeaves(leaseCtx, handle, s.clock())
@@ -107,7 +107,7 @@ func (s *Service) registerParticipant(
 	if err != nil {
 		return nil, err
 	}
-	if err := sw.sweep(ctx, s.clock(), s.managedTerminalCheck()); err != nil {
+	if err := sw.sweep(ctx, s.clock()); err != nil {
 		return nil, err
 	}
 	return sw, nil
@@ -121,35 +121,39 @@ func (s *Service) registerParticipant(
 // expired handle apply again. The caller holds the handle's registration lease.
 func (s *Service) claimParticipant(
 	ctx context.Context, handle, swarm, model string, role *string,
-) (*swarmHandle, bool, error) {
+) (*swarmHandle, error) {
 	sw, err := s.checkAgentSwarmAvailable(ctx, handle, swarm)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := sw.state.Sync(ctx); err != nil {
-		return nil, false, fmt.Errorf("sync registration for %q: %w", handle, err)
+		return nil, fmt.Errorf("sync registration for %q: %w", handle, err)
 	}
 	current, _ := sw.state.Get(modelMapKey(handle))
 	live := sw.isLiveAgent(handle)
 	if live && participantKind(current) != participantKind(model) {
-		return nil, false, fmt.Errorf("%w: %q belongs to a different participant kind in swarm %q", errHandleInUse, handle, swarm)
+		return nil, fmt.Errorf("%w: %q belongs to a different participant kind in swarm %q", errHandleInUse, handle, swarm)
 	}
 	// Check the terminal's claim before changing the participant's profile.
-	claim, err := s.bindTerminal(ctx, sw.name, handle)
-	if err != nil {
-		return nil, false, err
+	if _, err := s.bindTerminal(ctx, sw.name, handle); err != nil {
+		return nil, err
+	}
+	if !live {
+		if _, err := sw.changeWatch(ctx, handle, "forget"); err != nil {
+			return nil, err
+		}
 	}
 	now := s.clock()
 	// A repeat post from the same local sender only refreshes presence.
 	if live && isHTTPParticipant(model) && current == model && role == nil {
-		return sw, claim.labeled, sw.touchAgent(ctx, handle, now, false)
+		return sw, sw.touchAgent(ctx, handle, now, false)
 	}
 	// A handle that returns as a different kind of participant (an agent
 	// taking a name a person last posted under, or the reverse) starts with
 	// none of the subscriptions and read positions kept for the earlier one.
 	if !live && current != "" && participantKind(current) != participantKind(model) {
 		if err := sw.dropMembership(ctx, handle); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	var roleText string
@@ -157,15 +161,15 @@ func (s *Service) claimParticipant(
 		roleText = *role
 	}
 	if err := s.recordAgentSwarm(ctx, handle, swarm); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := sw.declareProfile(ctx, handle, roleText, model); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := sw.registerPresence(ctx, handle, now); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return sw, claim.labeled, nil
+	return sw, nil
 }
 
 // resolveMCPAgentSwarm checks the live profile of the handle given to send,

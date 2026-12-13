@@ -310,6 +310,8 @@ func (v *viewService) view(ctx context.Context, p *genview.ViewPayload) (*genvie
 	var (
 		notifyCh   <-chan rmap.EventKind
 		terminalCh <-chan struct{}
+		watchCh    <-chan any
+		watchUntil time.Duration
 		res        *genview.SwarmView
 	)
 	if sw == nil {
@@ -319,13 +321,19 @@ func (v *viewService) view(ctx context.Context, p *genview.ViewPayload) (*genvie
 			ch := sw.state.Subscribe()
 			defer sw.state.Unsubscribe(ch)
 			notifyCh = ch
+			watches, err := sw.observeWatches(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer watches.Close()
+			watchCh = watches.ChannelWithSubscriptions()
 			if v.terminalActions(ctx) {
 				changes, stop := v.svc.terminalBindings.WatchObservation(p.Swarm)
 				defer stop()
 				terminalCh = changes
 			}
 		}
-		res, err = v.build(ctx, sw, p.Viewer)
+		res, err = v.build(ctx, sw, p.Viewer, &watchUntil)
 	}
 	if err != nil {
 		return nil, err
@@ -340,7 +348,15 @@ func (v *viewService) view(ctx context.Context, p *genview.ViewPayload) (*genvie
 	// Wait phase: rebuild after a swarm or local terminal change.
 	timer := time.NewTimer(time.Duration(p.Wait) * time.Second)
 	defer timer.Stop()
+	leaseTimer := time.NewTimer(0)
+	leaseTimer.Stop()
+	defer leaseTimer.Stop()
 	for {
+		var leaseExpired <-chan time.Time
+		if watchUntil > 0 {
+			leaseTimer.Reset(watchUntil)
+			leaseExpired = leaseTimer.C
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -351,8 +367,14 @@ func (v *viewService) view(ctx context.Context, p *genview.ViewPayload) (*genvie
 				return nil, errNotModified
 			}
 		case <-terminalCh:
+		case <-leaseExpired:
+		case _, ok := <-watchCh:
+			if !ok {
+				return nil, errNotModified
+			}
 		}
-		res, err = v.build(ctx, sw, p.Viewer)
+		leaseTimer.Stop()
+		res, err = v.build(ctx, sw, p.Viewer, &watchUntil)
 		if err != nil {
 			return nil, err
 		}
@@ -414,7 +436,10 @@ func (v *viewService) openBoundSwarm(ctx context.Context, name string) (*swarmHa
 
 // build reads sw's replicated map snapshot and every channel and inbox stream,
 // and returns the complete view with its ETag.
-func (v *viewService) build(ctx context.Context, sw *swarmHandle, viewer *string) (*genview.SwarmView, error) {
+func (v *viewService) build(
+	ctx context.Context, sw *swarmHandle, viewer *string, watchUntil *time.Duration,
+) (*genview.SwarmView, error) {
+	started := time.Now()
 	snap := sw.state.Map()
 	now := sw.clock()
 	var attention *genview.DashboardAttention
@@ -427,13 +452,20 @@ func (v *viewService) build(ctx context.Context, sw *swarmHandle, viewer *string
 	// Phase 1: present participants with their subscriptions, and the agents
 	// that expired or left.
 	subsByAgent := sw.channelSubscriptions(snap, now)
-	present, gone := sw.members(snap, now)
+	present, gone, err := sw.members(ctx, snap, now)
+	if err != nil {
+		return nil, err
+	}
+	*watchUntil = 0
 	var terminals map[string]bool
 	if len(present) != 0 && v.terminalActions(ctx) {
 		terminals = v.svc.terminalBindings.ObservableHandles(sw.name)
 	}
 	agents := make([]*genview.Agent, 0, len(present))
 	for _, member := range present {
+		if remaining := member.watchRemaining; remaining > 0 && (*watchUntil == 0 || remaining < *watchUntil) {
+			*watchUntil = remaining
+		}
 		channels := slices.Clone(subsByAgent[member.handle])
 		slices.Sort(channels)
 		if channels == nil {
@@ -443,7 +475,7 @@ func (v *viewService) build(ctx context.Context, sw *swarmHandle, viewer *string
 			Handle:               member.handle,
 			LastSeenUnix:         member.lastSeen.Unix(),
 			Channels:             channels,
-			WatchingOnThisServer: sw.hasActiveWatch(member.handle),
+			WatchingOnThisServer: member.watchRemaining > 0,
 			TerminalAvailable:    member.agent && terminals[member.handle],
 		}
 		if member.wakeProblem != "" {
@@ -576,6 +608,9 @@ func (v *viewService) build(ctx context.Context, sw *swarmHandle, viewer *string
 		return nil, err
 	}
 	res.Etag = etag
+	if *watchUntil > 0 {
+		*watchUntil = max(time.Nanosecond, *watchUntil-time.Since(started))
+	}
 	return res, nil
 }
 

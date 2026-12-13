@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,7 +139,11 @@ func TestRunStdioRelaysHTTPAndEmbedded(t *testing.T) {
 
 	// 2. Concurrent dispatch and notifications/cancelled aborting a blocking read.
 	t.Run("concurrent dispatch and notifications/cancelled", func(t *testing.T) {
-		svc, err := chorus.New(rdb)
+		var elapsed atomic.Int64
+		joinedAt := time.Now()
+		svc, err := chorus.New(rdb, chorus.WithClock(func() time.Time {
+			return joinedAt.Add(time.Duration(elapsed.Load()))
+		}))
 		require.NoError(t, err)
 		defer func() { _ = svc.Close() }()
 		srv := httptest.NewServer(chorus.NewHTTPHandler(svc))
@@ -193,38 +198,40 @@ func TestRunStdioRelaysHTTPAndEmbedded(t *testing.T) {
 		assert.NotNil(t, joinResp.Result)
 		assert.NotContains(t, string(joinResp.Result), `"isError":true`)
 
-		waitWatchingState := func(want bool) {
+		waitUntilReading := func() {
 			t.Helper()
-			watchDeadline := time.Now().Add(4 * time.Second)
-			for time.Now().Before(watchDeadline) {
-				resp, reqErr := http.Get(srv.URL + "/swarms/stdio-cancel/view?wait=0")
-				if reqErr == nil {
-					var snap struct {
-						Agents []struct {
-							Handle               string `json:"handle"`
-							WatchingOnThisServer bool   `json:"watching_on_this_server"`
-						} `json:"agents"`
-					}
-					decErr := json.NewDecoder(resp.Body).Decode(&snap)
-					_ = resp.Body.Close()
-					if decErr == nil {
-						for _, a := range snap.Agents {
-							if a.Handle == "watcher" && a.WatchingOnThisServer == want {
-								return
-							}
-						}
+			require.EventuallyWithT(t, func(t *assert.CollectT) {
+				resp, err := http.Get(srv.URL + "/swarms/stdio-cancel/view?wait=0")
+				if !assert.NoError(t, err) {
+					return
+				}
+				defer resp.Body.Close()
+				var snapshot struct {
+					Agents []struct {
+						Handle   string `json:"handle"`
+						LastSeen int64  `json:"last_seen_unix"`
+						Watching bool   `json:"watching_on_this_server"`
+					} `json:"agents"`
+				}
+				if !assert.NoError(t, json.NewDecoder(resp.Body).Decode(&snapshot)) {
+					return
+				}
+				for _, agent := range snapshot.Agents {
+					if agent.Handle == "watcher" {
+						assert.Greater(t, agent.LastSeen, joinedAt.Unix(), "the blocking read acquired its slot")
+						assert.False(t, agent.Watching, "a blocking MCP read does not count as a CLI watch")
+						return
 					}
 				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			t.Fatalf("timed out waiting for watcher watching_on_this_server=%v", want)
+				assert.Fail(t, "registered reader missing from view")
+			}, 4*time.Second, 10*time.Millisecond)
 		}
 
-		// Start a 30s blocking read on id 20, wait until the server records the active
-		// watch on /view so a concurrent probe cannot race ahead of id 20, then confirm
-		// a concurrent read(wait_sec=1) is rejected as already watching.
+		// Observe the presence refresh after the blocking read has acquired
+		// its slot, then send a concurrent read that must be refused.
+		elapsed.Store(int64(time.Minute))
 		writeFrame(`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"read","arguments":{"agent":"watcher","wait_sec":30}}}`)
-		waitWatchingState(true)
+		waitUntilReading()
 		writeFrame(`{"jsonrpc":"2.0","id":200,"method":"tools/call","params":{"name":"read","arguments":{"agent":"watcher","wait_sec":1}}}`)
 		probeResp := readFrame()
 		assert.Equal(t, "200", string(probeResp.ID))
@@ -238,12 +245,16 @@ func TestRunStdioRelaysHTTPAndEmbedded(t *testing.T) {
 
 		// Cancel the blocking read via notifications/cancelled and verify zero error output.
 		writeFrame(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":20,"reason":"user cancelled"}}`)
-		waitWatchingState(false)
+		var followUp stdioTestResponse
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			writeFrame(`{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"read","arguments":{"agent":"watcher","wait_sec":1}}}`)
+			followUp = readFrame()
+			if !strings.Contains(string(followUp.Result), "already has an active watch") {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 
-		// Verify a follow-up blocking read(wait_sec=1) acquires and completes cleanly
-		// once the cancelled read has released its server watch.
-		writeFrame(`{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"read","arguments":{"agent":"watcher","wait_sec":1}}}`)
-		followUp := readFrame()
 		assert.Equal(t, "30", string(followUp.ID), "cancelled request must not emit a response")
 		assert.NotNil(t, followUp.Result)
 		assert.NotContains(t, string(followUp.Result), `"isError":true`)

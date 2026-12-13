@@ -3440,8 +3440,8 @@
     if (agent.wake_problem === "no_wake_route") {
       nodes.push(element("p", "agent-wake-help",
         "Its messages wait until it reads. Start ",
-        element("code", "", `chorus watch ${agent.handle}`),
-        " in the agent’s session or run it in a Herdr terminal."
+        element("code", "", `chorus watch ${agent.handle} -wait 24h`),
+        " in the agent’s session."
       ));
     }
 
@@ -4518,7 +4518,7 @@
   // a prompt when a message arrives.
   function wakeProblemSummary(agent) {
     if (agent.wake_problem === "signalled_not_reading") return "notified, messages unread";
-    if (agent.wake_problem === "no_wake_route") return "can't be woken";
+    if (agent.wake_problem === "no_wake_route") return "no Chorus watch running";
     return "";
   }
 

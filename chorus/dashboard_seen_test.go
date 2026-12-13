@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,6 @@ import (
 	"goa.design/pulse/streaming/options"
 
 	"github.com/goadesign/chorus/chorus"
-	"github.com/goadesign/chorus/chorus/hcdriver"
 	genviewsrv "github.com/goadesign/chorus/gen/http/view/server"
 )
 
@@ -214,12 +214,13 @@ func TestDashboardSeenUpdatesAnAlreadyWaitingReplica(t *testing.T) {
 	initial, etag := scopedDashboardView(t, second, swarm, viewer, "", http.StatusOK)
 	require.Len(t, initial.Conversations, 1)
 	ctx := t.Context()
-	readerWake, err := c.replicas[0].svc.AgentWakePositions(ctx, swarm, "reader")
+	key := "chorus:" + swarm + ":watch:reader"
+	readerWatch, err := c.rdb.HGetAll(ctx, key).Result()
 	require.NoError(t, err)
-	require.Equal(t, hcdriver.WakePosition{Addressed: message.seq}, readerWake["#review"])
-	idleWake, err := c.replicas[0].svc.AgentWakePositions(ctx, swarm, "idle")
+	require.True(t, strings.HasSuffix(readerWatch["#review"], fmt.Sprintf(":%d", message.seq)))
+	unused, err := c.rdb.HGetAll(ctx, "chorus:"+swarm+":watch:idle").Result()
 	require.NoError(t, err)
-	require.Zero(t, idleWake["#review"].Addressed)
+	require.Empty(t, unused)
 
 	// The view subscribes before loading the first stream. Wait for that
 	// read to begin and give the initial request a chance to finish building.
@@ -276,11 +277,10 @@ func TestDashboardSeenUpdatesAnAlreadyWaitingReplica(t *testing.T) {
 	require.Equal(t, http.StatusOK, afterGap.StatusCode)
 	assert.Equal(t, result.response.Header.Get("ETag"), afterGap.Header.Get("ETag"))
 
-	for handle, previous := range map[string]map[string]hcdriver.WakePosition{"reader": readerWake, "idle": idleWake} {
-		wake, err := c.replicas[1].svc.AgentWakePositions(ctx, swarm, handle)
-		require.NoError(t, err)
-		assert.Equal(t, previous, wake, handle)
-	}
+	watchAfterSeen, err := c.rdb.HGetAll(ctx, key).Result()
+	require.NoError(t, err)
+	assert.Equal(t, readerWatch, watchAfterSeen)
+
 }
 
 // TestDashboardSeenRejectsUnpublishedAndRecreatedPositions distinguishes a

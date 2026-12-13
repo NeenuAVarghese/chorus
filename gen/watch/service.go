@@ -94,6 +94,9 @@ type WatchConfirmation struct {
 	Swarm string
 	// Positions reached in this delivery.
 	Positions []*WatchPosition
+	// Identifies the completed wait that printed this signal. A nonblocking probe
+	// has no wait to rearm.
+	WatchToken *string
 }
 
 type WatchPosition struct {
@@ -117,12 +120,20 @@ func MakeInvalidCaller(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "invalid_caller", false, false, false)
 }
 
+// MakeWatchInUse builds a goa.ServiceError from an error.
+func MakeWatchInUse(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "watch_in_use", false, false, false)
+}
+
 // jsonWatchConfirmationTransport stores JSON fields until they have been validated.
 type jsonWatchConfirmationTransport struct {
 	// Swarm that owns the delivery.
 	Swarm *string `json:"swarm"`
 	// Positions reached in this delivery.
 	Positions []*jsonWatchPositionTransport `json:"positions"`
+	// Identifies the completed wait that printed this signal. A nonblocking probe
+	// has no wait to rearm.
+	WatchToken *string `json:"watch_token,omitempty"`
 }
 
 // validatejsonWatchConfirmationTransport checks decoded JSON before it becomes a service value.
@@ -151,6 +162,9 @@ func validatejsonWatchConfirmationTransport(value *jsonWatchConfirmationTranspor
 				err = goa.MergeErrors(err, err2)
 			}
 		}
+	}
+	if value.WatchToken != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.watch_token", *value.WatchToken, goa.FormatUUID))
 	}
 	return err
 }
@@ -244,6 +258,9 @@ func validateWatchConfirmationOriginal(value *WatchConfirmation) (err error) {
 			}
 		}
 	}
+	if value.WatchToken != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("value.watch_token", *value.WatchToken, goa.FormatUUID))
+	}
 	return err
 }
 
@@ -273,7 +290,8 @@ func EncodeWatchConfirmation(in *WatchConfirmation) ([]byte, error) {
 	var body *jsonWatchConfirmationTransport
 	{
 		body = &jsonWatchConfirmationTransport{
-			Swarm: &in.Swarm,
+			Swarm:      &in.Swarm,
+			WatchToken: in.WatchToken,
 		}
 		body.Positions = make([]*jsonWatchPositionTransport, len(in.Positions))
 		for i, val := range in.Positions {
@@ -312,7 +330,8 @@ func ValidateWatchConfirmationValue(in *WatchConfirmation) error {
 	var body *jsonWatchConfirmationTransport
 	{
 		body = &jsonWatchConfirmationTransport{
-			Swarm: &in.Swarm,
+			Swarm:      &in.Swarm,
+			WatchToken: in.WatchToken,
 		}
 		body.Positions = make([]*jsonWatchPositionTransport, len(in.Positions))
 		for i, val := range in.Positions {
@@ -355,7 +374,8 @@ func DecodeWatchConfirmation(data []byte) (out *WatchConfirmation, err error) {
 	}
 	{
 		out = &WatchConfirmation{
-			Swarm: *body.Swarm,
+			Swarm:      *body.Swarm,
+			WatchToken: body.WatchToken,
 		}
 		out.Positions = make([]*WatchPosition, len(body.Positions))
 		for i, val := range body.Positions {
@@ -523,10 +543,18 @@ func validateWatchConfirmationJSONValue(path string, value any, description stri
 			); err != nil {
 				return err
 			}
+		case "watch_token":
+			if err := validateWatchConfirmationJSONValue5(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Identifies the completed wait that printed this signal. A nonblocking probe has no wait to rearm.",
+			); err != nil {
+				return err
+			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
 				"positions",
 				"swarm",
+				"watch_token",
 			})
 		}
 	}
@@ -837,6 +865,11 @@ func checkWatchConfirmationWatchConfirmationValue(in *WatchConfirmation, field s
 			_ = item1
 			if err := checkWatchConfirmationWatchPositionValue(item1, generatedJSONChildPath(generatedJSONChildPath(field, "positions", false), strconv.Itoa(index1), true), active); err != nil {
 				return err
+			}
+		}
+		if in.WatchToken != nil {
+			if !utf8.ValidString(string(*in.WatchToken)) {
+				return fmt.Errorf("%s: invalid UTF-8", generatedJSONChildPath(field, "watch_token", false))
 			}
 		}
 	}

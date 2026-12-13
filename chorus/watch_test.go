@@ -177,7 +177,7 @@ func TestWatchSignalsOnceAndLeavesMessagesUnread(t *testing.T) {
 	assert.False(t, ok)
 
 	// The same watcher can rearm while its signal waits for a model turn.
-	// The terminal driver must still see the unanswered mention.
+	// A new blocking CLI watch is visible to the dashboard.
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	waited := make(chan struct{})
@@ -197,9 +197,6 @@ func TestWatchSignalsOnceAndLeavesMessagesUnread(t *testing.T) {
 		}
 		return false
 	}, 3*time.Second, 15*time.Millisecond)
-	wakes, err := cluster.replicas[0].svc.AgentWakePositions(ctx, swarm, "api")
-	require.NoError(t, err)
-	assert.Equal(t, 1, wakes[channel].Addressed)
 	cancel()
 	<-waited
 

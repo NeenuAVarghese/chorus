@@ -16,6 +16,8 @@ import (
 	"time"
 
 	genchorus "github.com/goadesign/chorus/gen/chorus"
+	"github.com/goadesign/chorus/internal/watchhint"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"goa.design/pulse/streaming"
 )
@@ -125,7 +127,7 @@ type (
 
 const (
 	// Wake diagnoses shown in the directory and to the sender of a message.
-	cannotWakeText     = "can't be woken"
+	cannotWakeText     = "no chorus watch running"
 	notifiedUnreadText = "notified, messages unread"
 
 	// prefixAgent prefixes agent presence records in the swarm rmap.
@@ -442,9 +444,8 @@ func formatSignalledNotReadingLine(handle string) string {
 	return fmt.Sprintf("! %s: @%s (saved for its next read)", notifiedUnreadText, handle)
 }
 
-// formatUnreachableLine tells a sender that handle has neither a running
-// chorus watch nor a labeled terminal Chorus can type into, so nothing wakes
-// it. The message is saved and handle sees it on its next read.
+// formatUnreachableLine tells a sender that handle has no active watch.
+// The message is saved, and handle sees it on its next read.
 func formatUnreachableLine(handle string) string {
 	return fmt.Sprintf("! %s: @%s (saved for its next read)", cannotWakeText, handle)
 }
@@ -668,7 +669,7 @@ func formatAnnouncedLine(target string, count, mentions int) string {
 
 // formatJoinOutput shows the channel context and delivers unread messages
 // once. The separate pinned manifest always remains in the channel context.
-func formatJoinOutput(channels string, backlog unreadBatch, labeled bool) string {
+func formatJoinOutput(channels string, backlog unreadBatch) string {
 	var out []string
 	if channels != "" {
 		delivered := make(map[string]bool, len(backlog.lines))
@@ -688,19 +689,33 @@ func formatJoinOutput(channels string, backlog unreadBatch, labeled bool) string
 	if backlog.more {
 		out = append(out, "Call read for more unread messages.")
 	}
-	out = append(out, formatJoinWakeLine(labeled))
+	out = append(out, watchhint.Placement)
 	return strings.Join(out, "\n")
 }
 
-// formatJoinWakeLine is the last line of a join answer. It tells the joining
-// session how Chorus wakes it while it waits: by typing into its terminal
-// when this session runs in the terminal Chorus labeled for its handle, or by
-// keeping a chorus watch running otherwise.
-func formatJoinWakeLine(labeled bool) string {
-	if labeled {
-		return "Chorus types into this terminal when a message waits for you; finish your turn when idle."
+// withWatchHint gives an unwatched caller one exact command to resume listening.
+func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *genchorus.TextResult {
+	leases, err := s.watchLeases(ctx, []string{agent})
+	if err != nil {
+		warning := watchStatusUnavailable(ctx, err)
+		if !strings.Contains(output, warning) {
+			output += "\n" + warning
+		}
+		return textResult(output)
 	}
-	return "Chorus can't type into this session. While waiting, keep chorus watch running: in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn."
+	if leases[agent] == 0 {
+		output += "\n! watch: " + watchhint.Rearm("chorus watch "+agent+" -wait 24h")
+	}
+	return textResult(output)
+}
+
+// watchStatusUnavailable reports an observation failure without discarding a
+// successful publication or the messages whose read positions just advanced.
+func watchStatusUnavailable(ctx context.Context, err error) string {
+	span := trace.SpanFromContext(ctx)
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	return "! watch status unavailable"
 }
 
 // deduplicateStrings returns a new slice preserving the order of first appearance

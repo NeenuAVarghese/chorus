@@ -109,7 +109,7 @@ func TestTerminalFailuresAreTraced(t *testing.T) {
 	claim, err := svc.bindTerminal(ctx, "work", "api")
 	require.NoError(t, err)
 	assert.True(t, claim.unavailable)
-	assert.False(t, claim.labeled)
+	assert.Nil(t, claim.assigned)
 	require.NoError(t, svc.checkTerminalLeave(ctx, "work", "api"))
 	svc.releaseTerminal(ctx, "work", "api")
 	for _, name := range []string{"chorus.hc.bind", "chorus.hc.check_leave", "chorus.hc.release_binding"} {

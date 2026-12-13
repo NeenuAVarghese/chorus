@@ -83,6 +83,24 @@ type CollectInvalidCallerResponseBody struct {
 	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
 }
 
+// CollectWatchInUseResponseBody is the type of the "watch" service "collect"
+// endpoint HTTP response body for the "watch_in_use" error.
+type CollectWatchInUseResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
 // ConfirmInvalidCallerResponseBody is the type of the "watch" service
 // "confirm" endpoint HTTP response body for the "invalid_caller" error.
 type ConfirmInvalidCallerResponseBody struct {
@@ -117,6 +135,9 @@ type WatchConfirmationResponseBody struct {
 	Swarm *string `form:"swarm,omitempty" json:"swarm,omitempty" xml:"swarm,omitempty"`
 	// Positions reached in this delivery.
 	Positions []*WatchPositionResponseBody `form:"positions,omitempty" json:"positions,omitempty" xml:"positions,omitempty"`
+	// Identifies the completed wait that printed this signal. A nonblocking probe
+	// has no wait to rearm.
+	WatchToken *string `form:"watch_token,omitempty" json:"watch_token,omitempty" xml:"watch_token,omitempty"`
 }
 
 // WatchPositionResponseBody is used to define fields on response body types.
@@ -137,6 +158,9 @@ type WatchConfirmationRequestBody struct {
 	Swarm string `form:"swarm" json:"swarm" xml:"swarm"`
 	// Positions reached in this delivery.
 	Positions []*WatchPositionRequestBody `form:"positions" json:"positions" xml:"positions"`
+	// Identifies the completed wait that printed this signal. A nonblocking probe
+	// has no wait to rearm.
+	WatchToken *string `form:"watch_token,omitempty" json:"watch_token,omitempty" xml:"watch_token,omitempty"`
 }
 
 // WatchPositionRequestBody is used to define fields on request body types.
@@ -387,6 +411,21 @@ func NewCollectInvalidCaller(body *CollectInvalidCallerResponseBody) *goa.Servic
 	return v
 }
 
+// NewCollectWatchInUse builds a watch service collect endpoint watch_in_use
+// error.
+func NewCollectWatchInUse(body *CollectWatchInUseResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
 // NewConfirmInvalidCaller builds a watch service confirm endpoint
 // invalid_caller error.
 func NewConfirmInvalidCaller(body *ConfirmInvalidCallerResponseBody) *goa.ServiceError {
@@ -460,6 +499,30 @@ func ValidateCollectInvalidPatternResponseBody(body *CollectInvalidPatternRespon
 // ValidateCollectInvalidCallerResponseBody runs the validations defined on
 // CollectInvalidCallerResponseBody
 func ValidateCollectInvalidCallerResponseBody(body *CollectInvalidCallerResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateCollectWatchInUseResponseBody runs the validations defined on
+// CollectWatchInUseResponseBody
+func ValidateCollectWatchInUseResponseBody(body *CollectWatchInUseResponseBody) (err error) {
 	if body.Name == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
 	}
@@ -574,6 +637,9 @@ func ValidateWatchConfirmationResponseBody(body *WatchConfirmationResponseBody) 
 			}
 		}
 	}
+	if body.WatchToken != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.watch_token", *body.WatchToken, goa.FormatUUID))
+	}
 	return
 }
 
@@ -601,6 +667,9 @@ func validateWatchConfirmationResponseBody(body *WatchConfirmationResponseBody, 
 				err = goa.MergeErrors(err, err2)
 			}
 		}
+	}
+	if body.WatchToken != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat(path+".watch_token", *body.WatchToken, goa.FormatUUID))
 	}
 	return
 }
@@ -697,6 +766,9 @@ func ValidateWatchConfirmationRequestBody(body *WatchConfirmationRequestBody) (e
 			}
 		}
 	}
+	if body.WatchToken != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat("body.watch_token", *body.WatchToken, goa.FormatUUID))
+	}
 	return
 }
 
@@ -719,6 +791,9 @@ func validateWatchConfirmationRequestBody(body *WatchConfirmationRequestBody, pa
 				err = goa.MergeErrors(err, err2)
 			}
 		}
+	}
+	if body.WatchToken != nil {
+		err = goa.MergeErrors(err, goa.ValidateFormat(path+".watch_token", *body.WatchToken, goa.FormatUUID))
 	}
 	return
 }

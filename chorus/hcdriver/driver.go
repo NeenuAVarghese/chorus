@@ -1,5 +1,5 @@
-// Package hcdriver preserves the presence of terminal-backed Chorus agents
-// and wakes them for unread messages at safe turn boundaries.
+// Package hcdriver observes local Chorus terminals and submits one reminder
+// when a watch stays missing after Chorus delivers work.
 package hcdriver
 
 import (
@@ -13,44 +13,36 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goadesign/chorus/internal/watchhint"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 )
 
 type (
-	// HCClient observes terminal events and submits wake prompts. Subscribe
-	// begins with a snapshot and emits updates until the context or connection
-	// ends. A driver with Bindings may pass an empty status to Send after
-	// verifying a completed turn. The terminal still protects drafts and dialogs.
-	// Clients can also report the paste turn through SendWithTurn for recovery.
+	// HCClient observes terminal events and submits prompts through Herdr's
+	// status, draft and dialog checks. Send distinguishes a definite refusal
+	// from a lost reply after a possibly accepted submission.
 	HCClient interface {
 		Subscribe(ctx context.Context, emit func(Update)) error
 		Send(ctx context.Context, address, status, message string) error
 	}
 
-	// Chorus supplies registered presence and wake information without opening
-	// message history or consuming an agent's unread messages.
+	// Chorus owns the shared reminder claim and notifies the driver when it
+	// might have changed.
 	Chorus interface {
-		TouchAgent(ctx context.Context, swarm, handle string) error
-		// AgentWakePositions returns one position per current conversation.
-		AgentWakePositions(ctx context.Context, swarm, handle string) (map[string]WakePosition, error)
+		WatchReminder(ctx context.Context, swarm, handle string) (Reminder, error)
+		ClaimWatchReminder(ctx context.Context, swarm, handle string) (string, error)
+		RefuseWatchReminder(ctx context.Context, swarm, handle, claim string) error
 		WatchSwarm(ctx context.Context, swarm string, changed func()) error
 	}
 
-	// WakePosition reports the agent's saved read position and latest committed
-	// unread message that addresses it in one conversation.
-	WakePosition struct {
-		// Read is the last sequence the agent has read through.
-		Read int
-		// Addressed is zero when there is no committed unread addressed message.
-		Addressed int
-	}
-
-	// managedChorus adds recovery for a bus that accepts the driver's process
-	// checks. Existing implementations still support ordinary refreshes.
-	managedChorus interface {
-		TouchManagedAgent(ctx context.Context, swarm, handle string, check TerminalPresenceCheck) error
+	// Reminder describes when to check for a missing watch and whether an
+	// attempt already owns the gap. A zero Due means there is no gap to check.
+	Reminder struct {
+		Due   time.Time
+		Claim string
+		Gap   string
 	}
 
 	// Terminal holds the hc terminal facts that affect presence and wake-ups.
@@ -92,96 +84,46 @@ type (
 		Terminals []Terminal
 	}
 
-	// driver runs one subscription at a time and remembers completed wake-ups
-	// across reconnects for terminals still present in the new snapshot.
+	// driver observes only the current Herdr backend. Redis retains claims
+	// across terminal, driver, and daemon reconnects.
 	driver struct {
-		hc  HCClient
-		bus Chorus
-		// managed provides recovery when the supplied bus implements it.
-		managed managedChorus
-		// bindings removes labels that the daemon assigned to exited programs.
+		hc       HCClient
+		bus      Chorus
 		bindings *Bindings
-		// shell is the login executable used in the idle foreground check.
-		shell string
-		// wakes survives reconnection so lost replies cannot cause duplicates.
-		wakes map[string]delivery
-		// pending holds the delay for new unread messages on each terminal.
-		pending map[string]pendingWake
-		// wakeDelay gives an independently resumed watcher time to read.
-		wakeDelay time.Duration
-		// now returns the current time for pending tracking; nil uses time.Now.
-		now func() time.Time
 	}
 
-	// delivery records the last submit attempt that may have typed.
-	delivery struct {
-		// owner disambiguates reused terminal addresses across snapshots.
-		owner terminalOwner
-		// turn is the reported turn at paste, or at request if no paste is confirmed.
-		turn uint64
-		// covered records addressed messages and read positions at submission.
-		covered map[string]WakePosition
-		// recoverySpent rules out a repeat after retry or an unconfirmed paste.
-		recoverySpent bool
-		// unsupported records a definitely refused done guard on older hc.
-		unsupported bool
-	}
-
-	// pendingWake holds unread targets for the process that can receive them.
-	pendingWake struct {
-		owner   terminalOwner
-		targets map[string]pendingTarget
-	}
-
-	// pendingTarget remembers the first new addressed message observed while
-	// it stays unread. Further messages don't postpone that message's wake.
-	pendingTarget struct {
-		sequence int
-		due      time.Time
-	}
-
-	// terminalOwner identifies the process labeled for a Chorus participant.
-	terminalOwner struct {
-		pid           int
-		swarm, handle string
-	}
-
-	// wakeAttempt owns one request, including the previous delivery state
-	// restored if hc definitely refused the request.
+	// wakeAttempt owns one request. A rearm, departure, or terminal
+	// replacement cancels the pending call to Herdr.
 	wakeAttempt struct {
-		// terminal is the process and status observed before the request.
 		terminal Terminal
-		// prior can be restored only after a confirmed refusal.
-		prior *delivery
-		// current records an attempt that might reach the terminal.
-		current delivery
-		// cancel stops the hc command when the terminal or session ends.
-		cancel context.CancelFunc
-		// retired means the terminal disappeared or changed its participant.
-		retired bool
+		claim    string
+		gap      string
+		cancel   context.CancelFunc
 	}
 
-	// wakeResult hands a completed request back to the session loop.
+	// wakeResult gives a completed send back to the terminal event loop.
 	wakeResult struct {
 		attempt *wakeAttempt
-		turn    *uint64
 		err     error
+	}
+
+	// refusal holds the facts to wait for after a definite refusal. A
+	// connection refusal retries after a delay. A guard refusal waits for
+	// a change to the terminal's state.
+	refusal struct {
+		terminal Terminal
+		retryAt  time.Time
+		gap      string
 	}
 )
 
 const (
-	// presenceInterval is the default period between presence refreshes.
-	presenceInterval = time.Minute
-	// retryInterval backs off after a lost subscription.
+	// retryInterval backs off after a lost subscription or unforwarded send.
 	retryInterval = time.Second
-	// activityTimeout bounds a single Chorus state operation.
+	// activityTimeout bounds one Redis or terminal observation.
 	activityTimeout = 12 * time.Second
-	// sendTimeout covers hc's default 60s draft wait, 3s quiet period, and
-	// 5s wait for the program to report its next state after submission.
+	// sendTimeout covers Herdr's draft wait, quiet period, and result wait.
 	sendTimeout = 75 * time.Second
-	// terminalWakeDelay is the time a watcher has to wake the client and let
-	// it read a message before the terminal driver attempts to type a wake.
-	terminalWakeDelay = 30 * time.Second
 )
 
 var (
@@ -201,39 +143,30 @@ var (
 	idleShells = []string{"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "nu", "pwsh", "xonsh", "elvish"}
 )
 
-// Run reconnects to hc after a lost connection and continues observing until
-// the owning Chorus server cancels ctx. The caller waits for Run to return
-// before closing bus.
-func Run(ctx context.Context, hc HCClient, bus Chorus, bindings *Bindings, onlineWindow time.Duration) {
-	d := &driver{
-		hc: hc, bus: bus, bindings: bindings,
-		wakes: make(map[string]delivery), wakeDelay: terminalWakeDelay,
-	}
-	d.managed, _ = bus.(managedChorus)
-	ticker := time.NewTicker(min(presenceInterval, max(time.Second, onlineWindow/2)))
-	defer ticker.Stop()
+// Run observes terminal connections until the Chorus server cancels ctx.
+// The caller waits for it to return before closing the service.
+func Run(ctx context.Context, hc HCClient, bus Chorus, bindings *Bindings) {
+	d := &driver{hc: hc, bus: bus, bindings: bindings}
 	for ctx.Err() == nil {
-		err := d.runSession(ctx, ticker.C)
-		recordFailure(ctx, "subscribe", err)
+		recordFailure(ctx, "subscribe", d.runSession(ctx))
 		if !waitRetry(ctx) {
 			return
 		}
 	}
 }
 
-// runSession owns the current hc connection, its tracked terminals, and one
-// notification subscription for each swarm represented by those terminals.
-func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) error {
+// runSession owns one Herdr connection, its inventory, and one change
+// subscription for each swarm with a tracked terminal.
+func (d *driver) runSession(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	inFlight := make(map[string]*wakeAttempt)
+	refused := make(map[string]refusal)
 	results := make(chan wakeResult)
 	defer func() {
 		cancel()
-		// Collect the outcomes before reconnecting. A confirmed refusal must
-		// restore the previous state even when the subscription has ended.
 		for range len(inFlight) {
-			d.finishWake(<-results)
+			d.finishWake(ctx, <-results)
 		}
 		workers.Wait()
 	}()
@@ -241,19 +174,12 @@ func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) erro
 	ended := make(chan error, 1)
 	workers.Go(func() { d.subscribe(ctx, changes, ended) })
 
-	inventory := &terminalInventory{}
-	if d.bindings != nil {
-		inventory = &d.bindings.live
-	}
+	inventory := &d.bindings.live
 	inventory.replace(make(map[string]Terminal))
 	defer inventory.replace(nil)
 	swarms := make(map[string]context.CancelFunc)
 	changed := make(chan struct{}, 1)
-	retry := time.NewTimer(retryInterval)
-	retry.Stop()
-	defer retry.Stop()
-	var retrySignal <-chan time.Time
-	wake := time.NewTimer(time.Hour)
+	wake := time.NewTimer(0)
 	wake.Stop()
 	defer wake.Stop()
 	var wakeSignal <-chan time.Time
@@ -266,76 +192,84 @@ func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) erro
 		case update := <-changes:
 			d.applyUpdate(ctx, inventory, update)
 			d.watchSwarms(ctx, &workers, inventory.terminals, swarms, changed)
-			for address, attempt := range inFlight {
-				if current, ok := inventory.terminals[address]; !ok || terminalIdentity(current) != attempt.current.owner {
-					attempt.retired = true
-					attempt.cancel()
-				}
-			}
 		case result := <-results:
-			attempt := result.attempt
-			delete(inFlight, attempt.terminal.Address)
-			d.finishWake(result)
-			if !attempt.retired && errors.Is(result.err, ErrWakeNotSubmitted) {
-				if retrySignal == nil {
-					retry.Reset(retryInterval)
-					retrySignal = retry.C
+			address := result.attempt.terminal.Address
+			delete(inFlight, address)
+			if d.finishWake(ctx, result) {
+				block := refusal{terminal: result.attempt.terminal, gap: result.attempt.gap}
+				if errors.Is(result.err, ErrWakeNotSubmitted) {
+					block.retryAt = time.Now().Add(retryInterval)
 				}
-				continue
+				refused[address] = block
 			}
-			if !attempt.retired && errors.Is(result.err, ErrStatusChanged) {
-				current := inventory.terminals[attempt.terminal.Address]
-				if current.Turn == attempt.terminal.Turn && current.wakeGuard() == attempt.terminal.wakeGuard() {
-					continue
-				}
-			}
-		case <-retrySignal:
-			retrySignal = nil
 		case <-wakeSignal:
-			wakeSignal = nil
-		case <-presence:
-			check := d.managedTerminalCheck()
-			for address, term := range inventory.terminals {
-				if !d.tracked(term) {
-					inventory.remove(address)
-					d.prune(ctx, term)
-					d.forgetWake(address)
-					if attempt := inFlight[address]; attempt != nil {
-						attempt.retired = true
-						attempt.cancel()
-					}
-					continue
-				}
-				d.touch(ctx, term, check)
-			}
-			d.watchSwarms(ctx, &workers, inventory.terminals, swarms, changed)
 		case <-changed:
 		}
-		var earliestWake time.Time
+		var next time.Time
+		for address, attempt := range inFlight {
+			term, found := inventory.terminals[address]
+			if !found || !sameTerminalProgram(term, attempt.terminal) {
+				attempt.cancel()
+			}
+		}
+		for address := range refused {
+			if _, found := inventory.terminals[address]; !found {
+				delete(refused, address)
+			}
+		}
 		for address, term := range inventory.terminals {
-			if _, pending := inFlight[address]; pending {
+			swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
+			state, err := d.watchReminder(ctx, swarm, handle)
+			if err != nil {
+				recordFailure(ctx, "watch_reminder", err)
+				next = firstDeadline(next, time.Now().Add(retryInterval))
 				continue
 			}
-			attempt, due := d.planWake(ctx, term)
-			if !due.IsZero() && (earliestWake.IsZero() || due.Before(earliestWake)) {
-				earliestWake = due
+			if attempt := inFlight[address]; attempt != nil {
+				if state.Claim != attempt.claim || time.Now().Before(state.Due) {
+					attempt.cancel()
+				}
+				continue
 			}
-			if attempt == nil {
+			if state.Due.IsZero() || state.Claim != "" || !d.tracked(term) || !term.canReceiveReminder() {
+				continue
+			}
+			now := time.Now()
+			if block, found := refused[address]; found {
+				if block.gap == state.Gap && sameTerminalProgram(term, block.terminal) &&
+					term.Turn == block.terminal.Turn && term.wakeGuard() == block.terminal.wakeGuard() {
+					if block.retryAt.IsZero() {
+						continue
+					}
+					state.Due = firstAfter(state.Due, block.retryAt)
+				}
+				if !now.Before(state.Due) {
+					delete(refused, address)
+				}
+			}
+			if now.Before(state.Due) {
+				next = firstDeadline(next, state.Due)
+				continue
+			}
+			claimCtx, stop := context.WithTimeout(ctx, activityTimeout)
+			claim, err := d.bus.ClaimWatchReminder(claimCtx, swarm, handle)
+			stop()
+			if err != nil {
+				recordFailure(ctx, "claim_watch_reminder", err)
+				next = firstDeadline(next, now.Add(retryInterval))
+			}
+			if claim == "" {
 				continue
 			}
 			sendCtx, stop := context.WithTimeout(ctx, sendTimeout)
-			attempt.cancel = stop
+			attempt := &wakeAttempt{terminal: term, claim: claim, gap: state.Gap, cancel: stop}
 			inFlight[address] = attempt
-			// Once the worker starts, a lost reply can leave input queued or
-			// submitted. Mark the attempt until hc proves otherwise.
-			d.wakes[address] = attempt.current
 			workers.Go(func() { d.sendWake(sendCtx, attempt, results) })
 		}
-		if earliestWake.IsZero() {
-			wake.Stop()
-			wakeSignal = nil
-		} else {
-			wake.Reset(earliestWake.Sub(d.wakeNow()))
+		wake.Stop()
+		wakeSignal = nil
+		if !next.IsZero() {
+			wake.Reset(time.Until(next))
 			wakeSignal = wake.C
 		}
 	}
@@ -351,42 +285,23 @@ func (d *driver) subscribe(ctx context.Context, dst chan<- Update, ended chan<- 
 	})
 }
 
-// applyUpdate retains only local labeled terminal sessions with a running
-// program. New registrations get a presence check immediately.
+// applyUpdate retains only live labeled local terminal sessions. Label
+// release still belongs to Bindings when their program ends.
 func (d *driver) applyUpdate(ctx context.Context, inventory *terminalInventory, update Update) {
 	target := inventory
 	if update.Snapshot {
 		target = &terminalInventory{terminals: make(map[string]Terminal)}
 	}
-	check := d.managedTerminalCheck()
 	for _, term := range update.Terminals {
 		if !d.tracked(term) {
 			target.remove(term.Address)
 			d.prune(ctx, term)
-			d.forgetWake(term.Address)
 			continue
 		}
-		old, existed := target.put(term)
-		owner := terminalIdentity(term)
-		if last, seen := d.wakes[term.Address]; seen && last.owner != owner {
-			d.forgetWake(term.Address)
-		}
-		if !existed || terminalIdentity(old) != owner {
-			d.touch(ctx, term, check)
-		}
+		target.put(term)
 	}
 	if update.Snapshot {
 		inventory.replace(target.terminals)
-		for address := range d.wakes {
-			if _, ok := inventory.terminals[address]; !ok {
-				d.forgetWake(address)
-			}
-		}
-		for address := range d.pending {
-			if _, ok := inventory.terminals[address]; !ok {
-				delete(d.pending, address)
-			}
-		}
 	}
 }
 
@@ -431,242 +346,105 @@ func (d *driver) watchSwarm(ctx context.Context, swarm string, changed chan<- st
 	}
 }
 
-// touch refreshes an existing profile. A launcher label or a PID alone
-// supports ordinary heartbeats, but cannot ask Chorus to verify recovery.
-func (d *driver) touch(ctx context.Context, term Terminal, check TerminalPresenceCheck) {
+// watchReminder bounds state reads so a failed store cannot hang the driver.
+func (d *driver) watchReminder(ctx context.Context, swarm, handle string) (Reminder, error) {
 	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
 	defer cancel()
-	swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
-	var err error
-	if d.managed != nil && check != nil && boundProcessIdentity(term) != "" {
-		err = d.managed.TouchManagedAgent(ctx, swarm, handle, check)
-	} else {
-		err = d.bus.TouchAgent(ctx, swarm, handle)
-	}
-	recordFailure(ctx, "touch_agent", err)
+	return d.bus.WatchReminder(ctx, swarm, handle)
 }
 
-// managedTerminalCheck starts an observation shared by a whole driver pass.
-func (d *driver) managedTerminalCheck() TerminalPresenceCheck {
-	if d.bindings == nil {
-		return nil
-	}
-	return d.bindings.ManagedTerminalCheck()
-}
-
-// forgetWake drops the wake and pending records for one terminal address.
-func (d *driver) forgetWake(address string) {
-	delete(d.wakes, address)
-	delete(d.pending, address)
-}
-
-// wakeNow returns the driver's current time.
-func (d *driver) wakeNow() time.Time {
-	if d.now != nil {
-		return d.now()
-	}
-	return time.Now()
-}
-
-// planWake tracks how long newly addressed messages remain unread. It returns
-// either a wake attempt or the next deadline for this terminal. A working
-// terminal keeps its unread state but waits for an eligible status.
-func (d *driver) planWake(ctx context.Context, term Terminal) (*wakeAttempt, time.Time) {
-	previous, seen := d.wakes[term.Address]
-	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
-	defer cancel()
-	swarm, handle := term.Labels["chorus.swarm"], term.Labels["chorus.handle"]
-	positions, err := d.bus.AgentWakePositions(ctx, swarm, handle)
-	if err != nil {
-		recordFailure(ctx, "wake_positions", err)
-		return nil, time.Time{}
-	}
-	owner := terminalIdentity(term)
-	pending := d.pending[term.Address]
-	if pending.owner != owner {
-		pending = pendingWake{owner: owner}
-	}
-	for target := range pending.targets {
-		position := positions[target]
-		if position.Addressed == 0 || position.Addressed == previous.covered[target].Addressed {
-			delete(pending.targets, target)
-		}
-	}
-	now := d.wakeNow()
-	var due time.Time
-	for target, position := range positions {
-		if position.Addressed == 0 || position.Addressed == previous.covered[target].Addressed {
-			continue
-		}
-		waiting, tracked := pending.targets[target]
-		if !tracked || position.Read >= waiting.sequence || position.Addressed < waiting.sequence {
-			waiting = pendingTarget{sequence: position.Addressed, due: now.Add(d.wakeDelay)}
-			if pending.targets == nil {
-				pending.targets = make(map[string]pendingTarget)
-			}
-			pending.targets[target] = waiting
-		}
-		if due.IsZero() || waiting.due.Before(due) {
-			due = waiting.due
-		}
-	}
-	if due.IsZero() {
-		delete(d.pending, term.Address)
-	} else {
-		if d.pending == nil {
-			d.pending = make(map[string]pendingWake)
-		}
-		d.pending[term.Address] = pending
-	}
-	guard := term.wakeGuard()
-	if guard != "" && guard != "idle" && guard != "done" {
-		return nil, time.Time{}
-	}
-	// A definitely refused done guard leaves that same turn eligible for an
-	// idle send. Otherwise a reported turn must be newer than the last wake.
-	retryIdle := previous.unsupported && guard == "idle" && term.Turn == previous.turn
-	if guard != "" && seen && term.Turn <= previous.turn && !retryIdle {
-		return nil, time.Time{}
-	}
-	// Without a reported turn boundary, only a read can confirm the agent
-	// acted on a previous wake. New mail alone could stack another queued line.
-	awaitingRead := previous.awaitingRead(positions)
-	if guard == "" && awaitingRead {
-		return nil, time.Time{}
-	}
-	repeat := due.IsZero()
-	if repeat && (!awaitingRead || previous.recoverySpent) {
-		return nil, time.Time{}
-	}
-	if !repeat && now.Before(due) {
-		return nil, due
-	}
-	covered := make(map[string]WakePosition)
-	for target, position := range positions {
-		if position.Addressed > 0 {
-			covered[target] = position
-		}
-	}
-	if len(covered) == 0 {
-		return nil, time.Time{}
-	}
-	attempt := &wakeAttempt{
-		terminal: term,
-		current: delivery{
-			owner:         owner,
-			turn:          term.Turn,
-			covered:       covered,
-			recoverySpent: repeat || awaitingRead && previous.recoverySpent,
-		},
-	}
-	if seen {
-		attempt.prior = &previous
-	}
-	return attempt, time.Time{}
-}
-
-// awaitingRead reports whether any of the conversations covered by the
-// previous prompt remain subscribed and none of their read positions moved.
-func (w delivery) awaitingRead(positions map[string]WakePosition) bool {
-	awaiting := false
-	for target, previous := range w.covered {
-		current, subscribed := positions[target]
-		if !subscribed {
-			continue
-		}
-		if current.Read > previous.Read {
-			return false
-		}
-		awaiting = true
-	}
-	return awaiting
-}
-
-// sendWake can wait for a draft to clear without stopping sibling wakes or
-// presence refreshes. The session owns cancellation and consumes the result.
+// sendWake keeps draft waits off the terminal event loop. The current
+// terminal and Redis claim are rechecked immediately before submission.
 func (d *driver) sendWake(ctx context.Context, attempt *wakeAttempt, results chan<- wakeResult) {
 	defer attempt.cancel()
 	term := attempt.terminal
-	swarm, handle := term.Labels["chorus.swarm"], term.Labels["chorus.handle"]
-	message := fmt.Sprintf("[Chorus] Unread message(s) waiting in swarm %s for @%s. Call the Chorus read tool with agent %q and respond in Chorus.", swarm, handle, handle)
-	ctx, span := otel.Tracer("goa.design/chorus/hcdriver").Start(ctx, "chorus.hc.send_wake")
+	swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
+	ctx, span := otel.Tracer("goa.design/chorus/hcdriver").Start(ctx, "chorus.hc.send_watch_reminder")
 	span.SetAttributes(attribute.String("chorus.swarm", swarm), attribute.String("chorus.agent", handle))
-	guard := term.wakeGuard()
-	turn, err := d.submitWake(ctx, term.Address, guard, message)
-	if guard == "done" && errors.Is(err, ErrGuardUnsupported) && d.bindings != nil {
-		// Older Herdr releases cannot enforce done at the point of paste.
-		// Re-read the terminal before submitting with its draft and dialog checks.
-		current, found, readErr := d.bindings.hc.Terminal(ctx, term.Address)
-		switch {
-		case readErr != nil:
-			err = fmt.Errorf("%w: re-read completed terminal: %w", ErrWakeNotSubmitted, readErr)
-		case found && current.Status != nil && current.Status.State == "done" &&
-			current.Turn == term.Turn && d.tracked(current) &&
-			terminalIdentity(current) == attempt.current.owner && boundPID(current) == boundPID(term) &&
-			boundProcessIdentity(current) == boundProcessIdentity(term):
-			span.SetAttributes(attribute.Bool("chorus.hc.unguarded_done_wake", true))
-			turn, err = d.submitWake(ctx, term.Address, "", message)
-		}
-	}
+	err := d.pasteReminder(ctx, term, attempt.claim)
 	if err != nil && !errors.Is(err, ErrStatusChanged) && !errors.Is(err, ErrGuardUnsupported) &&
 		!errors.Is(err, context.Canceled) {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 	}
 	span.End()
-	results <- wakeResult{attempt: attempt, turn: turn, err: err}
+	results <- wakeResult{attempt: attempt, err: err}
 }
 
-// submitWake uses the paste turn when the client can return it. An older
-// adapter can still send a wake, but cannot verify when that wake went in.
-func (d *driver) submitWake(ctx context.Context, address, guard, message string) (*uint64, error) {
-	if sender, ok := d.hc.(interface {
-		SendWithTurn(context.Context, string, string, string) (uint64, error)
-	}); ok {
-		turn, err := sender.SendWithTurn(ctx, address, guard, message)
-		return &turn, err
+// pasteReminder verifies process ownership and sends only the watch
+// instruction. Herdr also checks the program's current status and draft.
+func (d *driver) pasteReminder(ctx context.Context, term Terminal, claim string) error {
+	swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
+	terminals, err := d.bindings.hc.Terminals(ctx, false)
+	if err != nil {
+		return fmt.Errorf("%w: verify reminder terminal: %w", ErrWakeNotSubmitted, err)
 	}
-	return nil, d.hc.Send(ctx, address, guard, message)
+	caller, peer := d.bindings.liveBinding(terminals, term.Address, swarm, handle)
+	if !caller || peer != "" {
+		return ErrStatusChanged
+	}
+	index := slices.IndexFunc(terminals, func(t Terminal) bool { return t.Address == term.Address })
+	current := terminals[index]
+	if !sameTerminalProgram(current, term) ||
+		current.Turn != term.Turn || current.wakeGuard() != term.wakeGuard() {
+		return ErrStatusChanged
+	}
+	state, err := d.watchReminder(ctx, swarm, handle)
+	if err != nil {
+		return fmt.Errorf("%w: verify reminder claim: %w", ErrWakeNotSubmitted, err)
+	}
+	if state.Claim != claim || time.Now().Before(state.Due) {
+		return ErrStatusChanged
+	}
+	message := "[Chorus] No Chorus watch is running. " + watchhint.Rearm("chorus watch "+handle+" -wait 24h")
+	return d.hc.Send(ctx, term.Address, term.wakeGuard(), message)
 }
 
-// finishWake keeps a submitted or indeterminate delivery. Confirmed refusal
-// restores the previous delivery so a later status event can retry safely.
-func (d *driver) finishWake(result wakeResult) {
-	attempt, err := result.attempt, result.err
-	if attempt.retired {
-		return
+// finishWake makes another attempt possible only after a proven refusal.
+// A lost reply could mean the prompt reached the terminal.
+func (d *driver) finishWake(ctx context.Context, result wakeResult) bool {
+	err := result.err
+	if !errors.Is(err, ErrStatusChanged) && !errors.Is(err, ErrGuardUnsupported) &&
+		!errors.Is(err, ErrWakeNotSubmitted) {
+		return false
 	}
-	address := attempt.terminal.Address
-	switch {
-	case err == nil && result.turn != nil:
-		delivered := attempt.current
-		delivered.turn = max(delivered.turn, *result.turn)
-		d.wakes[address] = delivered
-	case errors.Is(err, ErrGuardUnsupported):
-		refusal := delivery{owner: attempt.current.owner, turn: attempt.current.turn, unsupported: true}
-		if attempt.prior != nil {
-			refusal.covered = attempt.prior.covered
-			refusal.recoverySpent = attempt.prior.recoverySpent
-		}
-		d.wakes[address] = refusal
-	case errors.Is(err, ErrStatusChanged) || errors.Is(err, ErrWakeNotSubmitted):
-		if attempt.prior == nil {
-			delete(d.wakes, address)
-			return
-		}
-		d.wakes[address] = *attempt.prior
-	default:
-		// A lost reply can hide a paste on a later turn than the one observed
-		// at request time. Only confirmed turn information qualifies for retry.
-		unconfirmed := attempt.current
-		unconfirmed.recoverySpent = true
-		d.wakes[address] = unconfirmed
+	term := result.attempt.terminal
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), activityTimeout)
+	defer cancel()
+	if err := d.bus.RefuseWatchReminder(ctx, term.Labels[swarmLabel], term.Labels[handleLabel], result.attempt.claim); err != nil {
+		recordFailure(ctx, "release_watch_reminder", err)
 	}
+	return true
 }
 
-// terminalIdentity derives the owner from a tracked terminal with a live PID.
-func terminalIdentity(term Terminal) terminalOwner {
-	return terminalOwner{pid: *term.PID, swarm: term.Labels["chorus.swarm"], handle: term.Labels["chorus.handle"]}
+// firstDeadline takes the earlier of two deadlines. A zero value is unset.
+func firstDeadline(current, candidate time.Time) time.Time {
+	if current.IsZero() || candidate.Before(current) {
+		return candidate
+	}
+	return current
+}
+
+// firstAfter keeps both the grace period and a connection retry delay.
+func firstAfter(due, retryAt time.Time) time.Time {
+	if retryAt.After(due) {
+		return retryAt
+	}
+	return due
+}
+
+// sameTerminalProgram rejects reused addresses and changed Chorus labels.
+func sameTerminalProgram(a, b Terminal) bool {
+	return a.PID != nil && b.PID != nil && *a.PID == *b.PID &&
+		a.Labels[swarmLabel] == b.Labels[swarmLabel] && a.Labels[handleLabel] == b.Labels[handleLabel] &&
+		boundPID(a) == boundPID(b) && boundProcessIdentity(a) == boundProcessIdentity(b)
+}
+
+// canReceiveReminder accepts genuinely idle or completed reported states.
+// An unreported program still has Herdr's draft and dialog protections.
+func (t Terminal) canReceiveReminder() bool {
+	guard := t.wakeGuard()
+	return guard == "" || guard == "idle" || guard == "done"
 }
 
 // wakeGuard returns the state Herdr checks before it pastes. A program
@@ -678,22 +456,14 @@ func (t Terminal) wakeGuard() string {
 	return t.Status.State
 }
 
-// tracked accepts only local terminals whose labels name Chorus participants.
+// tracked limits observation and prompts to a running local Chorus terminal.
 func (d *driver) tracked(term Terminal) bool {
-	if !swarmName.MatchString(term.Labels[swarmLabel]) || !handleName.MatchString(term.Labels[handleLabel]) {
-		return false
-	}
-	if d.bindings != nil {
-		return d.bindings.running(term)
-	}
-	return !strings.Contains(term.Address, "/") && term.PID != nil && roleRunning(term, d.shell)
+	return swarmName.MatchString(term.Labels[swarmLabel]) && handleName.MatchString(term.Labels[handleLabel]) &&
+		d.bindings.running(term)
 }
 
 // prune checks managed labels that no longer point to a running program.
 func (d *driver) prune(ctx context.Context, term Terminal) {
-	if d.bindings == nil {
-		return
-	}
 	ctx, cancel := context.WithTimeout(ctx, activityTimeout)
 	defer cancel()
 	recordFailure(ctx, "release_binding", d.bindings.prune(ctx, term))

@@ -51,7 +51,8 @@ func (w *watchService) Collect(
 	if p.From != nil {
 		from = *p.From
 	}
-	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, sw.collectAnnounced, caller.watch)
+	var lease watchLease
+	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, sw.collectAnnounced, caller.watch, &lease)
 	if err != nil {
 		return nil, err
 	}
@@ -67,13 +68,14 @@ func (w *watchService) Collect(
 			Generation: position.generation,
 		}
 	}
+	confirmation := &genwatch.WatchConfirmation{Swarm: sw.name, Positions: positions}
+	if lease.token != "" {
+		confirmation.WatchToken = &lease.token
+	}
 	return &genwatch.CollectResult{
 		Outcome: genwatch.NewOutcomeDelivery(&genwatch.OutcomeBranchDelivery{
-			Text: formatReadOutput(batch.lines),
-			Confirmation: &genwatch.WatchConfirmation{
-				Swarm:     sw.name,
-				Positions: positions,
-			},
+			Text:         formatReadOutput(batch.lines),
+			Confirmation: confirmation,
 		}),
 	}, nil
 }
@@ -105,7 +107,7 @@ func (w *watchService) Confirm(ctx context.Context, p *genwatch.ConfirmPayload) 
 		}
 	}
 	for _, position := range p.Confirmation.Positions {
-		if err := sw.confirmWatchPosition(ctx, p.Agent, position); err != nil {
+		if err := sw.confirmWatchPosition(ctx, p.Agent, position, p.Confirmation.WatchToken); err != nil {
 			return err
 		}
 	}
@@ -114,6 +116,9 @@ func (w *watchService) Confirm(ctx context.Context, p *genwatch.ConfirmPayload) 
 
 // watchCallerError maps membership conflicts to the generated transport error.
 func watchCallerError(err error) error {
+	if errors.Is(err, errWatchInUse) {
+		return genwatch.MakeWatchInUse(err)
+	}
 	if errors.Is(err, errInvalidCallerState) {
 		return genwatch.MakeInvalidCaller(err)
 	}
@@ -165,7 +170,7 @@ func (s *swarmHandle) anchorWatch(ctx context.Context, agent, target string) err
 // It refuses to advance past the published head or into a replacement stream
 // and keeps the time of the first signal that has gone unread.
 func (s *swarmHandle) confirmWatchPosition(
-	ctx context.Context, agent string, position *genwatch.WatchPosition,
+	ctx context.Context, agent string, position *genwatch.WatchPosition, token *string,
 ) error {
 	ctx, release, err := s.acquireTargetLease(ctx, position.Target)
 	if err != nil {
@@ -188,7 +193,7 @@ func (s *swarmHandle) confirmWatchPosition(
 	read := parseSeq(cursor)
 	current := max(read, announcement.sequence)
 	head, _ := s.state.Get(headMapKey(position.Target))
-	if current < position.After || current >= position.Through || position.Through > parseSeq(head) {
+	if current < position.After || announcement.sequence >= position.Through || position.Through > parseSeq(head) {
 		return nil
 	}
 
@@ -197,6 +202,16 @@ func (s *swarmHandle) confirmWatchPosition(
 		return err
 	}
 	if generation != position.Generation {
+		return nil
+	}
+	// A read can consume the messages first. The printed signal still owes
+	// a rearm, but confirming an older wait cannot reopen a newer gap.
+	if token != nil {
+		if _, err := s.changeWatch(ctx, agent, "signal", *token, position.Target, position.Through); err != nil {
+			return err
+		}
+	}
+	if read >= position.Through {
 		return nil
 	}
 	announcement.sequence = position.Through
