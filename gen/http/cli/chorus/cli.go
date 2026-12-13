@@ -360,11 +360,11 @@ func viewObserveTerminalUsage() {
 
 // watchUsage displays the usage of the watch command and its subcommands.
 func watchUsage() {
-	fmt.Fprintln(os.Stderr, `Deliver unread Chorus messages to the command line and mark them read after the command prints them.`)
+	fmt.Fprintln(os.Stderr, `Signal unread Chorus messages on the command line without marking them read: collect returns one summary line per target, and confirm records that the command printed it. The agent reads the messages with its next read call.`)
 	fmt.Fprintf(os.Stderr, "Usage:\n    %s [globalflags] watch COMMAND [flags]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "COMMAND:")
-	fmt.Fprintln(os.Stderr, `    collect: Wait for matching messages and return the text to print and the positions to confirm. Collection leaves the delivery unread.`)
-	fmt.Fprintln(os.Stderr, `    confirm: Advance the agent’s read positions for messages it printed. Repeating a confirmation does not move a position backward.`)
+	fmt.Fprintln(os.Stderr, `    collect: Wait for matching messages and return the summary lines to print and the announced positions to confirm. Collection leaves every message unread.`)
+	fmt.Fprintln(os.Stderr, `    confirm: Advance the agent’s announced positions for signals it printed, so a printed signal does not repeat. Messages stay unread until the agent reads them. Repeating a confirmation does not move a position backward.`)
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Additional help:")
 	fmt.Fprintf(os.Stderr, "    %s watch COMMAND --help\n", os.Args[0])
@@ -377,7 +377,7 @@ func watchCollectUsage() {
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Wait for matching messages and return the text to print and the positions to confirm. Collection leaves the delivery unread.`)
+	fmt.Fprintln(os.Stderr, `Wait for matching messages and return the summary lines to print and the announced positions to confirm. Collection leaves every message unread.`)
 
 	// Flags list
 	fmt.Fprintln(os.Stderr, `    -body JSON: `)
@@ -395,7 +395,7 @@ func watchConfirmUsage() {
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Advance the agent’s read positions for messages it printed. Repeating a confirmation does not move a position backward.`)
+	fmt.Fprintln(os.Stderr, `Advance the agent’s announced positions for signals it printed, so a printed signal does not repeat. Messages stay unread until the agent reads them. Repeating a confirmation does not move a position backward.`)
 
 	// Flags list
 	fmt.Fprintln(os.Stderr, `    -body JSON: `)

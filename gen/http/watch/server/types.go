@@ -103,7 +103,8 @@ type ConfirmInvalidCallerResponseBody struct {
 
 // OutcomeDeliveryResponseBody is used to define fields on response body types.
 type OutcomeDeliveryResponseBody struct {
-	// Unread message lines to print.
+	// One summary line per target with unread messages, telling the agent to call
+	// read.
 	Text string `form:"text" json:"text" xml:"text"`
 	// Submit after printing the delivery.
 	Confirmation *WatchConfirmationResponseBody `form:"confirmation" json:"confirmation" xml:"confirmation"`
@@ -122,7 +123,7 @@ type WatchConfirmationResponseBody struct {
 type WatchPositionResponseBody struct {
 	// Channel or direct-message inbox.
 	Target string `form:"target" json:"target" xml:"target"`
-	// Read position from which collection began.
+	// Announced and read position from which collection began.
 	After int `form:"after" json:"after" xml:"after"`
 	// Last delivered sequence in the target.
 	Through int `form:"through" json:"through" xml:"through"`
@@ -142,7 +143,7 @@ type WatchConfirmationRequestBody struct {
 type WatchPositionRequestBody struct {
 	// Channel or direct-message inbox.
 	Target *string `form:"target,omitempty" json:"target,omitempty" xml:"target,omitempty"`
-	// Read position from which collection began.
+	// Announced and read position from which collection began.
 	After *int `form:"after,omitempty" json:"after,omitempty" xml:"after,omitempty"`
 	// Last delivered sequence in the target.
 	Through *int `form:"through,omitempty" json:"through,omitempty" xml:"through,omitempty"`

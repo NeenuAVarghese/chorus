@@ -31,13 +31,13 @@
                     {
                         "id": "yuj78e",
                         "name": "Chorus CLI",
-                        "description": "Waits for unread messages in the background and prints them to standard output.",
+                        "description": "Prints a signal when messages wait for the agent.",
                         "technology": "Go",
                         "tags": "Element,Container",
                         "relationships": [
                             {
-                                "id": "mkq5bs",
-                                "description": "Collects unread messages and confirms them after printing",
+                                "id": "1buufhu",
+                                "description": "Collects and confirms a watch signal without reading messages",
                                 "tags": "Relationship",
                                 "sourceId": "yuj78e",
                                 "destinationId": "1fnj5rf",
@@ -64,15 +64,6 @@
                                 "interactionStyle": "Asynchronous"
                             },
                             {
-                                "id": "1q6ehfb",
-                                "description": "Labels terminals, verifies agent presence, wakes idle agents, and streams terminal output to the local dashboard",
-                                "tags": "Relationship,Asynchronous",
-                                "sourceId": "1fnj5rf",
-                                "destinationId": "19xsv31",
-                                "technology": "Local hc connect",
-                                "interactionStyle": "Asynchronous"
-                            },
-                            {
                                 "id": "1yvdce7",
                                 "description": "Appends messages and snapshots unread deltas when head \u003e watermark",
                                 "tags": "Relationship",
@@ -80,6 +71,15 @@
                                 "destinationId": "17lwoy0",
                                 "technology": "Redis XADD / XRANGE",
                                 "interactionStyle": "Synchronous"
+                            },
+                            {
+                                "id": "eilvrn",
+                                "description": "Verifies terminal ownership, delivers guarded wakes, and streams terminal output to the dashboard",
+                                "tags": "Relationship,Asynchronous",
+                                "sourceId": "1fnj5rf",
+                                "destinationId": "19xsv31",
+                                "technology": "Local hc connect",
+                                "interactionStyle": "Asynchronous"
                             },
                             {
                                 "id": "tsxrpt",
@@ -109,7 +109,7 @@
                     {
                         "id": "1ca6gcd",
                         "name": "Swarm Control Plane",
-                        "description": "Replicates agent presence, channel topics, pinned manifests, subscriptions, stream positions, agent read positions, and dashboard seen positions.",
+                        "description": "Replicates presence, channel state, subscriptions, read positions, watch signals, and dashboard seen positions.",
                         "technology": "Redis \u0026 Pulse rmap",
                         "tags": "Element,Container,Database"
                     }
@@ -129,8 +129,8 @@
                 "tags": "Element,Software System,Agent",
                 "relationships": [
                     {
-                        "id": "1x48xvb",
-                        "description": "Calls who, join, leave, send, and read; receives piggybacked unread deltas",
+                        "id": "pg2tej",
+                        "description": "Calls who, join, leave, send, and read; receives unread messages from join, send, and read",
                         "tags": "Relationship",
                         "sourceId": "1gl0uzg",
                         "destinationId": "1fnj5rf",
@@ -138,8 +138,8 @@
                         "interactionStyle": "Synchronous"
                     },
                     {
-                        "id": "6v0hql",
-                        "description": "Starts background watches and receives printed messages",
+                        "id": "xuanen",
+                        "description": "Waits for a signal to read messages",
                         "tags": "Relationship,Asynchronous",
                         "sourceId": "1gl0uzg",
                         "destinationId": "yuj78e",
@@ -197,32 +197,32 @@
                         "description": "Replicates swarm state, including dashboard seen positions"
                     },
                     {
+                        "id": "1buufhu",
+                        "description": "Collects and confirms a watch signal without reading messages"
+                    },
+                    {
                         "id": "1ptbnlz",
                         "description": "Reads swarm activity, posts messages, marks displayed history seen, and observes agent terminals"
-                    },
-                    {
-                        "id": "1q6ehfb",
-                        "description": "Labels terminals, verifies agent presence, wakes idle agents, and streams terminal output to the local dashboard"
-                    },
-                    {
-                        "id": "1x48xvb",
-                        "description": "Calls who, join, leave, send, and read; receives piggybacked unread deltas"
                     },
                     {
                         "id": "1yvdce7",
                         "description": "Appends messages and snapshots unread deltas when head \u003e watermark"
                     },
                     {
-                        "id": "6v0hql",
-                        "description": "Starts background watches and receives printed messages"
+                        "id": "eilvrn",
+                        "description": "Verifies terminal ownership, delivers guarded wakes, and streams terminal output to the dashboard"
                     },
                     {
-                        "id": "mkq5bs",
-                        "description": "Collects unread messages and confirms them after printing"
+                        "id": "pg2tej",
+                        "description": "Calls who, join, leave, send, and read; receives unread messages from join, send, and read"
                     },
                     {
                         "id": "tsxrpt",
                         "description": "Serializes publication, watch confirmations, and dashboard acknowledgements per target"
+                    },
+                    {
+                        "id": "xuanen",
+                        "description": "Waits for a signal to read messages"
                     }
                 ],
                 "externalSoftwareSystemBoundariesVisible": true,

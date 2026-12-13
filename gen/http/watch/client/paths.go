@@ -9,10 +9,10 @@ package client
 
 // CollectWatchPath returns the URL path to the watch service collect HTTP endpoint.
 func CollectWatchPath() string {
-	return "/watch/collect"
+	return "/watch/signal/collect"
 }
 
 // ConfirmWatchPath returns the URL path to the watch service confirm HTTP endpoint.
 func ConfirmWatchPath() string {
-	return "/watch/confirm"
+	return "/watch/signal/confirm"
 }

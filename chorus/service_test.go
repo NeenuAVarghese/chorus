@@ -591,7 +591,7 @@ func TestEmulatedLLMAgentSwarmWorkflow(t *testing.T) {
 	whoDB := db.call("who", map[string]any{
 		"role": "Database Engineer",
 	})
-	if !strings.Contains(whoDB, "@lead (Tech Lead)\n") {
+	if !strings.Contains(whoDB, "@lead (Tech Lead) [") {
 		t.Fatalf("@db on replica 1 did not see @lead from replica 0:\n%s", whoDB)
 	}
 	if !strings.Contains(whoDB, "#arch [unsub, head #1] - Auth v2 architecture and release gate") {
@@ -628,8 +628,8 @@ func TestEmulatedLLMAgentSwarmWorkflow(t *testing.T) {
 		"channels": []string{"#arch", "#release"},
 		"role":     "API Engineer",
 	}))
-	if len(apiJoinMsgs) != 2 || apiJoinMsgs[1].seq != 2 {
-		t.Fatalf("expected @api join tail to include #arch#1 and #arch#2, got %+v", apiJoinMsgs)
+	if len(apiJoinMsgs) != 3 || apiJoinMsgs[1].seq != 2 || apiJoinMsgs[2].target != "@me" || apiJoinMsgs[2].seq != 1 {
+		t.Fatalf("expected @api join to include the #arch tail and @lead's direct message, got %+v", apiJoinMsgs)
 	}
 
 	qaJoinMsgs := parseWireMessages(t, qa.call("join", map[string]any{
@@ -650,18 +650,18 @@ func TestEmulatedLLMAgentSwarmWorkflow(t *testing.T) {
 	}()
 	time.Sleep(40 * time.Millisecond)
 
-	// @api posts #arch#3 on replica 1. In the same response, @api discovers
-	// @lead's pending DM (@lead->me#1) via piggybacked unread delivery!
+	// @api posts #arch#3 on replica 1. The send does not redeliver the
+	// direct message it received when joining.
 	apiArchSend := api.send("#arch", "/v2/login handler implemented and ready for QA", apiJoinMsgs[1].seq)
 	if apiArchSend.seq != 3 {
 		t.Fatalf("expected #arch#3, got #%d", apiArchSend.seq)
 	}
-	if len(apiArchSend.unread) != 1 || apiArchSend.unread[0].target != "@me" || apiArchSend.unread[0].sender != "lead" || apiArchSend.unread[0].seq != 1 {
-		t.Fatalf("expected @api send to piggyback DM @lead->me#1, got %+v", apiArchSend.unread)
+	if len(apiArchSend.unread) != 0 {
+		t.Fatalf("expected @api send to have no unread messages, got %+v", apiArchSend.unread)
 	}
 
-	// Reacting to the piggybacked DM, @api sends a direct reply to @lead.
-	apiDMReply := api.send("@"+apiArchSend.unread[0].sender, "ack, /v2/login is up", apiArchSend.unread[0].seq)
+	// @api replies to the direct message from join.
+	apiDMReply := api.send("@"+apiJoinMsgs[2].sender, "ack, /v2/login is up", apiJoinMsgs[2].seq)
 	if apiDMReply.seq != 1 || len(apiDMReply.unread) != 0 {
 		t.Fatalf("expected @lead#1 with no unread, got %+v", apiDMReply)
 	}
@@ -793,9 +793,9 @@ func TestPaginationFilteringAndRetentionFlows(t *testing.T) {
 		"channels": []string{"#beta"},
 		"tail":     0,
 	})
-	wantJoinZero := "joined #beta (head #6)\nmembers: @late0, @reader, @writer\n! watch: chorus watch late0"
+	wantJoinZero := "joined #beta (head #6)\nmembers: @late0, @reader, @writer\nChorus can't type into this session. While waiting, keep chorus watch running: in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn."
 	if joinZero != wantJoinZero {
-		t.Fatalf("expected tail=0 join to return header, members, and watch hint only, got:\n%s", joinZero)
+		t.Fatalf("expected tail=0 join to return header, members, and wake line only, got:\n%s", joinZero)
 	}
 
 	lateTwo := c.newAgent(0, swarm, "late2")
@@ -961,8 +961,8 @@ func TestMultiSwarmIsolationAndLiveness(t *testing.T) {
 	whoAlpha := alphaObserver.call("who", map[string]any{"role": "Observer"})
 	// #arch#2 is the line telling the channel that @alpha-lead expired.
 	wantAlpha := "me: @observer (Observer)\n" +
-		"present (registered, reachable):\n" +
-		"@observer (Observer)\n" +
+		"present (registered):\n" +
+		"@observer (Observer) [can't be woken]\n" +
 		"departed:\n" +
 		"@alpha-lead [expired, last seen 3m ago]\n" +
 		"@alpha-peer [left, last seen 3m ago]\n" +
@@ -980,15 +980,16 @@ func TestMultiSwarmIsolationAndLiveness(t *testing.T) {
 		t.Fatalf("expected retained pin and history on joining after expiry, got %q", retained)
 	}
 	alphaObserver.send("@alpha-lead", "dm 2 while expired", 0)
-	alphaLead.call("join", map[string]any{
+	returned := alphaLead.call("join", map[string]any{
 		"channels": []string{"#arch"},
 		"role":     "Alpha Lead",
 	})
 	// The channel line tells the returning member what #arch was told about it.
 	wantReturn := "@observer->me#2: dm 2 while expired\n#arch#2 ! alpha-lead expired (last seen 3m ago; not reachable)"
-	if got := alphaLead.call("read", map[string]any{}); got != wantReturn {
+	if got := strings.Join(joinUnreadLines(t, returned), "\n"); got != wantReturn {
 		t.Fatalf("expected re-joined @alpha-lead to receive only new dm #2 (not already-read dm #1), got %q", got)
 	}
+	assert.Equal(t, "none", alphaLead.call("read", map[string]any{}))
 
 	// A member whose registration expired keeps its subscriptions and read
 	// positions, so calling who registers @beta-lead again as a member of the
@@ -1336,7 +1337,7 @@ func TestPinnedManifestAndChannelMembersOnJoin(t *testing.T) {
 	if !strings.Contains(dir, "\nhuman @raphael (Reviewer)\n") {
 		t.Fatalf("expected person listed as human with their role, got:\n%s", dir)
 	}
-	if !strings.Contains(dir, "\n@worker (human)\n") {
+	if !strings.Contains(dir, "\n@worker (human) [") {
 		t.Fatalf("expected agent with role \"human\" listed as an agent, got:\n%s", dir)
 	}
 	members := arch.call("join", map[string]any{"channels": []string{"#ui-review"}})
@@ -1433,7 +1434,7 @@ func TestTerminalOutageDoesNotStopChorus(t *testing.T) {
 	guide.call("send", map[string]any{"to": "#work", "text": "@worker message while Herdr is down"})
 
 	watch, err := client.Post(
-		c.replicas[0].httpServer.URL+"/watch/collect", "application/json",
+		c.replicas[0].httpServer.URL+"/watch/signal/collect", "application/json",
 		strings.NewReader(`{"agent":"worker","wait_sec":0,"limit":20,"mentions_only":true}`),
 	)
 	require.NoError(t, err)
@@ -1441,7 +1442,7 @@ func TestTerminalOutageDoesNotStopChorus(t *testing.T) {
 	data, err := io.ReadAll(watch.Body)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, watch.StatusCode, string(data))
-	assert.Contains(t, string(data), "@worker message while Herdr is down")
+	assert.Contains(t, string(data), "#work: 1 new. Call read.")
 	assert.Equal(t, "left #work", worker.call("leave", channels))
 	worker.callExpectingError("read", map[string]any{})
 }
@@ -1513,7 +1514,7 @@ func parseWireMessages(t *testing.T, raw string) []parsedMessage {
 	var out []parsedMessage
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" ||
+		if line == "" || line == "--- unread ---" || line == "Call read for more unread messages." ||
 			strings.HasPrefix(line, "joined ") ||
 			strings.HasPrefix(line, "members: ") ||
 			strings.HasPrefix(line, "! watch:") {
@@ -1550,9 +1551,23 @@ func parseWireMessages(t *testing.T, raw string) []parsedMessage {
 			})
 			continue
 		}
+		if strings.HasPrefix(line, "Chorus types into this terminal") ||
+			strings.HasPrefix(line, "Chorus can't type into this session") {
+			continue
+		}
 		t.Fatalf("unrecognized Chorus message wire line: %q", line)
 	}
 	return out
+}
+
+// joinUnreadLines selects the messages a joining session actually reads,
+// excluding the recent preview and its wake instructions.
+func joinUnreadLines(t *testing.T, joined string) []string {
+	t.Helper()
+	_, unread, hasUnread := strings.Cut(joined, "\n--- unread ---\n")
+	require.True(t, hasUnread, "expected join to deliver unread messages")
+	unread, _, _ = strings.Cut(unread, "\nChorus ")
+	return strings.Split(unread, "\n")
 }
 
 // postRawJSONRPC sends a raw JSON-RPC HTTP POST request with optional Origin

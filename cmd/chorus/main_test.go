@@ -25,6 +25,7 @@ import (
 	"github.com/goadesign/chorus/chorus"
 	"github.com/goadesign/chorus/chorus/hcdriver"
 	genchorus "github.com/goadesign/chorus/gen/chorus"
+	genwatch "github.com/goadesign/chorus/gen/watch"
 	"github.com/goadesign/chorus/skills"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
@@ -600,7 +601,7 @@ func TestRunWatch(t *testing.T) {
 	}
 
 	got := watchOut.String()
-	want := "#auth#1 @db: starting passkey schema check\n#auth#2 @qa: hey @api 500 on expired challenge\n! watch: chorus watch api -wait 5s\n"
+	want := "#auth: 2 new, 1 mentions you. Call read.\n! watch: chorus watch api -wait 5s\n"
 	if got != want {
 		t.Fatalf("runWatch output = %q, want %q", got, want)
 	}
@@ -628,7 +629,7 @@ func TestRunWatch(t *testing.T) {
 
 		var retryOut bytes.Buffer
 		require.NoError(t, runWatch(args, &retryOut))
-		assert.Equal(t, "#auth#3 @db: @api the review is ready\n", retryOut.String())
+		assert.Equal(t, "#auth: 1 new. Call read.\n", retryOut.String())
 
 		var caughtUp bytes.Buffer
 		require.NoError(t, runWatch(args, &caughtUp))
@@ -668,7 +669,8 @@ func TestRunWatch(t *testing.T) {
 		assert.Empty(t, interrupted.String())
 		select {
 		case response := <-reply:
-			require.Contains(t, response, "@api the review is ready")
+			require.Contains(t, response, "#retry: 1 new. Call read.")
+			require.NotContains(t, response, "the review is ready")
 		default:
 			t.Fatal("watch request did not reach the server")
 		}
@@ -676,7 +678,7 @@ func TestRunWatch(t *testing.T) {
 		var retryOut bytes.Buffer
 		retryArgs := append(args, "-addr", parsedURL.Host)
 		require.NoError(t, runWatch(retryArgs, &retryOut))
-		assert.Equal(t, "#retry#1 @db: @api the review is ready\n", retryOut.String())
+		assert.Equal(t, "#retry: 1 new. Call read.\n", retryOut.String())
 
 		var caughtUp bytes.Buffer
 		require.NoError(t, runWatch(retryArgs, &caughtUp))
@@ -699,7 +701,7 @@ func TestRunWatch(t *testing.T) {
 		handler := chorus.NewHTTPHandler(svc)
 		var calls atomic.Int32
 		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.URL.Path == "/watch/confirm" && calls.Add(1) == 1 {
+			if req.URL.Path == "/watch/signal/confirm" && calls.Add(1) == 1 {
 				handler.ServeHTTP(httptest.NewRecorder(), req)
 				panic(http.ErrAbortHandler)
 			}
@@ -712,12 +714,20 @@ func TestRunWatch(t *testing.T) {
 		var output bytes.Buffer
 		args := []string{"api", "-addr", proxyURL.Host, "-from", channel, "-wait", "0s"}
 		require.NoError(t, runWatch(args, &output))
-		assert.Equal(t, "#confirm#1 @db: @api the check passed\n", output.String())
+		assert.Equal(t, "#confirm: 1 new. Call read.\n", output.String())
 		assert.EqualValues(t, 2, calls.Load())
 	})
 
-	t.Run("old_daemon_returns_upgrade_error", func(t *testing.T) {
-		oldDaemon := httptest.NewServer(http.NotFoundHandler())
+	t.Run("old daemon refuses both signal requests", func(t *testing.T) {
+		var legacyCalls atomic.Int32
+		legacy := http.NewServeMux()
+		for _, path := range []string{"/watch/collect", "/watch/confirm"} {
+			legacy.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
+				legacyCalls.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			})
+		}
+		oldDaemon := httptest.NewServer(legacy)
 		defer oldDaemon.Close()
 		oldURL, err := url.Parse(oldDaemon.URL)
 		require.NoError(t, err)
@@ -726,6 +736,15 @@ func TestRunWatch(t *testing.T) {
 		require.ErrorIs(t, err, errWatchUnsupported)
 		assert.ErrorContains(t, err, "requires a matching Chorus server version")
 		assert.Empty(t, output.String())
+		err = confirmWatch(t.Context(), oldURL, &genwatch.ConfirmPayload{
+			Agent: "api",
+			Confirmation: &genwatch.WatchConfirmation{Swarm: "default", Positions: []*genwatch.WatchPosition{{
+				Target: "#auth", After: 0, Through: 1, Generation: "1",
+			}}},
+		})
+		require.ErrorIs(t, err, errWatchUnsupported)
+		assert.ErrorContains(t, err, "requires a matching Chorus server version")
+		assert.Zero(t, legacyCalls.Load(), "a signal must not reach a read confirmation route")
 	})
 	t.Run("a stuck terminal service does not block watch", func(t *testing.T) {
 		const channel = "#stalled-terminal"
@@ -740,7 +759,7 @@ func TestRunWatch(t *testing.T) {
 		t.Setenv("HC_TERMINAL_ID", "t9")
 		var out bytes.Buffer
 		require.NoError(t, runWatch([]string{"api", "-addr", parsedURL.Host, "-from", channel, "-wait", "0s"}, &out))
-		assert.Equal(t, "#stalled-terminal#1 @db: @api review complete\n", out.String())
+		assert.Equal(t, "#stalled-terminal: 1 new. Call read.\n", out.String())
 	})
 
 	// 3. When the server is unreachable and stays down, runWatch must fail
@@ -921,10 +940,16 @@ func TestRedisHandover(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for surviving runWatch to wake on Server B message")
 	}
-	wantSurvive := "#foundry#1 @reviewer: LGTM on max_tokens fix\n! watch: chorus watch watcher -mentions=false -wait 5s\n"
+	wantSurvive := "#foundry: 1 new. Call read.\n! watch: chorus watch watcher -mentions=false -wait 5s\n"
 	if got := surviveWatchOut.String(); got != wantSurvive {
 		t.Fatalf("surviving runWatch output = %q, want %q", got, wantSurvive)
 	}
+	watcherRead, err := svcB.Read(t.Context(), &genchorus.ReadPayload{Agent: "watcher", Limit: 20})
+	require.NoError(t, err)
+	require.Len(t, watcherRead.Content, 1)
+	text, ok := watcherRead.Content[0].Content.AsText()
+	require.True(t, ok)
+	assert.Contains(t, text.Text, "#foundry#1 @reviewer: LGTM on max_tokens fix")
 
 	// 5. Server B tool calls succeed and access pre-existing swarm state.
 	whoRes, err := svcB.Who(context.Background(), &genchorus.WhoPayload{

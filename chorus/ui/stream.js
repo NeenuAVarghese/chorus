@@ -15,6 +15,7 @@
     inspectAgent,
     closeAgentDrawer,
     unreadMentionsSummary,
+    wakeProblemSummary,
     goneSummary,
     renderMessageText,
     formattedPreview,
@@ -3384,9 +3385,10 @@
       } else if (agent.watching_on_this_server) {
         statusText = "Present · listening for messages";
       } else {
-        // Present says that Chorus can reach the agent, not that it is working.
-        statusText = `Present · registered and reachable · last seen ${age(agent.last_seen_unix * 1000)} ago`;
+        statusText = `Present · registered · last seen ${age(agent.last_seen_unix * 1000)} ago`;
       }
+      const wakeProblem = wakeProblemSummary(agent);
+      if (wakeProblem) statusText += ` · ${wakeProblem}`;
     } else if (agent.gone) {
       statusText = `Not present (${agent.gone}) · last seen ${age(agent.last_seen_unix * 1000)} ago`;
     } else if (latest) {
@@ -3435,6 +3437,13 @@
       nodes.push(roleP);
     }
     nodes.push(facts);
+    if (agent.wake_problem === "no_wake_route") {
+      nodes.push(element("p", "agent-wake-help",
+        "Its messages wait until it reads. Start ",
+        element("code", "", `chorus watch ${agent.handle}`),
+        " in the agent’s session or run it in a Herdr terminal."
+      ));
+    }
 
     const me = personHandle(state);
     const actionRow = element("div", "detail-actions");
@@ -4505,6 +4514,14 @@
   function goneSummary(member) {
     return `${member.gone} · last seen ${age(member.last_seen_unix * 1000)} ago`;
   }
+  // wakeProblemSummary tells the viewer why a registered agent might need
+  // a prompt when a message arrives.
+  function wakeProblemSummary(agent) {
+    if (agent.wake_problem === "signalled_not_reading") return "notified, messages unread";
+    if (agent.wake_problem === "no_wake_route") return "can't be woken";
+    return "";
+  }
+
   // unreadMentionsSummary words the messages addressed to a member that it
   // has not read: "1 unread mention · 14m ago" or "3 unread mentions · oldest
   // 2h ago". The brief form, for the one line a roster row has, keeps the

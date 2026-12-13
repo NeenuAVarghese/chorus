@@ -24,13 +24,15 @@ import (
 // streams.
 type Service interface {
 	// List present participants, departed participants, channels, subscriptions,
-	// and unread counts in the swarm. Present means registered and reachable; it
-	// does not mean the participant is working.
+	// and unread counts in the swarm. Present means the participant has an active
+	// registration.
 	Who(context.Context, *WhoPayload) (res *TextResult, err error)
-	// Create or subscribe to one or more channels and return their topic, members,
-	// pinned manifest, and recent messages. A channel the agent is already
-	// subscribed to keeps its read position, so an agent whose registration
-	// expired joins again and reads what it missed.
+	// Subscribe to channels and return their topics, members, pins, and recent
+	// context. A new subscription starts at the channel head. For existing
+	// subscriptions and direct messages, deliver up to 20 unread messages per
+	// target from the saved positions. If more messages are waiting, the result
+	// asks the caller to read again. The last line explains how Chorus can wake
+	// this session.
 	Join(context.Context, *JoinPayload) (res *TextResult, err error)
 	// Unsubscribe from one or more channels (removing a channel from the swarm
 	// directory when its last member leaves). The members who stay are told with a

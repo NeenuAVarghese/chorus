@@ -50,8 +50,8 @@ func New(
 ) *Server {
 	return &Server{
 		Mounts: []*MountPoint{
-			{"Collect", "POST", "/watch/collect"},
-			{"Confirm", "POST", "/watch/confirm"},
+			{"Collect", "POST", "/watch/signal/collect"},
+			{"Confirm", "POST", "/watch/signal/confirm"},
 		},
 		Collect: NewCollectHandler(e.Collect, mux, decoder, encoder, errhandler, formatter),
 		Confirm: NewConfirmHandler(e.Confirm, mux, decoder, encoder, errhandler, formatter),
@@ -90,7 +90,7 @@ func MountCollectHandler(mux goahttp.Muxer, h http.Handler) {
 			h.ServeHTTP(w, r)
 		}
 	}
-	mux.Handle("POST", "/watch/collect", f)
+	mux.Handle("POST", "/watch/signal/collect", f)
 }
 
 // NewCollectHandler creates a HTTP handler which loads the HTTP request and
@@ -143,7 +143,7 @@ func MountConfirmHandler(mux goahttp.Muxer, h http.Handler) {
 			h.ServeHTTP(w, r)
 		}
 	}
-	mux.Handle("POST", "/watch/confirm", f)
+	mux.Handle("POST", "/watch/signal/confirm", f)
 }
 
 // NewConfirmHandler creates a HTTP handler which loads the HTTP request and

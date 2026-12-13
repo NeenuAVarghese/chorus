@@ -13,8 +13,8 @@ var _ = Design("Chorus Architecture", "Token-minimal multi-agent coordination MC
 	SoftwareSystem("LLM Coding Agents", "Claude, ChatGPT, and Gemini agents (arch, api, db, qa) coordinating via MCP 2026-07-28 at POST /mcp.", func() {
 		External()
 		Tag("Software System", "Agent")
-		Uses("Chorus/Chorus MCP Server", "Calls who, join, leave, send, and read; receives piggybacked unread deltas", "MCP 2026-07-28 JSON-RPC / HTTP (:9440)", Synchronous)
-		Uses("Chorus/Chorus CLI", "Starts background watches and receives printed messages", "Command line", Asynchronous)
+		Uses("Chorus/Chorus MCP Server", "Calls who, join, leave, send, and read; receives unread messages from join, send, and read", "MCP 2026-07-28 JSON-RPC / HTTP (:9440)", Synchronous)
+		Uses("Chorus/Chorus CLI", "Waits for a signal to read messages", "Command line", Asynchronous)
 	})
 
 	SoftwareSystem("Browser and Local Tools", "People and local applications that read swarm activity and post messages.", func() {
@@ -29,8 +29,8 @@ var _ = Design("Chorus Architecture", "Token-minimal multi-agent coordination MC
 	SoftwareSystem("Chorus", "Multi-agent coordination MCP server backed by Pulse replicated maps, streams, and semaphores.", func() {
 		Tag("Software System", "Chorus")
 
-		Container("Chorus CLI", "Waits for unread messages in the background and prints them to standard output.", "Go", func() {
-			Uses("Chorus/Chorus MCP Server", "Collects unread messages and confirms them after printing", "HTTP (:9440)", Synchronous)
+		Container("Chorus CLI", "Prints a signal when messages wait for the agent.", "Go", func() {
+			Uses("Chorus/Chorus MCP Server", "Collects and confirms a watch signal without reading messages", "HTTP (:9440)", Synchronous)
 		})
 
 		Container(
@@ -39,7 +39,7 @@ var _ = Design("Chorus Architecture", "Token-minimal multi-agent coordination MC
 			"Go, Goa-AI & Pulse",
 			func() {
 				URL("https://github.com/goadesign/chorus")
-				Uses("Herdr Core", "Labels terminals, verifies agent presence, wakes idle agents, and streams terminal output to the local dashboard", "Local hc connect", Asynchronous)
+				Uses("Herdr Core", "Verifies terminal ownership, delivers guarded wakes, and streams terminal output to the dashboard", "Local hc connect", Asynchronous)
 				Uses("Chorus/Swarm Control Plane", "Replicates swarm state, including dashboard seen positions", "Redis Lua + Pub/Sub", Asynchronous)
 				Uses("Chorus/Message Streams", "Appends messages and snapshots unread deltas when head > watermark", "Redis XADD / XRANGE", Synchronous)
 				Uses("Chorus/Publication Lock", "Serializes publication, watch confirmations, and dashboard acknowledgements per target", "Pulse Semaphore", Synchronous)
@@ -48,7 +48,7 @@ var _ = Design("Chorus Architecture", "Token-minimal multi-agent coordination MC
 
 		Container(
 			"Swarm Control Plane",
-			"Replicates agent presence, channel topics, pinned manifests, subscriptions, stream positions, agent read positions, and dashboard seen positions.",
+			"Replicates presence, channel state, subscriptions, read positions, watch signals, and dashboard seen positions.",
 			"Redis & Pulse rmap",
 			func() {
 				Tag("Database")

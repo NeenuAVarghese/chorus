@@ -446,6 +446,9 @@ func (v *viewService) build(ctx context.Context, sw *swarmHandle, viewer *string
 			WatchingOnThisServer: sw.hasActiveWatch(member.handle),
 			TerminalAvailable:    member.agent && terminals[member.handle],
 		}
+		if member.wakeProblem != "" {
+			a.WakeProblem = &member.wakeProblem
+		}
 		if role := snap[roleMapKey(member.handle)]; role != "" {
 			a.Role = &role
 		}

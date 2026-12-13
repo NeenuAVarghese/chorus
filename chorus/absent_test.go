@@ -111,7 +111,12 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 			text: "ping",
 			want: []string{"! unknown handle: @API (no record in this swarm)"},
 		},
-		{name: "direct message to a present member", to: "@ops", text: "ping"},
+		{
+			name: "direct message to a present member nothing wakes",
+			to:   "@ops",
+			text: "ping",
+			want: []string{"! can't be woken: @ops (saved for its next read)"},
+		},
 		{name: "direct message to a person", to: "@sam", text: "ping"},
 	}
 	for _, tc := range cases {
@@ -130,9 +135,8 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 	out := lead.call("send", map[string]any{"to": "#arch", "text": "@api still there?"})
 	assert.Equal(t, []string{apiExpired}, noticeLines(out), out)
 
-	// @api returns with join and @qa with who. Each kept its read position,
-	// so each reads every message sent while it was away, including the lines
-	// that announced departures: its own and the other members'.
+	// Join delivers @api's backlog. Who restores @qa's registration and
+	// leaves its backlog for read. Both include the departure lines.
 	rejoined := api.call("join", map[string]any{"channels": []string{"#arch"}, "tail": 0})
 	assert.Contains(t, rejoined, "joined #arch (head #9, 7 unread)")
 	assert.Equal(t, []string{
@@ -144,7 +148,8 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 		"#arch#7 ! api expired (last seen 4m ago; not reachable)",
 		"#arch#8 ! qa expired (last seen 4m ago; not reachable)",
 		"#arch#9 @lead: @api still there?",
-	}, strings.Split(api.call("read", map[string]any{}), "\n"))
+	}, joinUnreadLines(t, rejoined))
+	assert.Equal(t, "none", api.call("read", map[string]any{}))
 
 	assert.Contains(t, qa.call("who", map[string]any{}), "#arch [sub, 9 unread, head #9]")
 	assert.Len(t, parseWireMessages(t, qa.call("read", map[string]any{})), 9)
@@ -153,7 +158,8 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 	// direct message kept for it.
 	returned := db.call("join", map[string]any{"channels": []string{"#arch"}, "tail": 0})
 	assert.Contains(t, returned, "joined #arch (head #9)")
-	assert.Equal(t, "@lead->me#1: ping", strings.Split(db.call("read", map[string]any{}), "\n")[0])
+	assert.Equal(t, []string{"@lead->me#1: ping"}, joinUnreadLines(t, returned))
+	assert.Equal(t, "none", db.call("read", map[string]any{}))
 }
 
 // TestMentionReachesHandleInAnyLetterCase verifies that a channel mention is
@@ -168,10 +174,14 @@ func TestMentionReachesHandleInAnyLetterCase(t *testing.T) {
 	c.newAgent(0, swarm, "api").call("join", map[string]any{"channels": []string{"#arch"}})
 	c.newAgent(0, swarm, "API").call("join", map[string]any{"channels": []string{"#ops"}})
 
-	// The records are visited in a different order on each send.
+	// The records are visited in a different order on each send. The one
+	// present subscribed @api has no watcher and no terminal, so the send
+	// says so the same way every time.
 	for range 20 {
 		out := lead.call("send", map[string]any{"to": "#arch", "text": "@api ping"})
-		require.Empty(t, noticeLines(out), out)
+		require.Equal(t,
+			[]string{"! can't be woken: @api (saved for its next read)"},
+			noticeLines(out), out)
 	}
 }
 

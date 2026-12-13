@@ -632,6 +632,7 @@ func unmarshalAgentResponseBodyToViewAgent(v *AgentResponseBody) *view.Agent {
 		LastSeenUnix:          *v.LastSeenUnix,
 		WatchingOnThisServer:  *v.WatchingOnThisServer,
 		TerminalAvailable:     *v.TerminalAvailable,
+		WakeProblem:           v.WakeProblem,
 		UnreadMentions:        *v.UnreadMentions,
 		OldestUnreadMentionMs: v.OldestUnreadMentionMs,
 	}

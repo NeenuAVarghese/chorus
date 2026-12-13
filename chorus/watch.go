@@ -9,19 +9,29 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	genwatch "github.com/goadesign/chorus/gen/watch"
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// watchService confirms reads separately from delivering text to the CLI.
+// watchService delivers CLI signals and records which notices were printed.
 type watchService struct {
 	// svc owns the swarm lookup and durable read positions.
 	svc *Service
 }
 
-// Collect uses the same unread selection as MCP Read and leaves it unread
-// until the command confirms that it printed the text.
+// watchAnnouncement is the latest position a CLI watcher printed, or the
+// baseline that starts it after join. A baseline has no signal time.
+type watchAnnouncement struct {
+	sequence     int
+	signalledAt  time.Time
+	readAtSignal int
+}
+
+// Collect selects what chorus watch signals: one summary line per target
+// with messages past the agent's announced and read positions. It leaves
+// every message unread; reading stays the agent's next read call.
 func (w *watchService) Collect(
 	ctx context.Context, p *genwatch.CollectPayload,
 ) (result *genwatch.CollectResult, err error) {
@@ -31,16 +41,17 @@ func (w *watchService) Collect(
 		err = watchCallerError(err)
 	}()
 
-	sw, owner, err := w.svc.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
+	caller, err := w.svc.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
 		return nil, err
 	}
+	sw := caller.swarm
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
 	from := ""
 	if p.From != nil {
 		from = *p.From
 	}
-	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, sw.collectUnread, owner)
+	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, sw.collectAnnounced, caller.watch)
 	if err != nil {
 		return nil, err
 	}
@@ -67,8 +78,11 @@ func (w *watchService) Collect(
 	}, nil
 }
 
-// Confirm marks printed messages as read. Membership, stream lifetime, and
-// intervening reads can make a position redundant or stale.
+// Confirm records that the command printed its signal: the announced
+// positions advance so the signal does not repeat, and each advanced target
+// stamps when it was signalled. Messages stay unread until the agent reads
+// them. Membership, stream lifetime, and intervening reads can make a
+// position redundant or stale.
 func (w *watchService) Confirm(ctx context.Context, p *genwatch.ConfirmPayload) (err error) {
 	ctx, span := startToolSpan(ctx, w.svc.tracer, "watch.confirm", p.Confirmation.Swarm, p.Agent)
 	defer func() {
@@ -76,10 +90,11 @@ func (w *watchService) Confirm(ctx context.Context, p *genwatch.ConfirmPayload) 
 		err = watchCallerError(err)
 	}()
 
-	sw, _, err := w.svc.resolveTerminalAgent(ctx, p.Agent, false)
+	caller, err := w.svc.resolveTerminalAgent(ctx, p.Agent, false)
 	if err != nil {
 		return err
 	}
+	sw := caller.swarm
 	if p.Confirmation.Swarm != sw.name {
 		return fmt.Errorf("%w: delivery belongs to a different swarm", errInvalidCallerState)
 	}
@@ -125,8 +140,30 @@ func watchOriginPolicy(origins []string) func(http.Handler) http.Handler {
 	}
 }
 
-// confirmWatchPosition owns the check and write on the current target. A
-// position taken from a replaced channel cannot advance its replacement.
+// anchorWatch records the head a joining session starts from. The target
+// lease orders that baseline with publication and any earlier watch signal.
+func (s *swarmHandle) anchorWatch(ctx context.Context, agent, target string) error {
+	ctx, release, err := s.acquireTargetLease(ctx, target)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := s.state.Sync(ctx); err != nil {
+		return fmt.Errorf("sync %s before joining watch: %w", target, err)
+	}
+	head, found := s.state.Get(headMapKey(target))
+	if !found {
+		return nil
+	}
+	if _, err := s.state.SetAndWait(ctx, announcedMapKey(agent, target), head); err != nil {
+		return fmt.Errorf("start watch for %q on %s: %w", agent, target, err)
+	}
+	return nil
+}
+
+// confirmWatchPosition records the printed signal under the target lease.
+// It refuses to advance past the published head or into a replacement stream
+// and keeps the time of the first signal that has gone unread.
 func (s *swarmHandle) confirmWatchPosition(
 	ctx context.Context, agent string, position *genwatch.WatchPosition,
 ) error {
@@ -144,10 +181,13 @@ func (s *swarmHandle) confirmWatchPosition(
 			return nil
 		}
 	}
-	key := cursorMapKey(agent, position.Target)
-	before, exists := s.state.Get(key)
+	key := announcedMapKey(agent, position.Target)
+	raw, _ := s.state.Get(key)
+	announcement := parseWatchAnnouncement(raw)
+	cursor, _ := s.state.Get(cursorMapKey(agent, position.Target))
+	read := parseSeq(cursor)
+	current := max(read, announcement.sequence)
 	head, _ := s.state.Get(headMapKey(position.Target))
-	current := parseSeq(before)
 	if current < position.After || current >= position.Through || position.Through > parseSeq(head) {
 		return nil
 	}
@@ -159,41 +199,33 @@ func (s *swarmHandle) confirmWatchPosition(
 	if generation != position.Generation {
 		return nil
 	}
-	return s.advanceWatchCursor(ctx, key, before, exists, position)
+	announcement.sequence = position.Through
+	if announcement.signalledAt.IsZero() || announcement.readAtSignal != read {
+		announcement.signalledAt = s.clock()
+		announcement.readAtSignal = read
+	}
+	value := fmt.Sprintf("%d:%d:%d", announcement.sequence, announcement.signalledAt.Unix(), announcement.readAtSignal)
+	if _, err := s.state.SetAndWait(ctx, key, value); err != nil {
+		return fmt.Errorf("record watch signal for %s: %w", position.Target, err)
+	}
+	return nil
 }
 
-// advanceWatchCursor uses Pulse's conditional writes so a concurrent MCP read
-// can advance the position without an older confirmation replacing its work.
-func (s *swarmHandle) advanceWatchCursor(
-	ctx context.Context, key, before string, exists bool, position *genwatch.WatchPosition,
-) error {
-	after := strconv.Itoa(position.Through)
-	for {
-		if exists {
-			previous, present, updated, err := s.state.TestAndSetEx(ctx, key, before, after)
-			if err != nil {
-				return fmt.Errorf("confirm cursor %s: %w", key, err)
-			}
-			if updated {
-				break
-			}
-			before, exists = previous, present
-		} else {
-			added, err := s.state.SetIfNotExists(ctx, key, after)
-			if err != nil {
-				return fmt.Errorf("confirm first cursor %s: %w", key, err)
-			}
-			if added {
-				break
-			}
-			if err := s.state.Sync(ctx); err != nil {
-				return fmt.Errorf("sync newly created cursor %s: %w", key, err)
-			}
-			before, exists = s.state.Get(key)
-		}
-		if current := parseSeq(before); current < position.After || current >= position.Through {
-			return nil
-		}
+// parseWatchAnnouncement reads either a join's bare sequence or a signal's
+// sequence, Unix time, and read position from one stored value.
+func parseWatchAnnouncement(raw string) watchAnnouncement {
+	sequence, rest, found := strings.Cut(raw, ":")
+	result := watchAnnouncement{sequence: parseSeq(sequence)}
+	if !found {
+		return result
 	}
-	return s.state.Sync(ctx)
+	timestamp, read, found := strings.Cut(rest, ":")
+	if !found {
+		return result
+	}
+	if seconds, err := strconv.ParseInt(timestamp, 10, 64); err == nil {
+		result.signalledAt = time.Unix(seconds, 0)
+		result.readAtSignal = parseSeq(read)
+	}
+	return result
 }

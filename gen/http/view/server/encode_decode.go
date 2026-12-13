@@ -393,6 +393,7 @@ func marshalViewAgentToAgentResponseBody(v *view.Agent) *AgentResponseBody {
 		LastSeenUnix:          v.LastSeenUnix,
 		WatchingOnThisServer:  v.WatchingOnThisServer,
 		TerminalAvailable:     v.TerminalAvailable,
+		WakeProblem:           v.WakeProblem,
 		UnreadMentions:        v.UnreadMentions,
 		OldestUnreadMentionMs: v.OldestUnreadMentionMs,
 	}

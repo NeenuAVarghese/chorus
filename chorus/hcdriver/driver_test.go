@@ -125,9 +125,111 @@ func TestWakeAfterUnsupportedDoneGuard(t *testing.T) {
 	}
 }
 
+// TestTerminalWakeAfterDelay checks the grace period for each status. Reading
+// the first message starts a new delay, while later unread messages do not.
+func TestTerminalWakeAfterDelay(t *testing.T) {
+	for _, state := range []string{"idle", "done", ""} {
+		name := state
+		if name == "" {
+			name = "no status"
+		}
+		t.Run(name, func(t *testing.T) {
+			terminal := trackedTerminal()
+			if state != "" {
+				terminal.Status = &Status{State: state}
+			}
+			bus := &testBus{sequences: map[string]int{"@guide": 1}, reads: make(map[string]int)}
+			hc := &testHC{}
+			now := time.Unix(1_700_000_000, 0)
+			d := &driver{
+				bus: bus, hc: hc, wakes: make(map[string]delivery),
+				wakeDelay: terminalWakeDelay, now: func() time.Time { return now },
+			}
+			attemptWake(t.Context(), d, terminal)
+			assert.Empty(t, hc.guards)
+
+			// The watcher prompted a read before this message became due.
+			now = now.Add(29 * time.Second)
+			bus.reads["@guide"] = 1
+			bus.sequences["@guide"] = 2
+			attemptWake(t.Context(), d, terminal)
+			now = now.Add(2 * time.Second)
+			attemptWake(t.Context(), d, terminal)
+			assert.Empty(t, hc.guards, "the original read cancels its wake")
+
+			// This arrival must not postpone the still-unread second message.
+			now = now.Add(27 * time.Second)
+			bus.sequences["@guide"] = 3
+			attemptWake(t.Context(), d, terminal)
+			assert.Empty(t, hc.guards)
+			now = now.Add(time.Second)
+			attemptWake(t.Context(), d, terminal)
+			attemptWake(t.Context(), d, terminal)
+			assert.Equal(t, []string{state}, hc.guards, "one wake for the unread messages")
+
+			terminal.Turn++
+			terminal.Status = &Status{State: "working"}
+			bus.sequences["@guide"] = 4
+			attemptWake(t.Context(), d, terminal)
+			now = now.Add(time.Minute)
+			attemptWake(t.Context(), d, terminal)
+			assert.Len(t, hc.guards, 1, "a working terminal must not be interrupted")
+		})
+	}
+}
+
+// TestWakeDeadlineWithoutAnotherEvent proves a quiet terminal still receives
+// its delayed wake when neither Herdr nor Chorus sends another notification.
+func TestWakeDeadlineWithoutAnotherEvent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	updates := make(chan Update, 1)
+	sent := make(chan string, 1)
+	hc := &testHC{updates: updates, send: func(_ context.Context, _, guard string) error {
+		sent <- guard
+		return nil
+	}}
+	d := &driver{
+		bus: &testBus{sequences: map[string]int{"@guide": 1}, touches: make(chan string, 1)}, hc: hc,
+		wakes: make(map[string]delivery), wakeDelay: 50 * time.Millisecond,
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.runSession(ctx, nil) }()
+	term := trackedTerminal()
+	term.Status = &Status{State: "idle"}
+	updates <- Update{Snapshot: true, Terminals: []Terminal{term}}
+	select {
+	case guard := <-sent:
+		assert.Equal(t, "idle", guard)
+	case <-ctx.Done():
+		t.Fatal("no wake at the deadline")
+	}
+	cancel()
+	assert.ErrorIs(t, <-done, context.Canceled)
+}
+
+// TestHasLabeledTerminal checks that reachability uses live labels for the
+// handle in the same swarm.
+func TestHasLabeledTerminal(t *testing.T) {
+	labeled := func(address, swarm, handle string) Terminal {
+		pid := 100
+		return Terminal{
+			Address: address, PID: &pid, State: "live",
+			Labels: map[string]string{swarmLabel: swarm, handleLabel: handle},
+		}
+	}
+	b := &Bindings{shell: "zsh"}
+	b.live.terminals = map[string]Terminal{
+		"t1": labeled("t1", "review", "guide"),
+		"t2": labeled("t2", "other", "solo"),
+	}
+	assert.True(t, b.HasLabeledTerminal("review", "guide"))
+	assert.False(t, b.HasLabeledTerminal("review", "solo"))
+}
+
 // attemptWake applies one driver decision and completes it synchronously.
 func attemptWake(ctx context.Context, d *driver, term Terminal) {
-	attempt := d.planWake(ctx, term)
+	attempt, _ := d.planWake(ctx, term)
 	if attempt == nil {
 		return
 	}
@@ -562,6 +664,7 @@ func (hc *testHC) Send(ctx context.Context, address, guard, text string) error {
 // testBus exposes one recipient's wake sequence and observes presence updates.
 type testBus struct {
 	sequences map[string]int
+	reads     map[string]int
 	touches   chan string
 	// verify models a saved registration that has expired before the touch.
 	verify bool
@@ -606,8 +709,14 @@ func (i *unavailableBindingInventory) Terminals(context.Context, bool) ([]Termin
 	return nil, errors.New("Herdr temporarily unavailable")
 }
 
-func (b *testBus) AgentWakeSequences(context.Context, string, string) (map[string]int, error) {
-	return b.sequences, nil
+func (b *testBus) AgentWakePositions(context.Context, string, string) (map[string]WakePosition, error) {
+	positions := make(map[string]WakePosition)
+	for target, sequence := range b.sequences {
+		if b.reads[target] < sequence {
+			positions[target] = WakePosition{Read: b.reads[target], Addressed: sequence}
+		}
+	}
+	return positions, nil
 }
 
 func (b *testBus) WatchSwarm(ctx context.Context, _ string, changed func()) error {

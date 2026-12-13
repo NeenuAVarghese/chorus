@@ -124,6 +124,10 @@ type (
 )
 
 const (
+	// Wake diagnoses shown in the directory and to the sender of a message.
+	cannotWakeText     = "can't be woken"
+	notifiedUnreadText = "notified, messages unread"
+
 	// prefixAgent prefixes agent presence records in the swarm rmap.
 	prefixAgent = "agent:"
 	// prefixRole prefixes the role each agent last declared on join or who.
@@ -146,6 +150,11 @@ const (
 	prefixMention = "mention:"
 	// prefixCursor prefixes per-agent read watermarks in the swarm rmap.
 	prefixCursor = "cur:"
+	// prefixAnnounced prefixes per-agent announced watermarks in the swarm
+	// rmap: the last sequence chorus watch signalled to the agent. Announcing
+	// never moves the read watermark, so the messages stay unread until the
+	// agent calls read.
+	prefixAnnounced = "ann:"
 	// prefixLeaving prefixes the records of leaves in progress, one per
 	// handle and channel; see leavingMapKey.
 	prefixLeaving = "leaving:"
@@ -154,7 +163,7 @@ const (
 // formatDirectory renders the who answer for caller in Chorus's compact
 // line-oriented wire format: the participants that are present, the agents
 // that expired or left, every channel, and caller's own unread counts. Present
-// means registered and reachable, which the section's heading says; it does
+// means registered, which the section's heading says; it does
 // not mean working. A member that has not read messages addressed to it shows
 // how many and how old the oldest is, from backlogs (keyed by handle). The
 // departed section is left out when nobody departed. undecoded holds, for each
@@ -166,7 +175,7 @@ const (
 // Example output:
 //
 //	me: @lead (Tech Lead)
-//	present (registered, reachable):
+//	present (registered):
 //	@api (API Engineer) [1 unread mention, 14m ago]
 //	@db (Database Specialist) [3 unread mentions, oldest 2h ago]
 //	@lead (Tech Lead)
@@ -202,11 +211,21 @@ func formatDirectory(
 
 	// The caller is registered by the call itself, so this list is never
 	// empty.
-	b.WriteString("present (registered, reachable):\n")
+	b.WriteString("present (registered):\n")
 	for _, member := range present {
 		writeHandle(&b, member.handle, snap)
+		var notes []string
 		if backlog := backlogs[member.handle]; backlog.count > 0 {
-			fmt.Fprintf(&b, " [%s]", formatBacklog(now, backlog))
+			notes = append(notes, formatBacklog(now, backlog))
+		}
+		switch member.wakeProblem {
+		case signalledNotReading:
+			notes = append(notes, notifiedUnreadText)
+		case noWakeRoute:
+			notes = append(notes, cannotWakeText)
+		}
+		if len(notes) > 0 {
+			fmt.Fprintf(&b, " [%s]", strings.Join(notes, "; "))
 		}
 		b.WriteByte('\n')
 	}
@@ -416,6 +435,20 @@ func formatNotInChannelLine(handle, channel string) string {
 	return fmt.Sprintf("! not in %s: @%s (present in swarm, not subscribed)", channel, handle)
 }
 
+// formatSignalledNotReadingLine tells a sender that chorus watch signalled
+// new messages to handle over two minutes ago and handle still has not read
+// them. The message is saved and handle reads it on its next Chorus call.
+func formatSignalledNotReadingLine(handle string) string {
+	return fmt.Sprintf("! %s: @%s (saved for its next read)", notifiedUnreadText, handle)
+}
+
+// formatUnreachableLine tells a sender that handle has neither a running
+// chorus watch nor a labeled terminal Chorus can type into, so nothing wakes
+// it. The message is saved and handle sees it on its next read.
+func formatUnreachableLine(handle string) string {
+	return fmt.Sprintf("! %s: @%s (saved for its next read)", cannotWakeText, handle)
+}
+
 // formatUnknownHandleLine tells a sender that the swarm holds no record of
 // handle: a typo, a person's name, a handle that has not joined yet, or one
 // that departed so long ago that the swarm forgot it.
@@ -533,7 +566,7 @@ func parseAgentRecord(raw string) (agentRecord, bool) {
 }
 
 // parseLiveAgentRecord decodes raw as an agentRecord and reports whether the
-// agent is registered and reachable: its record is not marked gone, and it is
+// agent has a live registration: its record is not marked gone, and it is
 // watching or has been active within onlineWindow of now.
 func parseLiveAgentRecord(
 	now time.Time, onlineWindow time.Duration, raw string, watching bool,
@@ -548,8 +581,8 @@ func parseLiveAgentRecord(
 	return rec, true
 }
 
-// parseSeq parses a positive integer sequence number stored under "head:<target>"
-// or "cur:<agent>:<target>" in rmap. Empty or uninitialized values return 0.
+// parseSeq parses a positive integer sequence number. An empty or
+// uninitialized position is zero.
 func parseSeq(raw string) int {
 	if raw == "" {
 		return 0
@@ -622,11 +655,52 @@ func formatHandleList(handles []string) string {
 	return strings.Join(prefixed, ", ")
 }
 
-// formatWatchHint returns the 1-line background watcher reminder appended to
-// join and send responses when the calling agent does not currently have an
-// active blocking watch in flight.
-func formatWatchHint(agent string) string {
-	return "! watch: chorus watch " + agent
+// formatAnnouncedLine renders one chorus watch signal line for target: how
+// many messages this watch is announcing and, when only some of them address
+// it, how many mention it. Signalling only announces; the agent reads the
+// messages with its next read call.
+func formatAnnouncedLine(target string, count, mentions int) string {
+	if mentions > 0 && mentions < count {
+		return fmt.Sprintf("%s: %d new, %d mentions you. Call read.", target, count, mentions)
+	}
+	return fmt.Sprintf("%s: %d new. Call read.", target, count)
+}
+
+// formatJoinOutput shows the channel context and delivers unread messages
+// once. The separate pinned manifest always remains in the channel context.
+func formatJoinOutput(channels string, backlog unreadBatch, labeled bool) string {
+	var out []string
+	if channels != "" {
+		delivered := make(map[string]bool, len(backlog.lines))
+		for _, line := range backlog.lines {
+			delivered[line] = true
+		}
+		for _, line := range strings.Split(channels, "\n") {
+			if !delivered[line] {
+				out = append(out, line)
+			}
+		}
+	}
+	if len(backlog.lines) > 0 {
+		out = append(out, "--- unread ---")
+		out = append(out, backlog.lines...)
+	}
+	if backlog.more {
+		out = append(out, "Call read for more unread messages.")
+	}
+	out = append(out, formatJoinWakeLine(labeled))
+	return strings.Join(out, "\n")
+}
+
+// formatJoinWakeLine is the last line of a join answer. It tells the joining
+// session how Chorus wakes it while it waits: by typing into its terminal
+// when this session runs in the terminal Chorus labeled for its handle, or by
+// keeping a chorus watch running otherwise.
+func formatJoinWakeLine(labeled bool) string {
+	if labeled {
+		return "Chorus types into this terminal when a message waits for you; finish your turn when idle."
+	}
+	return "Chorus can't type into this session. While waiting, keep chorus watch running: in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn."
 }
 
 // deduplicateStrings returns a new slice preserving the order of first appearance
@@ -717,6 +791,12 @@ func leavingMapKey(agent, channel string) string {
 // ("#channel" or "@agent").
 func cursorMapKey(agent, target string) string {
 	return prefixCursor + agent + ":" + target
+}
+
+// announcedMapKey identifies the latest confirmed signal or join position.
+// The signal time and read position are stored together with its sequence.
+func announcedMapKey(agent, target string) string {
+	return prefixAnnounced + agent + ":" + target
 }
 
 // streamName returns the Pulse stream name for target ("#channel" or "@agent")
@@ -827,11 +907,13 @@ func channelMessages(
 	return msgs, undecoded, nil
 }
 
-// formatDeltaLines returns messages after the read position through the
-// published head, skipping the agent's own messages while advancing over them.
+// deltaMessages returns the messages after afterSeq through the published
+// head that a read would deliver to agent, skipping the agent's own messages
+// while advancing over them, at most maxMessages of them. The second result
+// is the last delivered sequence number, or zero when it does not move.
 // Departure lines about the agent share the service's account of its absence
-// and are included in the delivery. The second result is the agent's new read
-// position, or zero when it does not move.
+// and are included in the delivery. The last result reports another
+// deliverable message beyond the limit.
 //
 // An entry that cannot be decoded is passed over (see decodeStoredEntry).
 // Read positions are message numbers and such an entry yields none, so the
@@ -840,14 +922,13 @@ func channelMessages(
 // such a number: it was read before events and can belong to a channel that
 // was removed and created again since. A channel whose newest entries cannot
 // be decoded can therefore count as unread until a later message is read.
-func formatDeltaLines(
+func deltaMessages(
 	ctx context.Context,
-	now time.Time,
 	agent, target string,
 	afterSeq, headSeq, maxMessages int,
 	events []streaming.SnapshotEvent,
-) ([]string, int) {
-	var lines []string
+) ([]messageEvent, int, bool) {
+	var msgs []messageEvent
 	var lastSeq int
 	for _, ev := range events {
 		msg, ok := decodeStoredEntry(ctx, ev, target)
@@ -861,13 +942,43 @@ func formatDeltaLines(
 			lastSeq = msg.Seq
 			continue
 		}
-		if len(lines) >= maxMessages {
-			break
+		if len(msgs) >= maxMessages {
+			return msgs, lastSeq, true
 		}
-		lines = append(lines, formatMessageLine(now, target, msg))
+		msgs = append(msgs, msg)
 		lastSeq = msg.Seq
 	}
-	return lines, lastSeq
+	return msgs, lastSeq, false
+}
+
+// formatDeltaLines renders the messages deltaMessages selects for agent as
+// delivery lines, with the new read position and whether there are more.
+func formatDeltaLines(
+	ctx context.Context,
+	now time.Time,
+	agent, target string,
+	afterSeq, headSeq, maxMessages int,
+	events []streaming.SnapshotEvent,
+) ([]string, int, bool) {
+	msgs, lastSeq, more := deltaMessages(ctx, agent, target, afterSeq, headSeq, maxMessages, events)
+	lines := make([]string, len(msgs))
+	for i, msg := range msgs {
+		lines[i] = formatMessageLine(now, target, msg)
+	}
+	return lines, lastSeq, more
+}
+
+// countAddressed returns how many of msgs address handle: every direct
+// message addresses its recipient, and a channel message addresses the
+// handles it mentions or the sender of the message it replies to.
+func countAddressed(msgs []messageEvent, target, handle string) int {
+	count := 0
+	for _, msg := range msgs {
+		if strings.HasPrefix(target, "@") || addressed(extractMentionedHandles(msg.Text), msg.ReplyToSender, handle) {
+			count++
+		}
+	}
+	return count
 }
 
 // formatTailLines decodes the active pinned manifest line (if any) and up to

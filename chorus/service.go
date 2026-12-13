@@ -299,14 +299,23 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	// The subscriptions are written under the same registration lease as the
 	// registration itself; see registerParticipant.
 	var out string
-	subscribe := func(ctx context.Context, sw *swarmHandle) (err error) {
+	var labeled bool
+	subscribe := func(ctx context.Context, sw *swarmHandle, localWake bool) (err error) {
+		labeled = localWake
 		out, err = sw.joinChannels(ctx, p.Agent, p.Channels, topic, p.Tail)
 		return err
 	}
-	if _, err := s.registerMCPAgent(ctx, p.Agent, p.Swarm, p.Model, p.Role, subscribe); err != nil {
+	sw, err := s.registerMCPAgent(ctx, p.Agent, p.Swarm, p.Model, p.Role, subscribe)
+	if err != nil {
 		return nil, err
 	}
-	return textResult(out), nil
+	// Drain only after registration and subscriptions have succeeded. The
+	// ordinary read path owns the limit and the positions it delivers.
+	backlog, err := sw.drainUnread(ctx)(ctx, p.Agent, "", defaultReadLimit, false)
+	if err != nil {
+		return nil, err
+	}
+	return textResult(formatJoinOutput(out, backlog, labeled)), nil
 }
 
 // Leave unsubscribes the calling agent from one or more channels and removes
@@ -356,18 +365,22 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 		return nil, errPinRequiresChannel
 	}
 
-	sw, owner, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
+	caller, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
 		return nil, err
 	}
+	sw := caller.swarm
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
 	replyTo := 0
 	if p.ReplyTo != nil {
 		replyTo = *p.ReplyTo
 	}
-	out, err := sw.publish(ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, owner)
+	out, err := sw.publish(ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch)
 	if err != nil {
 		return nil, err
+	}
+	if !caller.labeled && !sw.hasActiveWatch(p.Agent) {
+		out += "\n! watch: chorus watch " + p.Agent
 	}
 	return textResult(out), nil
 }
@@ -381,16 +394,17 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 		finishSpan(span, err)
 	}()
 
-	sw, owner, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
+	caller, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
 		return nil, err
 	}
+	sw := caller.swarm
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
 	from := ""
 	if p.From != nil {
 		from = *p.From
 	}
-	out, err := sw.readUnread(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, owner)
+	out, err := sw.readUnread(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, caller.watch)
 	if err != nil {
 		return nil, err
 	}
@@ -481,6 +495,7 @@ func (s *Service) swarm(ctx context.Context, name string) (*swarmHandle, error) 
 
 	created, err := openSwarm(
 		ctx, s.rdb, name, s.swarmTTL, s.streamMaxLen, s.onlineWindow, s.clock, s.releaseTerminal,
+		s.hasLabeledTerminal,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("open swarm %q: %w", name, err)

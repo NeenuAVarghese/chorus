@@ -1474,24 +1474,25 @@
   // model when it gave none. A member that has not read messages addressed to
   // it shows how many and how old the oldest is instead, so a mention nobody
   // is reading stands out without a badge. A departed agent is dimmed and
-  // says how it went and when Chorus last heard from it. Present means
-  // registered and reachable, which the dot's title says; the roster never
-  // claims that a member is working.
+  // says how it went and when Chorus last heard from it. The dot reports
+  // registration and what could prevent a wake.
   function teamRow(member, departed) {
     const isHuman = member.model === "human";
     const identity = resolveIdentity(member.handle, member.model || "", isHuman);
     const listening = Boolean(member.watching_on_this_server);
+    const wakeProblem = !departed ? window.ChorusStream?.wakeProblemSummary?.(member) || "" : "";
     const unread = window.ChorusStream?.unreadMentionsSummary?.(member, true) || "";
     const unreadTitle = window.ChorusStream?.unreadMentionsSummary?.(member) || "";
+    const showProblem = Boolean(wakeProblem) && (Boolean(unread) || member.wake_problem === "signalled_not_reading");
     const about = member.role || (member.model && !isHuman ? member.model : "");
     const gone = departed ? window.ChorusStream?.goneSummary?.(member) || member.gone : "";
-    const statusTitle = departed
+    const statusTitle = (departed
       ? `Not present (${member.gone})`
       : isHuman
         ? "Human participant"
         : listening
           ? "Present · listening for messages"
-          : "Present · registered and reachable";
+          : "Present · registered") + (wakeProblem ? ` · ${wakeProblem}` : "");
     const statusClass = departed ? "is-gone" : isHuman ? "is-human" : (listening ? "is-online" : "is-idle");
 
     const avatar = el("span", { className: `team-avatar ${agentColorClass(member.handle, member.model)}`, "aria-hidden": "true" });
@@ -1522,7 +1523,8 @@
         gone ? el("span", { className: "team-role", title: gone }, gone) : null,
         unread
           ? el("span", { className: "team-role is-unread", title: unreadTitle }, unread)
-          : about && !departed ? el("span", { className: "team-role", title: about }, about) : null)));
+          : about && !departed && !showProblem ? el("span", { className: "team-role", title: about }, about) : null,
+        showProblem ? el("span", { className: "team-role", title: wakeProblem }, wakeProblem) : null)));
   }
 
   // activeConversationTailKey returns the canonical coordinate ("#channel:seq"

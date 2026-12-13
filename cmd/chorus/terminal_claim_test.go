@@ -58,7 +58,7 @@ func TestTerminalClaimStaysOnLoopback(t *testing.T) {
 func TestWatchForwardsTerminalClaim(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "t17b")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		assert.Equal(t, "/watch/collect", req.URL.Path)
+		assert.Equal(t, "/watch/signal/collect", req.URL.Path)
 		assert.Equal(t, "t17b", req.Header.Get(chorus.TerminalHeader))
 		w.Header().Set("Content-Type", "application/json")
 		result := &genwatch.CollectResult{Outcome: genwatch.NewOutcomeNoMessages("none")}

@@ -104,54 +104,55 @@ func NewBindings(
 // remain under the launcher's ownership. A different live terminal with the
 // same participant causes an ErrHandleBound error.
 func (b *Bindings) Bind(ctx context.Context, address, swarm, handle string) error {
-	_, err := b.Claim(ctx, address, swarm, handle)
+	_, _, err := b.Claim(ctx, address, swarm, handle)
 	return err
 }
 
-// Claim binds a terminal and returns the exact process for an assigned
-// identity. An ordinary terminal can join without an assigned process.
-func (b *Bindings) Claim(ctx context.Context, address, swarm, handle string) (*AssignedTerminal, error) {
+// Claim reports whether the calling address owns the requested labels. It
+// also returns the exact process when the launcher assigned its identity.
+func (b *Bindings) Claim(ctx context.Context, address, swarm, handle string) (*AssignedTerminal, bool, error) {
 	if strings.Contains(address, "/") {
-		return nil, nil
+		return nil, false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
 	defer cancel()
 	release, err := b.beginChange(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer release()
 	term, found, err := b.hc.Terminal(ctx, address)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if found && term.Labels[AssignedIdentityLabel] == "true" {
 		if err := b.claimAssignedTerminal(ctx, term, swarm, handle); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		return &AssignedTerminal{
 			bindings: b, address: address, swarm: swarm, handle: handle,
 			pid: *term.PID, start: b.processIdentity(*term.PID),
-		}, nil
+		}, true, nil
 	}
 	terminals, err := b.hc.Terminals(ctx, false)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := b.checkAssignedPeer(terminals, address, swarm, handle); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !found {
-		return nil, nil
+		return nil, false, nil
 	}
-	return nil, b.bindUnassigned(ctx, term, terminals, swarm, handle)
+	labeled, err := b.bindUnassigned(ctx, term, terminals, swarm, handle)
+	return nil, labeled, err
 }
 
-// bindUnassigned preserves the general join behavior for ordinary terminals,
-// including a launcher pane hosting an agent and its subagents.
+// bindUnassigned reports whether the ordinary terminal owns the requested
+// labels. A subagent can join without taking its parent's binding.
 func (b *Bindings) bindUnassigned(
 	ctx context.Context, term Terminal, terminals []Terminal, swarm, handle string,
-) error {
+) (bool, error) {
 	address := term.Address
 	if labelsMatch(term, swarm, handle) && b.running(term) {
 		// A matching request can establish the missing identity of a PID-only
@@ -159,10 +160,11 @@ func (b *Bindings) bindUnassigned(
 		if pid := boundPID(term); pid > 0 && boundProcessIdentity(term) == "" &&
 			term.Foreground != nil && term.Foreground.PID == pid {
 			if identity := b.processLabel(pid); identity != "" {
-				return b.hc.SetLabels(ctx, address, map[string]string{processIdentityLabel: identity})
+				err := b.hc.SetLabels(ctx, address, map[string]string{processIdentityLabel: identity})
+				return err == nil, err
 			}
 		}
-		return nil
+		return true, nil
 	}
 	bound := term.Labels[boundLabel]
 	if strings.HasSuffix(bound, assignedIdentitySuffix) {
@@ -170,27 +172,28 @@ func (b *Bindings) bindUnassigned(
 	}
 	ownerAlive := bound != "" && b.running(term)
 	if !ownerAlive && !b.canBind(term) {
-		return nil
+		return false, nil
 	}
 	_, peer := b.liveBinding(terminals, address, swarm, handle)
 	if peer != "" {
-		return handleBoundError(swarm, handle, peer)
+		return false, handleBoundError(swarm, handle, peer)
 	}
 	if bound == "" && term.Labels[handleLabel] != "" {
-		return nil
+		return false, nil
 	}
 	previousSwarm := term.Labels[swarmLabel]
 	keepSwarm := strings.HasSuffix(bound, borrowedSwarmSuffix) || bound == "" && previousSwarm != ""
 	if keepSwarm && previousSwarm != swarm {
-		return nil
+		return false, nil
 	}
 	if ownerAlive {
 		// The same handle can register in a new swarm after its first
 		// registration expires. Keep the original process ID as the owner.
 		if term.Labels[handleLabel] == handle {
-			return b.hc.SetLabels(ctx, address, map[string]string{swarmLabel: swarm})
+			err := b.hc.SetLabels(ctx, address, map[string]string{swarmLabel: swarm})
+			return err == nil, err
 		}
-		return nil
+		return false, nil
 	}
 	labels := map[string]string{
 		handleLabel:          handle,
@@ -202,7 +205,8 @@ func (b *Bindings) bindUnassigned(
 	} else {
 		labels[swarmLabel] = swarm
 	}
-	return b.hc.SetLabels(ctx, address, labels)
+	err := b.hc.SetLabels(ctx, address, labels)
+	return err == nil, err
 }
 
 // Ended checks whether the claimed terminal still runs the same assigned

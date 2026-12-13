@@ -8,7 +8,7 @@ var WatchPosition = Type("WatchPosition", func() {
 	Attribute("target", String, "Channel or direct-message inbox.", func() {
 		Pattern(`^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 	})
-	Attribute("after", Int, "Read position from which collection began.", func() {
+	Attribute("after", Int, "Announced and read position from which collection began.", func() {
 		Minimum(0)
 	})
 	Attribute("through", Int, "Last delivered sequence in the target.", func() {
@@ -33,10 +33,10 @@ var WatchConfirmation = Type("WatchConfirmation", func() {
 })
 
 var _ = Service("watch", func() {
-	Description("Deliver unread Chorus messages to the command line and mark them read after the command prints them.")
+	Description("Signal unread Chorus messages on the command line without marking them read: collect returns one summary line per target, and confirm records that the command printed it. The agent reads the messages with its next read call.")
 
 	Method("collect", func() {
-		Description("Wait for matching messages and return the text to print and the positions to confirm. Collection leaves the delivery unread.")
+		Description("Wait for matching messages and return the summary lines to print and the announced positions to confirm. Collection leaves every message unread.")
 		Payload(func() {
 			Attribute("agent", String, "Registered agent to watch for.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
@@ -58,7 +58,7 @@ var _ = Service("watch", func() {
 		Result(func() {
 			OneOf("outcome", "A delivery to print, or an empty watch.", func() {
 				Attribute("delivery", func() {
-					Attribute("text", String, "Unread message lines to print.", func() {
+					Attribute("text", String, "One summary line per target with unread messages, telling the agent to call read.", func() {
 						MinLength(1)
 					})
 					Attribute("confirmation", WatchConfirmation, "Submit after printing the delivery.")
@@ -73,7 +73,7 @@ var _ = Service("watch", func() {
 		Error("invalid_pattern", ErrorResult, "The agent handle or channel filter is malformed.")
 		Error("invalid_caller", ErrorResult, "The agent is not registered, is not subscribed to the channel, or already has a blocking watch.")
 		HTTP(func() {
-			POST("/watch/collect")
+			POST("/watch/signal/collect")
 			Response(StatusOK)
 			Response("invalid_pattern", StatusBadRequest)
 			Response("invalid_caller", StatusConflict)
@@ -81,7 +81,7 @@ var _ = Service("watch", func() {
 	})
 
 	Method("confirm", func() {
-		Description("Advance the agent’s read positions for messages it printed. Repeating a confirmation does not move a position backward.")
+		Description("Advance the agent’s announced positions for signals it printed, so a printed signal does not repeat. Messages stay unread until the agent reads them. Repeating a confirmation does not move a position backward.")
 		Payload(func() {
 			Attribute("agent", String, "Registered agent that printed the delivery.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
@@ -91,7 +91,7 @@ var _ = Service("watch", func() {
 		})
 		Error("invalid_caller", ErrorResult, "The agent cannot confirm deliveries in its original swarm.")
 		HTTP(func() {
-			POST("/watch/confirm")
+			POST("/watch/signal/confirm")
 			Response(StatusNoContent)
 			Response("invalid_caller", StatusConflict)
 		})

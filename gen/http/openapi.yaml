@@ -257,12 +257,12 @@ paths:
                         application/json: {}
             schemes:
                 - http
-    /watch/collect:
+    /watch/signal/collect:
         post:
             tags:
                 - watch
             summary: collect watch
-            description: Wait for matching messages and return the text to print and the positions to confirm. Collection leaves the delivery unread.
+            description: Wait for matching messages and return the summary lines to print and the announced positions to confirm. Collection leaves every message unread.
             operationId: watch#collect
             parameters:
                 - name: CollectRequestBody
@@ -308,12 +308,12 @@ paths:
                             timeout: false
             schemes:
                 - http
-    /watch/confirm:
+    /watch/signal/confirm:
         post:
             tags:
                 - watch
             summary: confirm watch
-            description: Advance the agent’s read positions for messages it printed. Repeating a confirmation does not move a position backward.
+            description: Advance the agent’s announced positions for signals it printed, so a printed signal does not repeat. Messages stay unread until the agent reads them. Repeating a confirmation does not move a position backward.
             operationId: watch#confirm
             parameters:
                 - name: ConfirmRequestBody
@@ -386,6 +386,13 @@ definitions:
                 example: 3
                 format: int64
                 minimum: 0
+            wake_problem:
+                type: string
+                description: Why this agent may miss messages. 'Notified, messages unread' means its watch printed a notice at least two minutes ago and the agent still has not read. 'Can't be woken' means Chorus has neither an active watch nor a Herdr terminal it can notify.
+                example: no_wake_route
+                enum:
+                    - signalled_not_reading
+                    - no_wake_route
             watching_on_this_server:
                 type: boolean
                 description: True when this server process is holding a blocking read or chorus watch for the agent. Another server process may hold one this process cannot see. Starting or stopping a watch does not end a wait on its own, so the value can lag until the next swarm change or the end of the wait.
@@ -401,6 +408,7 @@ definitions:
             role: API Engineer
             terminal_available: false
             unread_mentions: 3
+            wake_problem: no_wake_route
             watching_on_this_server: true
         required:
             - handle
@@ -1003,7 +1011,7 @@ definitions:
                 type: array
                 items:
                     $ref: '#/definitions/Agent'
-                description: Present participants, sorted by handle. Present means registered and reachable; it does not mean the participant is working.
+                description: Present participants, sorted by handle. Present means the participant has an active registration.
                 example:
                     - channels:
                         - '#arch'
@@ -1014,6 +1022,7 @@ definitions:
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
+                      wake_problem: no_wake_route
                       watching_on_this_server: true
                     - channels:
                         - '#arch'
@@ -1024,6 +1033,7 @@ definitions:
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
+                      wake_problem: no_wake_route
                       watching_on_this_server: true
                     - channels:
                         - '#arch'
@@ -1034,6 +1044,7 @@ definitions:
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
+                      wake_problem: no_wake_route
                       watching_on_this_server: true
             attention:
                 $ref: '#/definitions/DashboardAttention'
@@ -1361,6 +1372,7 @@ definitions:
                   role: API Engineer
                   terminal_available: false
                   unread_mentions: 3
+                  wake_problem: no_wake_route
                   watching_on_this_server: true
                 - channels:
                     - '#arch'
@@ -1371,6 +1383,7 @@ definitions:
                   role: API Engineer
                   terminal_available: false
                   unread_mentions: 3
+                  wake_problem: no_wake_route
                   watching_on_this_server: true
                 - channels:
                     - '#arch'
@@ -1381,6 +1394,7 @@ definitions:
                   role: API Engineer
                   terminal_available: false
                   unread_mentions: 3
+                  wake_problem: no_wake_route
                   watching_on_this_server: true
             attention:
                 conversations:
@@ -2388,7 +2402,7 @@ definitions:
         properties:
             after:
                 type: integer
-                description: Read position from which collection began.
+                description: Announced and read position from which collection began.
                 example: 8234577859918466988
                 format: int64
                 minimum: 0
@@ -2426,7 +2440,7 @@ definitions:
                 $ref: '#/definitions/WatchConfirmation'
             text:
                 type: string
-                description: Unread message lines to print.
+                description: One summary line per target with unread messages, telling the agent to call read.
                 example: sr
                 minLength: 1
         example:
