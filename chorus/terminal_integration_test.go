@@ -136,7 +136,7 @@ func TestAssignedTerminalCanReplaceItsWatch(t *testing.T) {
 	}
 	select {
 	case message := <-newDelivery:
-		assert.Contains(t, message, "@api: 1 unread. Call read.")
+		assert.Contains(t, message, "@api: 1 new. Call read.")
 		assert.Contains(t, api.call("read", map[string]any{}), "Reply for the replacement")
 	default:
 		t.Fatal("replacement read returned without the reply")
@@ -283,7 +283,7 @@ func TestAssignedTerminalTakesOverUnverifiedWait(t *testing.T) {
 			}
 			select {
 			case text := <-delivered:
-				assert.Contains(t, text, "@api: 1 unread. Call read.")
+				assert.Contains(t, text, "@api: 1 new. Call read.")
 				assert.NotContains(t, text, "Selected before takeover")
 			default:
 				t.Fatal("the replacement returned with no delivery")
@@ -359,7 +359,7 @@ func TestInheritedTerminalIDKeepsWorking(t *testing.T) {
 			}
 			select {
 			case text := <-deliveries:
-				assert.Contains(t, text, "@api: 1 unread. Call read.")
+				assert.Contains(t, text, "@api: 1 new. Call read.")
 			default:
 				t.Fatal("the editor received no delivery")
 			}
