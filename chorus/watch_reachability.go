@@ -29,7 +29,7 @@ type (
 		remaining  time.Duration
 		deadline   time.Time
 		now        time.Time
-		target     string
+		field      string
 		obligation string
 		claim      string
 		gap        string
@@ -44,6 +44,8 @@ const (
 	watchRenewInterval = 4 * time.Second
 	// watchGrace gives an agent time to read and rearm.
 	watchGrace = 30 * time.Second
+	// unwatchedPrefix selects the deadlines created by a post with no watch.
+	unwatchedPrefix = "unwatched:"
 )
 
 // watchStateSource updates leases and reminder obligations together.
@@ -123,9 +125,11 @@ func (s *swarmHandle) observeWatches(ctx context.Context) (*redis.PubSub, error)
 	return sub, nil
 }
 
-// observeWatch reads the shared clock, lease and conversation obligations.
-// A publication records its obligation before advancing the public head.
-func (s *swarmHandle) observeWatch(ctx context.Context, agent string) (watchReachability, error) {
+// observeWatch reads the shared clock, lease and committed obligations.
+// Programs without status only use deadlines created while no watch was running.
+func (s *swarmHandle) observeWatch(
+	ctx context.Context, agent string, reportsStatus bool,
+) (watchReachability, error) {
 	pipe := s.rdb.Pipeline()
 	clock := pipe.Time(ctx)
 	fields := pipe.HGetAll(ctx, s.watchKey(agent))
@@ -143,11 +147,22 @@ func (s *swarmHandle) observeWatch(ctx context.Context, agent string) (watchReac
 		claim:     raw["claim"],
 		gap:       raw["gap"],
 	}
-	for target, entry := range raw {
+	for field, entry := range raw {
+		target, unwatched := strings.CutPrefix(field, unwatchedPrefix)
+		if unwatched == reportsStatus {
+			continue
+		}
 		if !strings.HasPrefix(target, "@") && !strings.HasPrefix(target, "#") {
 			continue
 		}
 		due, sequence, _ := strings.Cut(entry, ":")
+		if unwatched {
+			// An older server can remove the general field on leave.
+			_, firstSequence, found := strings.Cut(raw[target], ":")
+			if !found || parseSeq(sequence) < parseSeq(firstSequence) {
+				continue
+			}
+		}
 		head, _ := s.state.Get(headMapKey(target))
 		if parseSeq(head) < parseSeq(sequence) {
 			continue
@@ -160,7 +175,7 @@ func (s *swarmHandle) observeWatch(ctx context.Context, agent string) (watchReac
 			deadline = until.Add(watchGrace)
 		}
 		if status.deadline.IsZero() || deadline.Before(status.deadline) {
-			status.deadline, status.target, status.obligation = deadline, target, entry
+			status.deadline, status.field, status.obligation = deadline, field, entry
 		}
 	}
 	return status, nil

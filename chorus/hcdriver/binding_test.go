@@ -177,6 +177,52 @@ func TestLauncherSwarmAcceptsAJoin(t *testing.T) {
 	}
 }
 
+// TestVerifyPresenceRequiresTheBoundProcess checks the current process
+// identity, including when another child temporarily takes the foreground.
+func TestVerifyPresenceRequiresTheBoundProcess(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start string
+		edit  func(*Terminal)
+		want  bool
+	}{
+		{name: "bound child", start: "start", want: true},
+		{name: "editor foreground", start: "start", want: true, edit: func(term *Terminal) {
+			term.Foreground = &Foreground{PID: 74, Argv: []string{"editor"}}
+		}},
+		{name: "reused PID", start: "new-start"},
+		{name: "process start unavailable"},
+		{name: "PID-only binding", start: "start", edit: func(term *Terminal) {
+			delete(term.Labels, processIdentityLabel)
+		}},
+		{name: "bare label", start: "start", edit: func(term *Terminal) {
+			delete(term.Labels, boundLabel)
+			delete(term.Labels, processIdentityLabel)
+		}},
+		{name: "changed participant", start: "start", edit: func(term *Terminal) {
+			term.Labels[handleLabel] = "other"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observed := observableTerminal("t1", 73)
+			current := observed
+			current.Labels = maps.Clone(observed.Labels)
+			if tc.edit != nil {
+				tc.edit(&current)
+			}
+			bindings := NewBindings(bindingTerminals{current.Address: current}, "zsh", func(int) bool {
+				return true
+			}, func(pid int) string {
+				assert.Equal(t, 73, pid, "the terminal root is a different process")
+				return tc.start
+			})
+			verified, err := bindings.VerifyPresence(t.Context(), "work", "builder", observed)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, verified)
+		})
+	}
+}
+
 // TestTerminalBindingDeadlines verifies the operation's shorter deadline
 // bounds both waiting for Herdr and waiting for another label change.
 func TestTerminalBindingDeadlines(t *testing.T) {

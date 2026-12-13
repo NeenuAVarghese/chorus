@@ -147,8 +147,8 @@ func WithStreamMaxLen(maxLen int) Option {
 	}
 }
 
-// WithOnlineWindow configures how long after its last call or watcher heartbeat
-// an agent remains registered in a swarm before expiring.
+// WithOnlineWindow configures how long an agent remains registered after its
+// last call, watcher heartbeat, or verified terminal presence check.
 func WithOnlineWindow(window time.Duration) Option {
 	return func(s *Service) {
 		s.onlineWindow = window

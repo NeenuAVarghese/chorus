@@ -210,7 +210,7 @@ func TestTerminalAvailabilityWakesView(t *testing.T) {
 	driverDone := make(chan struct{})
 	go func() {
 		defer close(driverDone)
-		hcdriver.Run(ctx, labels, svc, bindings)
+		hcdriver.Run(ctx, labels, svc, bindings, 5*time.Minute)
 	}()
 	t.Cleanup(func() {
 		cancel()

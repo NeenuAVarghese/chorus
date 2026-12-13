@@ -241,7 +241,7 @@ func runServe(args []string, releases releaseSource, exe string) (*restartTarget
 	// POST /update, which first records the binary to restart on in next.
 	serveCtx, stopServing := context.WithCancel(sigCtx)
 	defer stopServing()
-	stopDriver := startHCDriver(serveCtx, hc, bindings, svc)
+	stopDriver := startHCDriver(serveCtx, hc, bindings, svc, cfg.onlineWindow)
 	defer stopDriver()
 	go checkDepartures(serveCtx, departureCheckInterval, svc.CheckDepartures)
 	var next atomic.Pointer[restartTarget]

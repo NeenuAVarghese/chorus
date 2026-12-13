@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync/atomic"
 
 	"github.com/goadesign/chorus/chorus/hcdriver"
@@ -165,6 +166,48 @@ func (s *Service) retryWatchProgram(
 	}
 	claim, err := s.bindTerminal(ctx, swarm.name, handle)
 	return claim.assigned, claim.unavailable, err
+}
+
+// RefreshTerminalRegistration extends a live agent's registration after
+// verifying the process Chorus bound. A terminal cannot create, move, or
+// recover an expired registration, or open a missing watch.
+func (s *Service) RefreshTerminalRegistration(
+	ctx context.Context, swarm, handle string, observed hcdriver.Terminal,
+) error {
+	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
+	if err != nil {
+		return err
+	}
+	defer release()
+	bound, err := agentBinding(ctx, s.rdb, handle)
+	if err != nil || bound != swarm {
+		return err
+	}
+	sw, err := s.swarm(ctx, swarm)
+	if err != nil {
+		return err
+	}
+	if err := sw.state.Sync(ctx); err != nil {
+		return fmt.Errorf("sync terminal registration for %q: %w", handle, err)
+	}
+	model, ok := sw.state.Get(modelMapKey(handle))
+	if !ok || isHTTPParticipant(model) {
+		return nil
+	}
+	// A failed leave can remove the last subscription before recording
+	// the departure. Leave owns that transition.
+	if subs, _ := sw.state.GetValues(subMapKey(handle)); len(subs) == 0 {
+		for _, key := range sw.state.Keys() {
+			if strings.HasPrefix(key, prefixLeaving+handle+":") {
+				return nil
+			}
+		}
+	}
+	verified, err := s.terminalBindings.VerifyPresence(ctx, swarm, handle, observed)
+	if err != nil || !verified || !sw.isLiveAgent(handle) {
+		return err
+	}
+	return sw.touchAgent(ctx, handle, s.clock(), false)
 }
 
 // releaseTerminal cleans up daemon-made bindings after a final departure is
