@@ -218,7 +218,38 @@ func TestUnreportedTerminalReminderNeedsUnwatchedPost(t *testing.T) {
 	unreported, err := primary.svc.WatchReminder(ctx, swarm, agent, false)
 	require.NoError(t, err)
 	assert.True(t, unreported.Due.IsZero(), "a publication while watching cannot schedule input")
-	assert.Contains(t, worker.call("read", nil), "Arrived with a watch.")
+
+	writer.send("#other", "@builder Follow-up after the watch ended.", 0)
+	otherField := "unwatched:#other"
+	otherEntry, err := c.rdb.HGet(ctx, key, otherField).Result()
+	require.NoError(t, err)
+	_, otherPublication, ok := strings.Cut(otherEntry, ":")
+	require.True(t, ok)
+	redisNow, err := c.rdb.Time(ctx).Result()
+	require.NoError(t, err)
+	due := redisNow.Add(-time.Second)
+	require.NoError(t, c.rdb.HSet(ctx, key, otherField,
+		fmt.Sprintf("%d:%s", due.UnixMilli(), otherPublication)).Err())
+	c.advanceClock(2 * time.Minute)
+
+	// Another channel's post cannot interrupt a terminal that may still be
+	// working after the watch printed. The roster still shows the pending read.
+	require.Contains(t, writer.call("who", nil), "notified, messages unread")
+	unreported, err = primary.svc.WatchReminder(ctx, swarm, agent, false)
+	require.NoError(t, err)
+	assert.True(t, unreported.Due.IsZero(), "an unread signal blocks the later post's reminder")
+	blocked, err := secondary.svc.ClaimWatchReminder(ctx, swarm, agent, false)
+	require.NoError(t, err)
+	require.Empty(t, blocked, "another replica cannot claim the reminder while the signal is unread")
+
+	read := worker.call("read", nil)
+	require.Contains(t, read, "Arrived with a watch.")
+	require.Contains(t, read, "Follow-up after the watch ended.")
+	unreported, err = secondary.svc.WatchReminder(ctx, swarm, agent, false)
+	require.NoError(t, err)
+	require.WithinDuration(t, due, unreported.Due, time.Second,
+		"reading the signal restores the addressed post's existing reminder")
+	worker.call("leave", map[string]any{"channels": []string{"#other"}})
 
 	writer.send(channel, "@builder Arrived with no watch.", 0)
 	unreported, err = primary.svc.WatchReminder(ctx, swarm, agent, false)

@@ -130,8 +130,9 @@ func (s *swarmHandle) observeWatches(ctx context.Context) (*redis.PubSub, error)
 }
 
 // observeWatch reads the shared clock, lease and reminder deadlines. A program
-// that reports status owes a read after a signal. Programs without status
-// only use deadlines created by messages that arrived without a watch.
+// that reports status owes a read after a signal. A program without status
+// can be reminded about a post that arrived without a watch once the agent
+// has read from each conversation with a pending watch signal.
 func (s *swarmHandle) observeWatch(
 	ctx context.Context, agent string, reportsStatus bool,
 ) (watchReachability, error) {
@@ -152,10 +153,8 @@ func (s *swarmHandle) observeWatch(
 		claim:     raw["claim"],
 		gap:       raw["gap"],
 	}
-	if reportsStatus || strings.HasPrefix(status.claim, signalClaimPrefix) {
-		s.readSignalReminders(agent, reportsStatus, &status)
-	}
 	if reportsStatus {
+		s.readSignalReminders(agent, true, &status)
 		// A disconnected watcher may leave a live lease without a close
 		// event. Check again at lease expiry if it still blocks the reminder.
 		if status.remaining > 0 && !status.deadline.IsZero() && until.After(status.deadline) {
@@ -191,10 +190,20 @@ func (s *swarmHandle) observeWatch(
 			status.deadline, status.field, status.obligation = deadline, field, entry
 		}
 	}
+	if !status.deadline.IsZero() {
+		// A confirmed signal already asks for a read. Without terminal status,
+		// Chorus cannot tell whether the program is ready for another input.
+		s.readSignalReminders(agent, false, &status)
+		if status.unread > 0 {
+			status.deadline = time.Time{}
+		}
+	}
 	return status, nil
 }
 
-// readSignalReminders uses the same deadline as who, send, and the dashboard.
+// readSignalReminders counts messages in outstanding watch signals and checks
+// the shared claim. For a terminal that reports status, it also selects the
+// first signal deadline.
 // The first unread signal and the cursor at that signal identify one episode
 // across further signals, watcher restarts, and different Chorus replicas.
 func (s *swarmHandle) readSignalReminders(agent string, reportsStatus bool, status *watchReachability) {
@@ -214,8 +223,8 @@ func (s *swarmHandle) readSignalReminders(agent string, reportsStatus bool, stat
 		if gap == claimGap {
 			status.staleClaim = false
 		}
+		status.unread += min(announcement.sequence, headSeq) - read
 		if reportsStatus {
-			status.unread += min(announcement.sequence, headSeq) - read
 			deadline := status.now.Add(due.Sub(now))
 			if status.deadline.IsZero() || deadline.Before(status.deadline) ||
 				deadline.Equal(status.deadline) && gap < status.gap {
