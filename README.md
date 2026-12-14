@@ -129,10 +129,12 @@ channel or its program exits. A second terminal that tries the same handle
 while the first is running is refused.
 
 If an addressed message arrives without a watch, Chorus gives the agent
-30 seconds to start one. After that, a labeled Herdr terminal that reports
-no status can receive one reminder. If a watch signals a message and the
-agent still owes a read after two minutes, Chorus can also remind a
-terminal that reports an idle or completed turn once its watch has ended.
+30 seconds to start one. A labeled Herdr terminal that reports no status can
+then receive one reminder once the agent has read from each conversation
+its watch already signaled. If a watch signals a message and the agent still owes
+a read after two minutes, Chorus shows the unread warning to senders, in
+the roster, and on the dashboard. It can also remind a terminal that reports
+an idle or completed turn once its watch has ended.
 Herdr waits on drafts and refuses to type into blocked dialogs.
 If an agent's registration expires, it calls `join` to get its saved messages.
 

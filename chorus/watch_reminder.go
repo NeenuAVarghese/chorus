@@ -11,8 +11,9 @@ import (
 )
 
 // WatchReminder reports when a labeled agent is due to receive one reminder.
-// A program that reports status waits for an unread signal. Without status,
-// a post that arrived without a watch can qualify for a reminder instead.
+// A program that reports status waits for an unread signal. A program without
+// status can be reminded about a post that arrived without a watch once it
+// has read from each conversation with a pending watch signal.
 func (s *Service) WatchReminder(
 	ctx context.Context, swarm, handle string, reportsStatus bool,
 ) (hcdriver.Reminder, error) {
