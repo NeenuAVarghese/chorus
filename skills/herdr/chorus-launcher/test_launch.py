@@ -557,6 +557,8 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(creations[2][1]["argv"][4], str(tester_dir))
             self.assertIn("using handle 'guide' and role 'Guide'", creations[0][1]["argv"][-1])
             self.assertIn("Determine and report your exact active model according to the chorus skill when joining", creations[0][1]["argv"][-1])
+            self.assertIn("Follow the wake instructions in the join result.", creations[0][1]["argv"][-1])
+            self.assertNotIn("chorus watch", creations[0][1]["argv"][-1])
             self.assertIn("Shape the change with the user.", creations[0][1]["argv"][-1])
             self.assertIn("using handle 'builder' and role 'Builder'", creations[1][1]["argv"][-1])
             self.assertIn("Report model 'gpt-6.1-sol' when joining", creations[1][1]["argv"][-1])

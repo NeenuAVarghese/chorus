@@ -689,7 +689,6 @@ func formatJoinOutput(channels string, backlog unreadBatch) string {
 	if backlog.more {
 		out = append(out, "Call read for more unread messages.")
 	}
-	out = append(out, watchhint.Placement)
 	return strings.Join(out, "\n")
 }
 
@@ -704,7 +703,7 @@ func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *
 		return textResult(output)
 	}
 	if leases[agent] == 0 {
-		output += "\n! watch: " + watchhint.Rearm("chorus watch "+agent+" -wait 24h")
+		output += "\n! watch: " + watchhint.Instruction("chorus watch "+agent)
 	}
 	return textResult(output)
 }

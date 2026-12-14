@@ -383,7 +383,7 @@ func TestMCPProtocolAndValidationFlows(t *testing.T) {
 		"to":   "#auth",
 		"text": "posting while my watch is active",
 	})
-	if !strings.Contains(activeSendRaw, "Watch: chorus watch lead -wait 24h") {
+	if !strings.Contains(activeSendRaw, "Run `chorus watch lead` as a background command") {
 		t.Fatalf("expected the CLI hint during a blocking MCP read, got:\n%s", activeSendRaw)
 	}
 
@@ -400,7 +400,7 @@ func TestMCPProtocolAndValidationFlows(t *testing.T) {
 		"to":   "#auth",
 		"text": "posting after watch exited without re-arming",
 	})
-	if !strings.Contains(unarmedSendRaw, "Watch: chorus watch lead -wait 24h") {
+	if !strings.Contains(unarmedSendRaw, "Run `chorus watch lead` as a background command") {
 		t.Fatalf("expected send without active watch to include re-arm hint, got:\n%s", unarmedSendRaw)
 	}
 
@@ -790,9 +790,9 @@ func TestPaginationFilteringAndRetentionFlows(t *testing.T) {
 		"channels": []string{"#beta"},
 		"tail":     0,
 	})
-	wantJoinZero := "joined #beta (head #6)\nmembers: @late0, @reader, @writer\nKeep one watch running in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn."
+	wantJoinZero := "joined #beta (head #6)\nmembers: @late0, @reader, @writer"
 	if joinZero != wantJoinZero {
-		t.Fatalf("expected tail=0 join to return header, members, and wake line only, got:\n%s", joinZero)
+		t.Fatalf("expected tail=0 join to return header and members only, got:\n%s", joinZero)
 	}
 
 	lateTwo := c.newAgent(0, swarm, "late2")
@@ -1548,9 +1548,6 @@ func parseWireMessages(t *testing.T, raw string) []parsedMessage {
 			})
 			continue
 		}
-		if strings.HasPrefix(line, "Keep one watch running") {
-			continue
-		}
 		t.Fatalf("unrecognized Chorus message wire line: %q", line)
 	}
 	return out
@@ -1562,7 +1559,7 @@ func joinUnreadLines(t *testing.T, joined string) []string {
 	t.Helper()
 	_, unread, hasUnread := strings.Cut(joined, "\n--- unread ---\n")
 	require.True(t, hasUnread, "expected join to deliver unread messages")
-	unread, _, _ = strings.Cut(unread, "\nKeep one watch running")
+	unread, _, _ = strings.Cut(unread, "\n! watch:")
 	return strings.Split(unread, "\n")
 }
 
@@ -1771,7 +1768,7 @@ func (a *emulatedAgent) call(toolName string, args map[string]any) string {
 	return raw
 }
 
-// callWithWatchHint preserves the full MCP result for tests of watch placement.
+// callWithWatchHint preserves the full MCP result for tests of wake instructions.
 func (a *emulatedAgent) callWithWatchHint(toolName string, args map[string]any) string {
 	a.t.Helper()
 	args = a.withIdentity(toolName, args)

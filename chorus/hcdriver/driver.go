@@ -1,5 +1,5 @@
-// Package hcdriver observes local Chorus terminals and submits one reminder
-// when a watch stays missing after Chorus delivers work.
+// Package hcdriver observes local Chorus terminals and submits a reminder
+// when an agent owes a read and has no watch running.
 package hcdriver
 
 import (
@@ -39,12 +39,15 @@ type (
 		RefreshTerminalRegistration(ctx context.Context, swarm, handle string, observed Terminal) error
 	}
 
-	// Reminder describes when to check for a missing watch and whether an
-	// attempt already owns the gap. A zero Due means there is no gap to check.
+	// Reminder describes when the terminal can receive a prompt and whether
+	// an attempt already owns it. A zero Due means no reminder is pending.
 	Reminder struct {
 		Due   time.Time
 		Claim string
 		Gap   string
+		// Unread counts messages in unread signals. Zero denotes a post made
+		// without a watch to a terminal that reports no status.
+		Unread int
 	}
 
 	// Terminal holds the hc terminal facts that affect presence and wake-ups.
@@ -387,13 +390,13 @@ func (d *driver) sendWake(ctx context.Context, attempt *wakeAttempt, results cha
 // pasteReminder verifies the owner and uses Herdr's status guard when it is
 // available. Herdr checks drafts and dialogs for either submission.
 func (d *driver) pasteReminder(ctx context.Context, term Terminal, claim string) error {
-	if err := d.checkReminder(ctx, term, claim); err != nil {
+	state, err := d.checkReminder(ctx, term, claim)
+	if err != nil {
 		return err
 	}
 	handle := term.Labels[handleLabel]
-	message := "[Chorus] No Chorus watch is running. " + watchhint.Rearm("chorus watch "+handle+" -wait 24h")
 	guard := term.wakeGuard()
-	err := d.hc.Send(ctx, term.Address, guard, message)
+	err = d.hc.Send(ctx, term.Address, guard, reminderMessage(handle, state.Unread))
 	if guard != "done" || term.Turn == 0 || !errors.Is(err, ErrGuardUnsupported) {
 		return err
 	}
@@ -403,38 +406,51 @@ func (d *driver) pasteReminder(ctx context.Context, term Terminal, claim string)
 	// person submits between the check and the paste can still queue the
 	// reminder. Remove this path when supported Herdr versions enforce
 	// done at paste time (https://github.com/herdrdev/herdr-core/issues/154).
-	if err := d.checkReminder(ctx, term, claim); err != nil {
+	state, err = d.checkReminder(ctx, term, claim)
+	if err != nil {
 		return err
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("chorus.hc.completed_turn_compatibility_send", true))
-	return d.hc.Send(ctx, term.Address, "", message)
+	return d.hc.Send(ctx, term.Address, "", reminderMessage(handle, state.Unread))
 }
 
 // checkReminder verifies that the same program and turn still exist and that
 // the shared claim still needs a reminder. Any failure happens before paste.
-func (d *driver) checkReminder(ctx context.Context, term Terminal, claim string) error {
+func (d *driver) checkReminder(ctx context.Context, term Terminal, claim string) (Reminder, error) {
 	swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
 	terminals, err := d.bindings.hc.Terminals(ctx, false)
 	if err != nil {
-		return fmt.Errorf("%w: verify reminder terminal: %w", ErrWakeNotSubmitted, err)
+		return Reminder{}, fmt.Errorf("%w: verify reminder terminal: %w", ErrWakeNotSubmitted, err)
 	}
 	caller, peer := d.bindings.liveBinding(terminals, term.Address, swarm, handle)
 	if !caller || peer != "" {
-		return ErrStatusChanged
+		return Reminder{}, ErrStatusChanged
 	}
 	index := slices.IndexFunc(terminals, func(t Terminal) bool { return t.Address == term.Address })
 	current := terminals[index]
 	if !sameTerminalProgram(current, term) || !sameTerminalTurn(current, term) {
-		return ErrStatusChanged
+		return Reminder{}, ErrStatusChanged
 	}
 	state, err := d.watchReminder(ctx, term)
 	if err != nil {
-		return fmt.Errorf("%w: verify reminder claim: %w", ErrWakeNotSubmitted, err)
+		return Reminder{}, fmt.Errorf("%w: verify reminder claim: %w", ErrWakeNotSubmitted, err)
 	}
 	if state.Claim != claim || time.Now().Before(state.Due) {
-		return ErrStatusChanged
+		return Reminder{}, ErrStatusChanged
 	}
-	return nil
+	return state, nil
+}
+
+// reminderMessage tells the agent which wake condition Chorus observed.
+func reminderMessage(handle string, unread int) string {
+	switch unread {
+	case 0:
+		return "[Chorus] No Chorus watch is running. " + watchhint.Instruction("chorus watch "+handle)
+	case 1:
+		return "[Chorus] 1 new message: call read"
+	default:
+		return fmt.Sprintf("[Chorus] %d new messages: call read", unread)
+	}
 }
 
 // finishWake makes another attempt possible only after a proven refusal.

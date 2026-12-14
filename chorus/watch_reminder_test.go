@@ -12,6 +12,7 @@ import (
 	"github.com/goadesign/chorus/chorus"
 	genwatchclient "github.com/goadesign/chorus/gen/http/watch/client"
 	genwatch "github.com/goadesign/chorus/gen/watch"
+	"github.com/goadesign/chorus/internal/watchhint"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	goahttp "goa.design/goa/v3/http"
@@ -69,8 +70,8 @@ func TestWatchReplacementOwnsLease(t *testing.T) {
 	require.True(t, view.Agents[0].Watching, "the stale close did not release the replacement")
 	require.NoError(t, <-replacement)
 
-	// This message is already saved when the watch starts. Its signal takes
-	// the place of the previous missing-watch obligation.
+	// A read before confirmation leaves no outstanding signal. Replaying the
+	// old confirmation after a replacement has run cannot reopen the debt.
 	leader.send(target, "First signal.", 0)
 	payload := &genwatch.CollectPayload{Agent: agent, WaitSec: 1, MentionsOnly: true, Limit: 20}
 	raw, err := first.Collect()(ctx, payload)
@@ -82,20 +83,20 @@ func TestWatchReplacementOwnsLease(t *testing.T) {
 	confirmation := &genwatch.ConfirmPayload{Agent: agent, Confirmation: delivery.Confirmation}
 	_, err = first.Confirm()(ctx, confirmation)
 	require.NoError(t, err)
-	record, err := c.rdb.HGetAll(ctx, key).Result()
+	state, err := primary.svc.WatchReminder(ctx, swarm, agent, true)
 	require.NoError(t, err)
-	assert.Contains(t, record, target, "a printed signal still owes a rearm after its read")
+	assert.True(t, state.Due.IsZero(), "reading before confirmation satisfies the signal")
 	_, err = second.Collect()(ctx, payload)
 	require.NoError(t, err)
 	_, err = first.Confirm()(ctx, confirmation)
 	require.NoError(t, err)
-	record, err = c.rdb.HGetAll(ctx, key).Result()
+	state, err = secondary.svc.WatchReminder(ctx, swarm, agent, true)
 	require.NoError(t, err)
-	assert.NotContains(t, record, target, "the old confirmation cannot reopen a closed gap")
+	assert.True(t, state.Due.IsZero(), "the old confirmation cannot reopen the signal")
 }
 
-// TestReadAndRearmClosesReminder proves that read alone does not close a gap,
-// while a real watch on any replica does. Both posting APIs use the same rule.
+// TestReadAndRearmClosesReminder proves that an unreported terminal clears
+// a missing-watch reminder by running a real watch on any replica.
 func TestReadAndRearmClosesReminder(t *testing.T) {
 	c := newTestCluster(t, 2, nil)
 	const swarm, channel, agent = "watch-rearm", "#work", "builder"
@@ -103,14 +104,14 @@ func TestReadAndRearmClosesReminder(t *testing.T) {
 	writer, worker := c.newAgent(0, swarm, "lead"), c.newAgent(1, swarm, agent)
 	join := map[string]any{"channels": []string{channel}}
 	writer.call("join", join)
-	order := "After a signal, call read, restart the watch at once, then act. Watch: chorus watch builder -wait 24h"
+	order := watchhint.Instruction("chorus watch builder")
 	assert.Contains(t, worker.callWithWatchHint("join", join), order)
 	assert.Equal(t, "none\n! watch: "+order, worker.callWithWatchHint("read", nil))
 	assert.Contains(t, worker.callWithWatchHint("send", map[string]any{"to": channel, "text": "Ready."}), order)
 
 	ctx := t.Context()
 	state := func() time.Time {
-		r, err := primary.svc.WatchReminder(ctx, swarm, agent, true)
+		r, err := primary.svc.WatchReminder(ctx, swarm, agent, false)
 		require.NoError(t, err)
 		return r.Due
 	}
@@ -121,7 +122,7 @@ func TestReadAndRearmClosesReminder(t *testing.T) {
 	require.WithinDuration(t, time.Now().Add(30*time.Second), before, time.Second)
 	assert.Contains(t, worker.call("read", nil), "Start the work.")
 	require.WithinDuration(t, before, state(), 100*time.Millisecond, "read did not satisfy the watch obligation")
-	claim, err := secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	claim, err := secondary.svc.ClaimWatchReminder(ctx, swarm, agent, false)
 	require.NoError(t, err)
 	require.Empty(t, claim, "the 30-second deadline has not arrived")
 
@@ -213,7 +214,7 @@ func TestUnreportedTerminalReminderNeedsUnwatchedPost(t *testing.T) {
 
 	reported, err := primary.svc.WatchReminder(ctx, swarm, agent, true)
 	require.NoError(t, err)
-	require.False(t, reported.Due.IsZero())
+	require.WithinDuration(t, time.Now().Add(2*time.Minute), reported.Due, time.Second)
 	unreported, err := primary.svc.WatchReminder(ctx, swarm, agent, false)
 	require.NoError(t, err)
 	assert.True(t, unreported.Due.IsZero(), "a publication while watching cannot schedule input")
@@ -262,7 +263,7 @@ func TestUnreportedTerminalReminderNeedsUnwatchedPost(t *testing.T) {
 	claim, err = primary.svc.ClaimWatchReminder(ctx, swarm, agent, false)
 	require.NoError(t, err)
 	require.NotEmpty(t, claim)
-	duplicate, err := secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	duplicate, err := secondary.svc.ClaimWatchReminder(ctx, swarm, agent, false)
 	require.NoError(t, err)
 	assert.Empty(t, duplicate, "both terminal kinds share the same reservation")
 
@@ -289,42 +290,57 @@ func TestReadReturnsSavedWorkWhenWatchStatusFails(t *testing.T) {
 	assert.Contains(t, result, "! watch status unavailable")
 }
 
-// TestWatchReminderClaimExpiresAndClears uses Redis time to put the same
-// addressed obligation on either side of its deadline. It models a process
-// lost without cleanup by aging its saved lease, then checks leave and rejoin.
+// TestWatchReminderClaimExpiresAndClears advances the clock past a confirmed
+// signal's deadline and checks its claim across leave and expiration.
 func TestWatchReminderClaimExpiresAndClears(t *testing.T) {
-	c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+	c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(3 * time.Minute)})
 	const swarm, channel, agent = "watch-gap", "#work", "builder"
 	primary, secondary := c.replicas[0], c.replicas[1]
 	writer, worker := c.newAgent(0, swarm, "lead"), c.newAgent(1, swarm, agent)
 	join := map[string]any{"channels": []string{channel, "#other"}}
 	writer.call("join", join)
 	worker.call("join", join)
-	writer.send(channel, "@builder start.", 0)
-	assert.Contains(t, worker.call("read", nil), "start.")
 	ctx := t.Context()
-	key := "chorus:" + swarm + ":watch:" + agent
-	entry, err := c.rdb.HGet(ctx, key, channel).Result()
+	server := primary.httpServer
+	base, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	_, sequence, ok := strings.Cut(entry, ":")
-	require.True(t, ok)
-	now, err := c.rdb.Time(ctx).Result()
-	require.NoError(t, err)
-	// This addressed message arrived during the lease. Its deadline is
-	// 30 seconds from the lease's last known end, including after a crash.
-	require.NoError(t, c.rdb.HSet(ctx, key, channel, "0:"+sequence, "owner", "dead-watch", "until", now.Add(-29*time.Second).UnixMilli()).Err())
+	watch := genwatchclient.NewClient(
+		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
+	)
+	signal := func(target string) {
+		t.Helper()
+		writer.send(target, "@builder new work.", 0)
+		raw, err := watch.Collect()(ctx, &genwatch.CollectPayload{
+			Agent: agent, From: &target, Limit: 20, MentionsOnly: true,
+		})
+		require.NoError(t, err)
+		delivery, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
+		require.True(t, ok)
+		_, err = watch.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: agent, Confirmation: delivery.Confirmation})
+		require.NoError(t, err)
+	}
+	signal(channel)
+	c.advanceClock(119 * time.Second)
 	claim, err := primary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
 	require.NoError(t, err)
-	require.Empty(t, claim, "29 seconds after the watch ended")
-	now, err = c.rdb.Time(ctx).Result()
-	require.NoError(t, err)
-	require.NoError(t, c.rdb.HSet(ctx, key, "until", now.Add(-30*time.Second).UnixMilli()).Err())
+	require.Empty(t, claim, "119 seconds after signalling")
+	c.advanceClock(time.Second)
 	claim, err = secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
 	require.NoError(t, err)
-	require.NotEmpty(t, claim, "30 seconds after the watch ended")
+	require.NotEmpty(t, claim, "120 seconds after signalling")
 	duplicate, err := primary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
 	require.NoError(t, err)
 	require.Empty(t, duplicate, "the other replica cannot submit a second reminder")
+	// Starting a new watch can signal the same unread message. The first
+	// claim still owns that read position after the replacement exits.
+	replacementTarget := channel
+	_, err = watch.Collect()(ctx, &genwatch.CollectPayload{
+		Agent: agent, From: &replacementTarget, WaitSec: 1, Limit: 20, MentionsOnly: true,
+	})
+	require.NoError(t, err)
+	duplicate, err = primary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	require.Empty(t, duplicate, "starting another watch did not reopen the read")
 
 	worker.call("leave", map[string]any{"channels": []string{channel}})
 	r, err := primary.svc.WatchReminder(ctx, swarm, agent, true)
@@ -332,14 +348,13 @@ func TestWatchReminderClaimExpiresAndClears(t *testing.T) {
 	require.Empty(t, r.Claim)
 	require.True(t, r.Due.IsZero(), "leaving the addressed channel cancels the reminder")
 	worker.call("join", join)
-	writer.send("#other", "@builder follow up.", 0)
-	require.Contains(t, worker.call("read", nil), "follow up.")
-	c.advanceClock(3 * time.Minute)
+	signal("#other")
+	c.advanceClock(4 * time.Minute)
 	r, err = primary.svc.WatchReminder(ctx, swarm, agent, true)
 	require.NoError(t, err)
 	require.True(t, r.Due.IsZero(), "an expired registration cannot receive a reminder")
 	res := worker.callWithWatchHint("join", join)
-	assert.Contains(t, res, fmt.Sprintf("chorus watch %s -wait 24h", agent))
+	assert.Contains(t, res, "Run `chorus watch builder` as a background command")
 	r, err = primary.svc.WatchReminder(ctx, swarm, agent, true)
 	require.NoError(t, err)
 	require.True(t, r.Due.IsZero(), "rejoin leaves the expired gap behind")

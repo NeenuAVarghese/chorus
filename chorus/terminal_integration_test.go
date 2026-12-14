@@ -52,6 +52,101 @@ type pausedTerminalLookup struct {
 	resume  chan struct{}
 }
 
+// TestIdleTerminalReadsSignalAfterWatchEnds leaves a printed signal unread
+// and verifies Chorus only types the reminder once no watch is running.
+func TestIdleTerminalReadsSignalAfterWatchEnds(t *testing.T) {
+	const swarm, agent = "idle-signal", "builder"
+	ctx := t.Context()
+	term := testAgentTerminal("t1", 73)
+	term.Status = &hcdriver.Status{State: "idle"}
+	hc := &presenceTerminals{
+		terminalInventory: &terminalInventory{records: map[string]hcdriver.Terminal{term.Address: term}},
+		pastes:            make(chan string, 2),
+	}
+	bindings := hcdriver.NewBindings(hc, "zsh", func(int) bool { return true }, unverifiedProcessIdentity)
+	c := newTestCluster(t, 2, []chorus.Option{chorus.WithTerminalBindings(bindings)})
+	primary, secondary := c.replicas[0], c.replicas[1]
+	server := primary.httpServer
+	server.Client().Transport = claimedTerminalTransport{
+		RoundTripper: server.Client().Transport,
+		address:      term.Address,
+	}
+	worker, writer := c.newAgent(0, swarm, agent), c.newAgent(1, swarm, "lead")
+	join := map[string]any{"channels": []string{"#work", "#other"}}
+	worker.call("join", join)
+	writer.call("join", join)
+	writer.send("#work", "@builder Start the work.", 0)
+
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	watch := genwatchclient.NewClient(
+		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
+	)
+	raw, err := watch.Collect()(ctx, &genwatch.CollectPayload{
+		Agent: agent, MentionsOnly: true, Limit: 20, WaitSec: 1,
+	})
+	require.NoError(t, err)
+	delivery, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
+	require.True(t, ok)
+	_, err = watch.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: agent, Confirmation: delivery.Confirmation})
+	require.NoError(t, err)
+
+	// A new watch on another channel owns the live lease, while the first
+	// signal still points to a message in #work that the client has not read.
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	watchDone := make(chan error, 1)
+	other := "#other"
+	go func() {
+		defer close(watchDone)
+		_, err := watch.Collect()(watchCtx, &genwatch.CollectPayload{
+			Agent: agent, From: &other, MentionsOnly: true, Limit: 20, WaitSec: 10,
+		})
+		watchDone <- err
+	}()
+	t.Cleanup(func() { stopWatch(); <-watchDone })
+	key := "chorus:" + swarm + ":watch:" + agent
+	require.Eventually(t, func() bool {
+		until, err := c.rdb.HGet(ctx, key, "until").Int64()
+		return err == nil && until > time.Now().UnixMilli()
+	}, time.Second, 10*time.Millisecond)
+	c.advanceClock(119 * time.Second)
+	claim, err := secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	assert.Empty(t, claim, "the unread signal is inside the two-minute window")
+	c.advanceClock(time.Second)
+	claim, err = secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	assert.Empty(t, claim, "an active watch prevents claiming an old unread signal")
+	state, err := secondary.svc.WatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	assert.True(t, state.Due.IsZero() || state.Due.After(time.Now()), "an active watch cannot be due for a reminder")
+
+	driverCtx, stopDriver := context.WithCancel(ctx)
+	driverDone := make(chan struct{})
+	go func() {
+		defer close(driverDone)
+		hcdriver.Run(driverCtx, hc, primary.svc, bindings, 5*time.Minute)
+	}()
+	t.Cleanup(func() { stopDriver(); <-driverDone })
+	require.Eventually(t, func() bool { return hc.lists.Load() >= 2 }, time.Second, 10*time.Millisecond)
+	assert.Empty(t, hc.pastes, "Herdr received no input during the running watch")
+	stopWatch()
+	<-watchDone
+	select {
+	case prompt := <-hc.pastes:
+		assert.Contains(t, prompt, "[Chorus] 1 new message: call read")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the idle terminal did not receive a reminder for its unread signal")
+	}
+	claim, err = secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	assert.Empty(t, claim, "the other server cannot claim the same unread signal")
+	assert.Contains(t, worker.call("read", nil), "Start the work.")
+	state, err = secondary.svc.WatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	assert.True(t, state.Due.IsZero(), "reading satisfies the reminder")
+}
+
 // unverifiedProcessIdentity models a system that can check a PID but cannot
 // verify its process start time.
 func unverifiedProcessIdentity(int) string { return "" }
@@ -107,15 +202,6 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	require.Equal(t, "73", current.Labels["chorus.bound"])
 	require.Equal(t, "73:agent-start", current.Labels["chorus.process-start"])
 	require.Nil(t, current.Status)
-
-	// Age the reported-status obligation to make any erroneous reminder
-	// immediately visible while the unreported child is still running.
-	key := "chorus:" + swarm + ":watch:" + agent
-	entry, err := c.rdb.HGet(ctx, key, channel).Result()
-	require.NoError(t, err)
-	_, sequence, ok := strings.Cut(entry, ":")
-	require.True(t, ok)
-	require.NoError(t, c.rdb.HSet(ctx, key, channel, "1:"+sequence).Err())
 
 	c.advanceClock(time.Second)
 	driverCtx, cancel := context.WithCancel(ctx)
@@ -186,8 +272,7 @@ func TestAssignedTerminalCanReplaceItsWatch(t *testing.T) {
 	join := map[string]any{"channels": []string{"#work"}}
 	peer.call("join", join)
 	client.Transport = claimedTerminalTransport{RoundTripper: underlying, address: "t1"}
-	assert.Contains(t, api.call("join", join),
-		"Keep one watch running in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn.")
+	assert.Contains(t, api.callWithWatchHint("join", join), "Run `chorus watch api` as a background command")
 	base, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	collect := func(address string) goa.Endpoint {
@@ -561,12 +646,12 @@ func TestTerminalClaimsFollowMCPMembership(t *testing.T) {
 	api := cluster.newAgent(0, swarm, "api")
 	join := map[string]any{"channels": []string{"#work", "#other"}}
 	selectTerminal("t1")
-	result := api.call("join", join)
+	result := api.callWithWatchHint("join", join)
 	assert.Contains(t, result, "joined #work")
-	assert.Contains(t, result, "Keep one watch running")
+	assert.Contains(t, result, "Run `chorus watch api` as a background command")
 	assert.Equal(t, map[string]string{"chorus.swarm": swarm, "chorus.handle": "api", "chorus.bound": "11"}, labels("t1"))
 	send := map[string]any{"to": "#work", "text": "ready"}
-	assert.Contains(t, api.call("send", send), "Watch: chorus watch api -wait 24h")
+	assert.Contains(t, api.call("send", send), "Run `chorus watch api` as a background command")
 
 	// The shared watch fact stays available when Herdr cannot read the terminal.
 	inventory.mu.Lock()
@@ -574,7 +659,7 @@ func TestTerminalClaimsFollowMCPMembership(t *testing.T) {
 	inventory.mu.Unlock()
 	duringOutage := api.call("send", send)
 	assert.Contains(t, duringOutage, "sent #work#2")
-	assert.Contains(t, duringOutage, "Watch: chorus watch api -wait 24h")
+	assert.Contains(t, duringOutage, "Run `chorus watch api` as a background command")
 	inventory.mu.Lock()
 	inventory.unavailable = false
 	inventory.mu.Unlock()
@@ -582,8 +667,8 @@ func TestTerminalClaimsFollowMCPMembership(t *testing.T) {
 	// An attached client can have an inherited address that Herdr no longer
 	// recognizes. It must not get wake instructions for the owner in t1.
 	selectTerminal("t9")
-	assert.Contains(t, api.call("join", join), "Keep one watch running")
-	assert.Contains(t, api.call("send", send), "Watch: chorus watch api -wait 24h")
+	assert.Contains(t, api.callWithWatchHint("join", join), "Run `chorus watch api` as a background command")
+	assert.Contains(t, api.call("send", send), "Run `chorus watch api` as a background command")
 	assert.Equal(t, "api", labels("t1")["chorus.handle"])
 
 	selectTerminal("t2")

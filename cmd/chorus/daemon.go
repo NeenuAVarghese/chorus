@@ -277,7 +277,7 @@ func runUI(args []string, out io.Writer, open func(string) error) error {
 }
 
 // runWatch blocks until unread Chorus messages arrive for the specified agent
-// (consuming zero LLM tokens while waiting in a background shell or hook),
+// (consuming zero LLM tokens while waiting as a background command or hook),
 // writes the unread wire lines to out, and exits 0. When no matching messages
 // arrive before -wait elapses, a blocking runWatch prints how to rearm.
 func runWatch(args []string, out io.Writer) error {
@@ -344,7 +344,7 @@ func runWatch(args []string, out io.Writer) error {
 			rearmAddr = addr
 		}
 	})
-	rearm := "! watch: " + watchhint.Rearm(formatWatchRearmCommand(agent, from, rearmAddr, wait, limit, mentionsOnly))
+	rearm := "! watch: " + watchhint.Instruction(formatWatchRearmCommand(agent, from, rearmAddr, wait, limit, mentionsOnly))
 
 	// A broken stdout pipe still reports EPIPE. A broken HTTP connection can
 	// also send SIGPIPE and must go through the normal reconnect path.
@@ -487,15 +487,17 @@ func formatWatchRearmCommand(
 		b.WriteString(" -limit ")
 		b.WriteString(strconv.Itoa(limit))
 	}
-	waitStr := wait.String()
-	if wait >= time.Minute && wait%time.Minute == 0 {
-		waitStr = strings.TrimSuffix(waitStr, "0s")
+	if wait != defaultWatchWait {
+		waitStr := wait.String()
+		if wait >= time.Minute && wait%time.Minute == 0 {
+			waitStr = strings.TrimSuffix(waitStr, "0s")
+		}
+		if wait >= time.Hour && wait%time.Hour == 0 {
+			waitStr = strings.TrimSuffix(waitStr, "0m")
+		}
+		b.WriteString(" -wait ")
+		b.WriteString(waitStr)
 	}
-	if wait >= time.Hour && wait%time.Hour == 0 {
-		waitStr = strings.TrimSuffix(waitStr, "0m")
-	}
-	b.WriteString(" -wait ")
-	b.WriteString(waitStr)
 	return b.String()
 }
 

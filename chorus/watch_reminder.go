@@ -11,8 +11,8 @@ import (
 )
 
 // WatchReminder reports when a labeled agent is due to receive one reminder.
-// A program that reports status may also be reminded after a watch signals.
-// A saved claim still belongs to the driver until Chorus sees a rearm or leave.
+// A program that reports status waits for an unread signal. Without status,
+// a post that arrived without a watch can qualify for a reminder instead.
 func (s *Service) WatchReminder(
 	ctx context.Context, swarm, handle string, reportsStatus bool,
 ) (hcdriver.Reminder, error) {
@@ -20,10 +20,15 @@ func (s *Service) WatchReminder(
 	if err != nil || state.deadline.IsZero() {
 		return hcdriver.Reminder{}, err
 	}
+	claim := state.claim
+	if state.staleClaim {
+		claim = ""
+	}
 	return hcdriver.Reminder{
-		Due:   time.Now().Add(state.deadline.Sub(state.now)),
-		Claim: state.claim,
-		Gap:   state.gap,
+		Due:    time.Now().Add(state.deadline.Sub(state.now)),
+		Claim:  claim,
+		Gap:    state.gap,
+		Unread: state.unread,
 	}, nil
 }
 
@@ -33,11 +38,15 @@ func (s *Service) ClaimWatchReminder(
 	ctx context.Context, swarm, handle string, reportsStatus bool,
 ) (string, error) {
 	sw, state, err := s.watchReminderState(ctx, swarm, handle, reportsStatus)
-	if err != nil || state.remaining > 0 || state.field == "" || state.now.Before(state.deadline) {
+	if err != nil || state.remaining > 0 || state.deadline.IsZero() || state.now.Before(state.deadline) ||
+		state.claim != "" && !state.staleClaim {
 		return "", err
 	}
 	claim := uuid.NewString()
-	ok, err := sw.changeWatch(ctx, handle, "claim", state.field, state.obligation, claim)
+	if state.unread > 0 {
+		claim = state.gap + "|" + claim
+	}
+	ok, err := sw.changeWatch(ctx, handle, "claim", state.field, state.obligation, claim, state.claim)
 	if err != nil || !ok {
 		return "", err
 	}
