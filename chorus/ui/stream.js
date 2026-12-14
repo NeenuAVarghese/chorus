@@ -3440,7 +3440,7 @@
     if (agent.wake_problem === "no_wake_route") {
       nodes.push(element("p", "agent-wake-help",
         "Its messages wait until it reads. Start ",
-        element("code", "", `chorus watch ${agent.handle} -wait 24h`),
+        element("code", "", `chorus watch ${agent.handle}`),
         " in the agent’s session."
       ));
     }

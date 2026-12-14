@@ -23,8 +23,8 @@ type (
 		token string
 	}
 
-	// watchReachability is a snapshot of a wait and the earliest committed
-	// conversation that requires a watcher.
+	// watchReachability gives the earliest reminder deadline and the shared
+	// claim as observed with the watch lease.
 	watchReachability struct {
 		remaining  time.Duration
 		deadline   time.Time
@@ -32,7 +32,9 @@ type (
 		field      string
 		obligation string
 		claim      string
+		staleClaim bool
 		gap        string
+		unread     int
 	}
 )
 
@@ -46,6 +48,8 @@ const (
 	watchGrace = 30 * time.Second
 	// unwatchedPrefix selects the deadlines created by a post with no watch.
 	unwatchedPrefix = "unwatched:"
+	// signalClaimPrefix distinguishes a claim made for an unread watch signal.
+	signalClaimPrefix = "signal:"
 )
 
 // watchStateSource updates leases and reminder obligations together.
@@ -125,8 +129,9 @@ func (s *swarmHandle) observeWatches(ctx context.Context) (*redis.PubSub, error)
 	return sub, nil
 }
 
-// observeWatch reads the shared clock, lease and committed obligations.
-// Programs without status only use deadlines created while no watch was running.
+// observeWatch reads the shared clock, lease and reminder deadlines. A program
+// that reports status owes a read after a signal. Programs without status
+// only use deadlines created by messages that arrived without a watch.
 func (s *swarmHandle) observeWatch(
 	ctx context.Context, agent string, reportsStatus bool,
 ) (watchReachability, error) {
@@ -147,25 +152,33 @@ func (s *swarmHandle) observeWatch(
 		claim:     raw["claim"],
 		gap:       raw["gap"],
 	}
+	if reportsStatus || strings.HasPrefix(status.claim, signalClaimPrefix) {
+		s.readSignalReminders(agent, reportsStatus, &status)
+	}
+	if reportsStatus {
+		// A disconnected watcher may leave a live lease without a close
+		// event. Check again at lease expiry if it still blocks the reminder.
+		if status.remaining > 0 && !status.deadline.IsZero() && until.After(status.deadline) {
+			status.deadline = until
+		}
+		return status, nil
+	}
+
 	for field, entry := range raw {
 		target, unwatched := strings.CutPrefix(field, unwatchedPrefix)
-		if unwatched == reportsStatus {
+		if !unwatched {
 			continue
 		}
 		if !strings.HasPrefix(target, "@") && !strings.HasPrefix(target, "#") {
 			continue
 		}
-		deadlineAndSequence := entry
-		if unwatched {
-			// The channel may have been recreated after an older server
-			// removed the general entry and left this one behind.
-			post, general, found := strings.Cut(entry, "|")
-			if !found || general != raw[target] {
-				continue
-			}
-			deadlineAndSequence = post
+		// The channel may have been recreated after an older server
+		// removed the general entry and left this one behind.
+		post, general, found := strings.Cut(entry, "|")
+		if !found || general != raw[target] {
+			continue
 		}
-		due, sequence, _ := strings.Cut(deadlineAndSequence, ":")
+		due, sequence, _ := strings.Cut(post, ":")
 		head, _ := s.state.Get(headMapKey(target))
 		if parseSeq(head) < parseSeq(sequence) {
 			continue
@@ -174,9 +187,6 @@ func (s *swarmHandle) observeWatch(
 		if err != nil {
 			return watchReachability{}, err
 		}
-		if deadline.IsZero() {
-			deadline = until.Add(watchGrace)
-		}
 		if status.deadline.IsZero() || deadline.Before(status.deadline) {
 			status.deadline, status.field, status.obligation = deadline, field, entry
 		}
@@ -184,8 +194,49 @@ func (s *swarmHandle) observeWatch(
 	return status, nil
 }
 
-// armReminder records an addressed publication while the target lease still
-// holds. Only registered agents who receive the post become eligible.
+// readSignalReminders uses the same deadline as who, send, and the dashboard.
+// The first unread signal and the cursor at that signal identify one episode
+// across further signals, watcher restarts, and different Chorus replicas.
+func (s *swarmHandle) readSignalReminders(agent string, reportsStatus bool, status *watchReachability) {
+	claimGap, _, _ := strings.Cut(status.claim, "|")
+	status.staleClaim = strings.HasPrefix(claimGap, signalClaimPrefix)
+	now := s.clock()
+	for _, target := range s.readTargets(agent, "") {
+		raw, _ := s.state.Get(announcedMapKey(agent, target))
+		cursor, _ := s.state.Get(cursorMapKey(agent, target))
+		head, _ := s.state.Get(headMapKey(target))
+		announcement, read, headSeq := parseWatchAnnouncement(raw), parseSeq(cursor), parseSeq(head)
+		due := unreadSignalDeadline(announcement, read, headSeq)
+		if due.IsZero() {
+			continue
+		}
+		gap := fmt.Sprintf("%s%s:%d:%d", signalClaimPrefix, target, announcement.signalledAt.Unix(), read)
+		if gap == claimGap {
+			status.staleClaim = false
+		}
+		if reportsStatus {
+			status.unread += min(announcement.sequence, headSeq) - read
+			deadline := status.now.Add(due.Sub(now))
+			if status.deadline.IsZero() || deadline.Before(status.deadline) ||
+				deadline.Equal(status.deadline) && gap < status.gap {
+				status.deadline, status.gap = deadline, gap
+			}
+		}
+	}
+}
+
+// unreadSignalDeadline returns when an unchanged read position after a
+// confirmed watch signal becomes overdue. A read supersedes the old signal.
+func unreadSignalDeadline(announcement watchAnnouncement, read, head int) time.Time {
+	if announcement.sequence <= read || head <= read || announcement.signalledAt.IsZero() ||
+		announcement.readAtSignal != read {
+		return time.Time{}
+	}
+	return announcement.signalledAt.Add(signalledNotReadingAfter)
+}
+
+// armReminder records an addressed publication for clients without reported
+// status while the target lease still holds. Only reachable recipients qualify.
 func (s *swarmHandle) armReminder(
 	ctx context.Context, sender, target string, sequence int, addressed []string,
 ) error {
@@ -227,7 +278,7 @@ func (s *swarmHandle) armReminder(
 // changeWatch applies one owner-checked transition and reports whether it took effect.
 func (s *swarmHandle) changeWatch(ctx context.Context, agent, operation string, args ...any) (bool, error) {
 	params := append([]any{operation, WatchLeaseTime.Milliseconds(), watchGrace.Milliseconds(),
-		min(s.swarmTTL, s.onlineWindow+WatchLeaseTime+watchGrace).Milliseconds()}, args...)
+		min(s.swarmTTL, s.onlineWindow+WatchLeaseTime+watchGrace).Milliseconds(), s.swarmTTL.Milliseconds()}, args...)
 	changed, err := changeWatchState.Run(ctx, s.rdb, []string{s.watchKey(agent), s.watchEvents()}, params...).Bool()
 	if err != nil {
 		return false, fmt.Errorf("%s watch state for %q in swarm %q: %w", operation, agent, s.name, err)

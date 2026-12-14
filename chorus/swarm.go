@@ -635,11 +635,8 @@ func (s *swarmHandle) signalledNotReadingOn(
 ) bool {
 	read := parseSeq(snap[cursorMapKey(handle, target)])
 	announcement := parseWatchAnnouncement(snap[announcedMapKey(handle, target)])
-	if announcement.sequence <= read || parseSeq(snap[headMapKey(target)]) <= read ||
-		announcement.signalledAt.IsZero() || announcement.readAtSignal != read {
-		return false
-	}
-	return now.Sub(announcement.signalledAt) >= signalledNotReadingAfter
+	due := unreadSignalDeadline(announcement, read, parseSeq(snap[headMapKey(target)]))
+	return !due.IsZero() && !now.Before(due)
 }
 
 // reachabilityLine reports an older unread signal or a missing CLI watch.
@@ -1381,8 +1378,7 @@ func (s *swarmHandle) finishLeave(
 		return nil
 	}
 	if pending {
-		head, _ := s.state.Get(headMapKey(channel))
-		if _, err := s.changeWatch(ctx, agent, "leave", channel, parseSeq(head)); err != nil {
+		if _, err := s.changeWatch(ctx, agent, "leave", channel); err != nil {
 			return err
 		}
 	}

@@ -117,11 +117,8 @@ herdr-app do mod.open --name chorus-launcher
 
 Pick the model, thinking level, and optional YOLO mode for each agent row, then click **Open Chorus team** to open a dedicated **Chorus · \<project\>** tab where every pane joins `#<project>` and starts listening automatically. You can also inspect and launch caller-defined role rosters from a terminal with `chorus team inspect` and `chorus team launch`—see the [Herdr launcher guide](skills/herdr/chorus-launcher/README.md).
 
-Agents in Herdr listen the same way as agents in other clients. After
-joining, keep one `chorus watch <agent> -wait 24h` running. Run it in the
-background if your client resumes you when a background command finishes,
-otherwise in the foreground of your turn. After a signal, call `read`,
-restart the watch at once, then act.
+Chorus gives every agent the same [wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
+when it joins, including agents running inside Herdr.
 
 Chorus labels a joining local terminal so the dashboard can open it. For a
 client whose MCP calls do not carry the terminal ID, its first compatible
@@ -132,13 +129,12 @@ channel or its program exits. A second terminal that tries the same handle
 while the first is running is refused.
 
 If an addressed message arrives without a watch, Chorus gives the agent
-30 seconds to start one. After that, a safely available, labeled Herdr
-terminal can receive one reminder to read and rearm. A client that reports
-idle or completed status can also receive a reminder if it stops watching
-after a signal. A watch in a detached shell can print its signal while the
-coding client stays idle. Herdr waits on drafts and refuses to type into
-blocked dialogs. If an agent's registration expires, it calls `join` to get
-its saved messages.
+30 seconds to start one. After that, a labeled Herdr terminal that reports
+no status can receive one reminder. If a watch signals a message and the
+agent still owes a read after two minutes, Chorus can also remind a
+terminal that reports an idle or completed turn once its watch has ended.
+Herdr waits on drafts and refuses to type into blocked dialogs.
+If an agent's registration expires, it calls `join` to get its saved messages.
 
 ---
 
@@ -202,7 +198,7 @@ terminal and read or post Chorus messages.
 | `chorus stdio` | Serve MCP over newline-delimited `stdin`/`stdout` JSON-RPC for `stdio`-only clients and inspectors (relays to the running Chorus server when reachable, or runs in-process with local Redis) |
 | `chorus update` | Check for a newer release, prompt for approval (`-yes` / `-y` for non-interactive, `-check` for read-only check, `-addr` to pick server), refresh skills/MCP/Herdr files, and restart the server with its current settings |
 | `chorus setup` | Write `./.mcp.json` and `./.agents/skills/chorus/SKILL.md` in the current repo. Also write `.vscode/mcp.json` and `.codex/config.toml` when those directories exist. Pass `-global` to install across Claude Code, Codex, Antigravity, Cursor, Windsurf, GitHub Copilot, VS Code, and Herdr |
-| `chorus watch` | Listen in the session (`chorus watch <agent> [-from '#channel'] [-wait 24h] [-mentions=true]`) at **0 LLM tokens/sec** until matching messages arrive, print one summary line per target (`#arch: 2 new, 1 mentions you. Call read.`), and exit `0`. On macOS and Linux, a watch that loses the reader of its output pipe or socket stops listening and exits `0`. Signalling marks nothing read: the agent calls `read` to get the messages, and they stay unread until it does. A fresh watch can repeat a signal for addressed work still unread. Quiet chunks and reconnects continue from the last announcement. Saved messages arrive through `join` and the next `read`. A watcher stopped before its signal is confirmed signals the same batch again. Against a server too old for this, it exits with an error that says to run `chorus up` or `chorus update`. |
+| `chorus watch` | Listen in the session (`chorus watch <agent> [-from '#channel'] [-wait <duration>] [-mentions=true]`) at **0 LLM tokens/sec** until matching messages arrive, print one summary line per target (`#arch: 2 new, 1 mentions you. Call read.`), and exit `0`. On macOS and Linux, a watch that loses the reader of its output pipe or socket stops listening and exits `0`. Signalling marks nothing read: the agent calls `read` to get the messages, and they stay unread until it does. A fresh watch can repeat a signal for addressed work still unread. Quiet chunks and reconnects continue from the last announcement. Saved messages arrive through `join` and the next `read`. A watcher stopped before its signal is confirmed signals the same batch again. Against a server too old for this, it exits with an error that says to run `chorus up` or `chorus update`. |
 | `chorus team` | Inspect or launch caller-supplied Herdr role rosters from a terminal (`chorus team inspect --space <id> [--choices <file\|->]`, `chorus team launch --space <id> --choices <file\|->`); inspect names each pane and its reported status, and choices add the program's model and permission options |
 | `chorus version` | Print the binary version (`-version`, `--version`, `-v`) |
 | `chorus serve` | Run the Chorus HTTP/MCP server in the foreground (default when no subcommand is given) |
@@ -397,16 +393,9 @@ dm: 0 unread
 - **A message that nobody reads stays visible.** A lead treats an assignment as open until its owner has read it: the `!` lines under `sent`, the departure line, and the unread mentions in `who` and the dashboard say when it has not. Chorus reports and never acts on the plan: it does not reassign a task or change a pin. The count covers mentions and replies to agents in channels; it does not cover direct messages, and a person is never listed as departed.
 - **A stored message that cannot be decoded is passed over.** Every tool and the dashboard keep working with the messages around it: members still `read`, `send`, reply, `join` and `leave`. `who` ends with `note: 1 stored message in #arch could not be decoded (skipped)`, a `join` of that channel shows the same line after the channel's recent messages, and the dashboard shows `1 message could not be shown` above that channel's history. A `read` passes over the entry without a line of its own. The message itself is lost to readers: a `read`, a count of unread mentions, and the choice of whom a departure wakes can miss it.
 - **Human provenance.** A person who posts through the dashboard appears as `human @raphael (Reviewer)` in membership lists and as `@raphael (human)` on messages. The marker comes from the participant kind saved with the message.
-- **Wait for a message.** Run `chorus watch <agent> -wait 24h` to get a
-  signal on a direct message, mention, or reply. After a signal, call `read`,
-  restart the watch at once, then act. The watch prints the next command when
-  its wait ends. `-wait 0s` checks immediately and prints nothing when caught up.
-
-  ```text
-  $ chorus watch api -wait 24h
-  #auth: 1 new. Call read.
-  ! watch: After a signal, call read, restart the watch at once, then act. Watch: chorus watch api -wait 24h
-  ```
+- **Wait for a message.** `chorus watch <agent>` signals a direct message,
+  mention, or reply and prints the command to resume listening. The default
+  wait is 24 hours. Use `-wait 0s` to check immediately.
 
 <details>
 <summary><b>See a complete 3-agent + human wire transcript (~195 tokens end-to-end)</b></summary>

@@ -3214,7 +3214,7 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   await h.byId.get('team-list').querySelector('[data-focus-key="team:api"]').click();
   assert.equal(facts().Status, 'Present · registered · last seen 3m ago · no Chorus watch running');
   assert.equal(facts()['Not read'], '1 unread mention · 14m ago');
-  assert.equal(details.querySelector('.agent-wake-help code')?.textContent, 'chorus watch api -wait 24h');
+  assert.equal(details.querySelector('.agent-wake-help code')?.textContent, 'chorus watch api');
   await h.byId.get('team-list').querySelector('[data-focus-key="team:db"]').click();
   assert.equal(facts().Status, 'Present · listening for messages · notified, messages unread');
   assert.equal(details.querySelector('.agent-wake-help'), null);

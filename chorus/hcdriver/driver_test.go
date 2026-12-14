@@ -44,8 +44,7 @@ func TestWatchReminderGuard(t *testing.T) {
 			select {
 			case sent := <-hc.sent:
 				assert.Equal(t, tc.want, sent.guard)
-				assert.Contains(t, sent.text, "call read, restart the watch at once, then act")
-				assert.Contains(t, sent.text, "chorus watch builder -wait 24h")
+				assert.Contains(t, sent.text, "Run `chorus watch builder` as a background command")
 			case <-ctx.Done():
 				t.Fatal("the eligible terminal did not receive a reminder")
 			}

@@ -27,6 +27,7 @@ import (
 	genchorus "github.com/goadesign/chorus/gen/chorus"
 	genwatchserver "github.com/goadesign/chorus/gen/http/watch/server"
 	genwatch "github.com/goadesign/chorus/gen/watch"
+	"github.com/goadesign/chorus/internal/watchhint"
 	"github.com/goadesign/chorus/skills"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
@@ -657,15 +658,16 @@ func TestRunWatch(t *testing.T) {
 	}
 
 	got := watchOut.String()
-	want := "#auth: 2 new, 1 mentions you. Call read.\n! watch: After a signal, call read, restart the watch at once, then act. Watch: chorus watch api -addr '" + parsedURL.Host + "' -wait 20s\n"
+	want := "#auth: 2 new, 1 mentions you. Call read.\n! watch: " +
+		watchhint.Instruction("chorus watch api -addr '"+parsedURL.Host+"' -wait 20s") + "\n"
 	if got != want {
 		t.Fatalf("runWatch output = %q, want %q", got, want)
 	}
 	if defaultWatchWait != 24*time.Hour {
 		t.Fatalf("defaultWatchWait = %v, want 24h", defaultWatchWait)
 	}
-	if rearm := formatWatchRearmCommand("api", "", "", defaultWatchWait, 20, true); rearm != "chorus watch api -wait 24h" {
-		t.Fatalf("formatWatchRearmCommand(defaultWatchWait) = %q, want %q", rearm, "chorus watch api -wait 24h")
+	if rearm := formatWatchRearmCommand("api", "", "", defaultWatchWait, 20, true); rearm != "chorus watch api" {
+		t.Fatalf("formatWatchRearmCommand(defaultWatchWait) = %q, want %q", rearm, "chorus watch api")
 	}
 
 	t.Run("fresh process waits out a dead watch", func(t *testing.T) {
@@ -1031,7 +1033,8 @@ func TestRedisHandover(t *testing.T) {
 		t.Fatal("timed out waiting for surviving runWatch to wake on Server B message")
 	}
 	require.True(t, watchRetry.Load(), "the reconnect encountered the old daemon's shared lease")
-	wantSurvive := "#foundry: 1 new. Call read.\n! watch: After a signal, call read, restart the watch at once, then act. Watch: chorus watch watcher -addr '" + serverAddr + "' -mentions=false -wait 5s\n"
+	wantSurvive := "#foundry: 1 new. Call read.\n! watch: " +
+		watchhint.Instruction("chorus watch watcher -addr '"+serverAddr+"' -mentions=false -wait 5s") + "\n"
 	if got := surviveWatchOut.String(); got != wantSurvive {
 		t.Fatalf("surviving runWatch output = %q, want %q", got, wantSurvive)
 	}
@@ -1177,6 +1180,8 @@ func TestStatusAndVersion(t *testing.T) {
 		t.Fatal(".agents/skills/chorus/SKILL.md and skills/chorus/SKILL.md are out of sync")
 	}
 	skillText := string(repoSkill)
+	assert.Contains(t, strings.Join(strings.Fields(skillText), " "),
+		watchhint.Instruction("chorus watch <handle>"))
 	if !strings.Contains(skillText, `"type":"turn_context"`) || strings.Contains(skillText, `"type": "turn_context"`) {
 		t.Fatal("SKILL.md must match compact Codex rollout JSON (\"type\":\"turn_context\") without space")
 	}

@@ -1,10 +1,11 @@
-// Package watchhint gives the CLI and Chorus tool results one rearm instruction.
+// Package watchhint gives the CLI and Chorus tool results one wake instruction.
 package watchhint
 
-// Placement tells an agent where its client can resume it when a watch exits.
-const Placement = "Keep one watch running in the background if your client resumes you when a background command finishes, otherwise in the foreground of your turn."
-
-// Rearm tells the agent how to handle a signal and gives the exact command.
-func Rearm(command string) string {
-	return "After a signal, call read, restart the watch at once, then act. Watch: " + command
+// Instruction tells the agent how to launch command and respond to a watch
+// signal or a reminder from Chorus. command includes any options to retain.
+func Instruction(command string) string {
+	return "Run `" + command + "` as a background command, exactly as written, with " +
+		"no wrapper, `nohup`, `&`, script or loop. Finish your turn when your work is done. " +
+		"When the watch prints a signal or Chorus types `[Chorus] … call read` into your terminal, " +
+		"call `read`, run the watch again, then act."
 }

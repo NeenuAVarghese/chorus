@@ -271,9 +271,8 @@ When a roster file exists for the focused space:
   pane back to the left. A launch closes an idle-shell pane whose handle already
   has a running agent. Each new pane is labeled
   with `chorus.handle=<handle>` and `chorus.role=<role>` and starts with a
-  prompt that joins `#<swarm>` as `<handle>` (`<title>`), keeps
-  `chorus watch <handle> -wait 24h </dev/null` running in the
-  background, and then delivers `first_message`.
+  prompt that joins `#<swarm>` as `<handle>` (`<title>`), follows the wake
+  instructions in the join result, and then delivers `first_message`.
 - **Per-process role connections (Claude Code and Codex only):**
   - **Claude Code (`claude`):** writes
     `<herdrHome>/data/chorus-launcher/mcp/<space>--<handle>.json` with mode
