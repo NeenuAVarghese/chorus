@@ -370,26 +370,53 @@ func TestReadReturnsSavedWorkWhenWatchStatusFails(t *testing.T) {
 	assert.Contains(t, result, "! watch status unavailable")
 }
 
-// TestReadKeepsMessagesWhosePositionFailedToSave stops a read after the first
-// target's position is saved. The read returns that target's message, and the
-// next read returns the message whose position did not save.
+// TestReadKeepsMessagesWhosePositionFailedToSave fails one target's read
+// position save during a read. Whether or not the save reached Redis, every
+// message reaches the agent: the failed target's messages arrive with this
+// read and repeat only if their position did not move, and the targets after
+// it arrive with the next read.
 func TestReadKeepsMessagesWhosePositionFailedToSave(t *testing.T) {
-	c := newTestCluster(t, 1, nil)
-	const swarm, agent = "partial-read", "worker"
-	writer, worker := c.newAgent(0, swarm, "lead"), c.newAgent(0, swarm, agent)
-	join := map[string]any{"channels": []string{"#work"}}
-	writer.call("join", join)
-	worker.call("join", join)
-	writer.send("@worker", "Direct message read first.", 0)
-	writer.send("#work", "Channel message read second.", 0)
+	const direct, channel = "Direct message read first.", "Channel message read second."
+	for _, tc := range []struct {
+		name          string
+		fault         func(*testCluster, string)
+		key           string
+		first, second []string
+		notSecond     []string
+	}{
+		{
+			name: "a later save fails", fault: failNextRedisCommand, key: "cur:worker:#work",
+			first: []string{direct, channel}, second: []string{channel}, notSecond: []string{direct},
+		},
+		{
+			name: "the first save applies but its reply is lost", fault: loseNextRedisReply, key: "cur:worker:@worker",
+			first: []string{direct}, second: []string{channel}, notSecond: []string{direct},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCluster(t, 1, nil)
+			const swarm, agent = "partial-read", "worker"
+			writer, worker := c.newAgent(0, swarm, "lead"), c.newAgent(0, swarm, agent)
+			join := map[string]any{"channels": []string{"#work"}}
+			writer.call("join", join)
+			worker.call("join", join)
+			writer.send("@worker", direct, 0)
+			writer.send("#work", channel, 0)
 
-	failNextRedisCommand(c, "cur:"+agent+":#work")
-	first := worker.call("read", nil)
-	assert.Contains(t, first, "Direct message read first.")
-	assert.NotContains(t, first, "Channel message read second.", "its position did not save")
-	second := worker.call("read", nil)
-	assert.Contains(t, second, "Channel message read second.")
-	assert.NotContains(t, second, "Direct message read first.", "its position saved with the first read")
+			tc.fault(c, tc.key)
+			first := worker.call("read", nil)
+			for _, text := range tc.first {
+				assert.Contains(t, first, text)
+			}
+			second := worker.call("read", nil)
+			for _, text := range tc.second {
+				assert.Contains(t, second, text)
+			}
+			for _, text := range tc.notSecond {
+				assert.NotContains(t, second, text, "its position saved with the first read")
+			}
+		})
+	}
 }
 
 // TestWatchReminderClaimExpiresAndClears advances the clock past a confirmed

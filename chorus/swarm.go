@@ -2179,10 +2179,12 @@ func (s *swarmHandle) waitForUnread(
 // cancel selection. Once selected, the request commits the cursors and returns
 // those messages before the replacement gets the slot.
 //
-// The result holds exactly the messages whose read positions were saved. An
-// error means no position moved. When a later target's position fails to save,
-// the earlier targets' messages are returned and the rest stay unread for the
-// next read; the failure is recorded on the request's span.
+// A failed save can still have reached Redis before its reply was lost, so
+// the result holds every target's messages up to and including the first
+// target whose position failed to save; later targets stay unread for the
+// next read, and the failure is recorded on the request's span. The failed
+// target's messages may repeat on the next read, but no message is skipped.
+// An error means collection failed and no position moved.
 func (s *swarmHandle) drainUnread(requestCtx context.Context) getUnread {
 	return func(ctx context.Context, agent, from string, limit int, mentionsOnly bool) (unreadBatch, error) {
 		batch, err := s.collectUnread(ctx, agent, from, limit, mentionsOnly)
@@ -2192,12 +2194,8 @@ func (s *swarmHandle) drainUnread(requestCtx context.Context) getUnread {
 		for i, position := range batch.cursors {
 			key := cursorMapKey(agent, position.target)
 			if err := s.advanceReadPosition(requestCtx, key, position.through); err != nil {
-				err = fmt.Errorf("commit cursor %s: %w", key, err)
-				if i == 0 {
-					return unreadBatch{}, err
-				}
-				recordReadFailure(requestCtx, err)
-				return batch.through(i), nil
+				recordReadFailure(requestCtx, fmt.Errorf("commit cursor %s: %w", key, err))
+				return batch.through(i + 1), nil
 			}
 		}
 		if len(batch.cursors) > 0 {
@@ -2213,16 +2211,17 @@ func (s *swarmHandle) drainUnread(requestCtx context.Context) getUnread {
 }
 
 // through keeps the first n targets' positions and the lines they delivered.
+// more stays set when targets after them still hold unread messages.
 func (b unreadBatch) through(n int) unreadBatch {
 	return unreadBatch{
 		lines:   b.lines[:b.cursors[n-1].lineEnd],
 		cursors: b.cursors[:n],
-		more:    true,
+		more:    b.more || n < len(b.cursors),
 	}
 }
 
 // recordReadFailure marks the request's span failed for a read that still
-// returns the messages whose positions it saved.
+// returns the messages it collected up to the failed save.
 func recordReadFailure(ctx context.Context, err error) {
 	span := trace.SpanFromContext(ctx)
 	span.RecordError(err)
