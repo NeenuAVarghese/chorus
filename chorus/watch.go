@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	genwatch "github.com/goadesign/chorus/gen/watch"
 	"go.opentelemetry.io/otel/attribute"
+	goahttp "goa.design/goa/v3/http"
 )
 
 // watchService delivers CLI signals and records which notices were printed.
@@ -28,6 +30,10 @@ type watchAnnouncement struct {
 	signalledAt  time.Time
 	readAtSignal int
 }
+
+// maxWatchTrailingBytes matches net/http's limit on bytes drained after a
+// handler returns. Watch endpoints need to finish that read before waiting.
+const maxWatchTrailingBytes = 256 << 10
 
 // Collect signals unread addressed messages at a fresh command, followed by
 // messages past the announced and read positions on later collections. It
@@ -134,6 +140,27 @@ func watchCallerError(err error) error {
 		return genwatch.MakeInvalidCaller(err)
 	}
 	return err
+}
+
+// watchRequestDecoder finishes the request before a watch can block. Goa's
+// decoder stops after one value, which may end before the last HTTP chunk.
+// Go detects an HTTP/1 peer disconnect after it sees the body reach EOF.
+func watchRequestDecoder(r *http.Request) goahttp.Decoder {
+	decoder := goahttp.RequestDecoder(r)
+	return goahttp.EncodingFunc(func(value any) error {
+		if err := decoder.Decode(value); err != nil {
+			return err
+		}
+		_, err := io.CopyN(io.Discard, r.Body, maxWatchTrailingBytes+1)
+		switch {
+		case errors.Is(err, io.EOF):
+			return nil
+		case err != nil:
+			return err
+		default:
+			return fmt.Errorf("watch request has more than %d KiB of trailing data", maxWatchTrailingBytes/1024)
+		}
+	})
 }
 
 // watchOriginPolicy applies the same browser Origin rule as the MCP listener

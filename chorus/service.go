@@ -186,7 +186,7 @@ func NewHTTPHandler(svc *Service, origins ...string) http.Handler {
 	watchSrv := genwatchsrv.New(
 		genwatch.NewEndpoints(&watchService{svc: svc}),
 		mux,
-		goahttp.RequestDecoder,
+		watchRequestDecoder,
 		goahttp.ResponseEncoder,
 		defaultErrorHandler,
 		nil,
