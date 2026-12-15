@@ -269,6 +269,9 @@ type redisFault struct {
 	match func(context.Context) bool
 	// after observes the context just after a successful selected command.
 	after func(context.Context)
+	// loseReply sends the selected command and then reports a failure, as a
+	// timeout after Redis applied the command would.
+	loseReply bool
 }
 
 // failNextRedisCommand makes the next Redis command that the cluster's servers
@@ -282,6 +285,12 @@ func failNextRedisCommand(c *testCluster, arg string) {
 // command through.
 func beforeNextRedisCommand(c *testCluster, arg string, before func()) {
 	c.rdb.AddHook(&redisFault{arg: arg, before: before})
+}
+
+// loseNextRedisReply lets the next Redis command sent with arg among its
+// arguments reach Redis, then reports it failed.
+func loseNextRedisReply(c *testCluster, arg string) {
+	c.rdb.AddHook(&redisFault{arg: arg, loseReply: true})
 }
 
 // DialHook leaves connection setup unchanged.
@@ -310,6 +319,14 @@ func (f *redisFault) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 		if f.before != nil {
 			f.before()
 			return next(ctx, cmd)
+		}
+		if f.loseReply {
+			if err := next(ctx, cmd); err != nil {
+				return err
+			}
+			err := errors.New("injected lost Redis reply")
+			cmd.SetErr(err)
+			return err
 		}
 		if f.after != nil {
 			err := next(ctx, cmd)

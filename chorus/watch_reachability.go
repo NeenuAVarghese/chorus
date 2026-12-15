@@ -129,10 +129,12 @@ func (s *swarmHandle) observeWatches(ctx context.Context) (*redis.PubSub, error)
 	return sub, nil
 }
 
-// observeWatch reads the shared clock, lease and reminder deadlines. A program
-// that reports status owes a read after a signal. A program without status
-// can be reminded about a post that arrived without a watch once the agent
-// has read from each conversation with a pending watch signal.
+// observeWatch reads the shared clock, lease and reminder deadlines. Any
+// program is reminded about an addressed post that arrived while no watch
+// was running, because no watch printed a signal for it. A program that
+// reports status also owes a read after a signal. A program without status
+// gets the post's reminder only once the agent has read from each
+// conversation with a pending watch signal.
 func (s *swarmHandle) observeWatch(
 	ctx context.Context, agent string, reportsStatus bool,
 ) (watchReachability, error) {
@@ -155,6 +157,9 @@ func (s *swarmHandle) observeWatch(
 	}
 	if reportsStatus {
 		s.readSignalReminders(agent, true, &status)
+		if err := s.readUnwatchedPosts(raw, &status); err != nil {
+			return watchReachability{}, err
+		}
 		// A disconnected watcher may leave a live lease without a close
 		// event. Check again at lease expiry if it still blocks the reminder.
 		if status.remaining > 0 && !status.deadline.IsZero() && until.After(status.deadline) {
@@ -163,6 +168,24 @@ func (s *swarmHandle) observeWatch(
 		return status, nil
 	}
 
+	if err := s.readUnwatchedPosts(raw, &status); err != nil {
+		return watchReachability{}, err
+	}
+	if !status.deadline.IsZero() {
+		// A confirmed signal already asks for a read. Without terminal status,
+		// Chorus cannot tell whether the program is ready for another input.
+		s.readSignalReminders(agent, false, &status)
+		if status.unread > 0 {
+			status.deadline = time.Time{}
+		}
+	}
+	return status, nil
+}
+
+// readUnwatchedPosts selects the earliest deadline of an addressed post that
+// arrived while no watch was running. Choosing one replaces an earlier signal
+// choice, so the claim names this post's entry and its episode, not a signal.
+func (s *swarmHandle) readUnwatchedPosts(raw map[string]string, status *watchReachability) error {
 	for field, entry := range raw {
 		target, unwatched := strings.CutPrefix(field, unwatchedPrefix)
 		if !unwatched {
@@ -184,21 +207,14 @@ func (s *swarmHandle) observeWatch(
 		}
 		deadline, err := watchUnixMillis(due)
 		if err != nil {
-			return watchReachability{}, err
+			return err
 		}
 		if status.deadline.IsZero() || deadline.Before(status.deadline) {
 			status.deadline, status.field, status.obligation = deadline, field, entry
+			status.gap = raw["gap"]
 		}
 	}
-	if !status.deadline.IsZero() {
-		// A confirmed signal already asks for a read. Without terminal status,
-		// Chorus cannot tell whether the program is ready for another input.
-		s.readSignalReminders(agent, false, &status)
-		if status.unread > 0 {
-			status.deadline = time.Time{}
-		}
-	}
-	return status, nil
+	return nil
 }
 
 // readSignalReminders counts messages in outstanding watch signals and checks

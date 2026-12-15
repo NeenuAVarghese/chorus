@@ -305,6 +305,55 @@ func TestUnreportedTerminalReminderNeedsUnwatchedPost(t *testing.T) {
 	assert.False(t, c.rdb.HExists(ctx, key, "unwatched:"+channel).Val())
 }
 
+// TestReportedTerminalReminderForUnwatchedPost covers an agent whose program
+// reports status and that never started a watch. No watch printed a signal
+// for its addressed post, so the post itself must schedule the reminder.
+func TestReportedTerminalReminderForUnwatchedPost(t *testing.T) {
+	c := newTestCluster(t, 2, nil)
+	const swarm, channel, agent = "reported-unwatched", "#work", "builder"
+	primary, secondary := c.replicas[0], c.replicas[1]
+	writer, worker := c.newAgent(0, swarm, "lead"), c.newAgent(1, swarm, agent)
+	join := map[string]any{"channels": []string{channel}}
+	writer.call("join", join)
+	worker.call("join", join)
+	ctx := t.Context()
+
+	writer.send(channel, "Unaddressed news.", 0)
+	quiet, err := primary.svc.WatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	assert.True(t, quiet.Due.IsZero(), "a post that addresses nobody schedules no reminder")
+
+	writer.send(channel, "@builder Arrived with no watch.", 0)
+	reported, err := primary.svc.WatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now().Add(30*time.Second), reported.Due, time.Second,
+		"the addressed post gets the grace period before a reminder")
+	assert.Zero(t, reported.Unread, "no watch signal is outstanding, so the reminder asks for a watch")
+	early, err := primary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	assert.Empty(t, early, "the reminder cannot be claimed during the grace period")
+
+	key := "chorus:" + swarm + ":watch:" + agent
+	field := "unwatched:" + channel
+	entry, err := c.rdb.HGet(ctx, key, field).Result()
+	require.NoError(t, err)
+	post, general, ok := strings.Cut(entry, "|")
+	require.True(t, ok)
+	_, sequence, ok := strings.Cut(post, ":")
+	require.True(t, ok)
+	now, err := c.rdb.Time(ctx).Result()
+	require.NoError(t, err)
+	require.NoError(t, c.rdb.HSet(ctx, key, field,
+		fmt.Sprintf("%d:%s|%s", now.Add(-time.Second).UnixMilli(), sequence, general)).Err())
+
+	claim, err := secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	require.NotEmpty(t, claim, "a due post gives the idle terminal one reminder")
+	duplicate, err := primary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
+	require.NoError(t, err)
+	assert.Empty(t, duplicate, "another replica cannot claim the same reminder")
+}
+
 // TestReadReturnsSavedWorkWhenWatchStatusFails covers the secondary status
 // observation. A watch metadata failure cannot consume a message silently.
 func TestReadReturnsSavedWorkWhenWatchStatusFails(t *testing.T) {
@@ -319,6 +368,55 @@ func TestReadReturnsSavedWorkWhenWatchStatusFails(t *testing.T) {
 	result := worker.callWithWatchHint("read", nil)
 	assert.Contains(t, result, "Keep this message.")
 	assert.Contains(t, result, "! watch status unavailable")
+}
+
+// TestReadKeepsMessagesWhosePositionFailedToSave fails one target's read
+// position save during a read. Whether or not the save reached Redis, every
+// message reaches the agent: the failed target's messages arrive with this
+// read and repeat only if their position did not move, and the targets after
+// it arrive with the next read.
+func TestReadKeepsMessagesWhosePositionFailedToSave(t *testing.T) {
+	const direct, channel = "Direct message read first.", "Channel message read second."
+	for _, tc := range []struct {
+		name          string
+		fault         func(*testCluster, string)
+		key           string
+		first, second []string
+		notSecond     []string
+	}{
+		{
+			name: "a later save fails", fault: failNextRedisCommand, key: "cur:worker:#work",
+			first: []string{direct, channel}, second: []string{channel}, notSecond: []string{direct},
+		},
+		{
+			name: "the first save applies but its reply is lost", fault: loseNextRedisReply, key: "cur:worker:@worker",
+			first: []string{direct}, second: []string{channel}, notSecond: []string{direct},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCluster(t, 1, nil)
+			const swarm, agent = "partial-read", "worker"
+			writer, worker := c.newAgent(0, swarm, "lead"), c.newAgent(0, swarm, agent)
+			join := map[string]any{"channels": []string{"#work"}}
+			writer.call("join", join)
+			worker.call("join", join)
+			writer.send("@worker", direct, 0)
+			writer.send("#work", channel, 0)
+
+			tc.fault(c, tc.key)
+			first := worker.call("read", nil)
+			for _, text := range tc.first {
+				assert.Contains(t, first, text)
+			}
+			second := worker.call("read", nil)
+			for _, text := range tc.second {
+				assert.Contains(t, second, text)
+			}
+			for _, text := range tc.notSecond {
+				assert.NotContains(t, second, text, "its position saved with the first read")
+			}
+		})
+	}
 }
 
 // TestWatchReminderClaimExpiresAndClears advances the clock past a confirmed

@@ -21,6 +21,7 @@ import (
 
 	"github.com/goadesign/chorus/chorus/hcdriver"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"goa.design/pulse/rmap"
 	"goa.design/pulse/semaphore"
@@ -92,6 +93,8 @@ type (
 		through int
 		// generation identifies the stream incarnation that owns those sequences.
 		generation string
+		// lineEnd is the batch's line count once this target's lines were added.
+		lineEnd int
 	}
 
 	// getUnread either collects a batch or reads and consumes it in one call.
@@ -2175,25 +2178,54 @@ func (s *swarmHandle) waitForUnread(
 // drainUnread creates the collector for an MCP join, read, or send. A takeover can
 // cancel selection. Once selected, the request commits the cursors and returns
 // those messages before the replacement gets the slot.
+//
+// A failed save can still have reached Redis before its reply was lost, so
+// the result holds every target's messages up to and including the first
+// target whose position failed to save; later targets stay unread for the
+// next read, and the failure is recorded on the request's span. The failed
+// target's messages may repeat on the next read, but no message is skipped.
+// An error means collection failed and no position moved.
 func (s *swarmHandle) drainUnread(requestCtx context.Context) getUnread {
 	return func(ctx context.Context, agent, from string, limit int, mentionsOnly bool) (unreadBatch, error) {
 		batch, err := s.collectUnread(ctx, agent, from, limit, mentionsOnly)
 		if err != nil {
 			return unreadBatch{}, err
 		}
-		for _, position := range batch.cursors {
+		for i, position := range batch.cursors {
 			key := cursorMapKey(agent, position.target)
 			if err := s.advanceReadPosition(requestCtx, key, position.through); err != nil {
-				return unreadBatch{}, fmt.Errorf("commit cursor %s: %w", key, err)
+				recordReadFailure(requestCtx, fmt.Errorf("commit cursor %s: %w", key, err))
+				return batch.through(i + 1), nil
 			}
 		}
 		if len(batch.cursors) > 0 {
+			// Every position is already saved in Redis. If this replica's
+			// copy cannot catch up, a later read here may repeat these
+			// messages, but none can be lost.
 			if err := s.state.Sync(requestCtx); err != nil {
-				return unreadBatch{}, fmt.Errorf("sync committed read positions: %w", err)
+				recordReadFailure(requestCtx, fmt.Errorf("sync committed read positions: %w", err))
 			}
 		}
 		return batch, nil
 	}
+}
+
+// through keeps the first n targets' positions and the lines they delivered.
+// more stays set when targets after them still hold unread messages.
+func (b unreadBatch) through(n int) unreadBatch {
+	return unreadBatch{
+		lines:   b.lines[:b.cursors[n-1].lineEnd],
+		cursors: b.cursors[:n],
+		more:    b.more || n < len(b.cursors),
+	}
+}
+
+// recordReadFailure marks the request's span failed for a read that still
+// returns the messages it collected up to the failed save.
+func recordReadFailure(ctx context.Context, err error) {
+	span := trace.SpanFromContext(ctx)
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
 }
 
 // advanceReadPosition ensures a join cannot overwrite a newer position
@@ -2273,6 +2305,7 @@ func (s *swarmHandle) collectUnread(
 				after:      curSeq,
 				through:    newSeq,
 				generation: events[0].StreamGeneration(),
+				lineEnd:    len(batch.lines),
 			})
 		}
 	}
@@ -2341,6 +2374,7 @@ func (s *swarmHandle) collectAnnounced(
 			after:      after,
 			through:    lastSeq,
 			generation: events[0].StreamGeneration(),
+			lineEnd:    len(batch.lines),
 		})
 	}
 	return batch, nil
