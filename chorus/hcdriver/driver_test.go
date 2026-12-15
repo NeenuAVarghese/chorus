@@ -314,6 +314,24 @@ func TestDriverDisconnectClearsObservation(t *testing.T) {
 	require.Empty(t, hc.bindings.ObservableHandles("work"))
 }
 
+// TestExitedBoundChildCannotReceiveReminder gives the driver a due reminder
+// for a live terminal whose last reported agent process has already exited.
+func TestExitedBoundChildCannotReceiveReminder(t *testing.T) {
+	term := observableTerminal("t1", 73)
+	hc := newReminderTerminal(term)
+	hc.bindings = NewBindings(hc, "zsh", func(pid int) bool {
+		return pid == *term.PID
+	}, unverifiedProcessIdentity)
+	bus := &reminderBus{state: Reminder{Due: time.Now().Add(-time.Second), Gap: "gap1"}}
+	_, done := runReminderSession(t, hc, bus)
+	hc.updates <- Update{Snapshot: true, Terminals: []Terminal{term}}
+	// The driver processes the snapshot before it sees the subscription end.
+	close(hc.updates)
+	require.ErrorIs(t, <-done, io.EOF)
+	assert.Empty(t, bus.state.Claim, "the driver must leave the reminder unclaimed")
+	assert.Empty(t, hc.sent, "the live terminal must receive no reminder")
+}
+
 // TestTerminalUpdatesRemoveBindings verifies the driver cleans up Herdr's labels when its foreground owner loses the process.
 func TestTerminalUpdatesRemoveBindings(t *testing.T) {
 	for _, tc := range []struct {
