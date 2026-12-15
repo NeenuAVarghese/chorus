@@ -95,6 +95,16 @@ type (
 		hc       HCClient
 		bus      Chorus
 		bindings *Bindings
+		// releases holds claims on reminders Herdr refused whose release
+		// failed. A held claim blocks every later reminder for its agent, so
+		// the run loop retries each release until Chorus frees it. Only the
+		// goroutine running the session reads or writes it.
+		releases map[reminderClaim]struct{}
+	}
+
+	// reminderClaim names one agent's reservation of a reminder.
+	reminderClaim struct {
+		swarm, handle, claim string
 	}
 
 	// wakeAttempt owns one request. A rearm, departure, or terminal
@@ -232,6 +242,9 @@ func (d *driver) runSession(ctx context.Context, presence <-chan time.Time) erro
 			if _, found := inventory.terminals[address]; !found {
 				delete(refused, address)
 			}
+		}
+		if !d.releaseRefusedClaims(ctx) {
+			next = firstDeadline(next, time.Now().Add(retryInterval))
 		}
 		for address, term := range inventory.terminals {
 			swarm, handle := term.Labels[swarmLabel], term.Labels[handleLabel]
@@ -454,7 +467,8 @@ func reminderMessage(handle string, unread int) string {
 }
 
 // finishWake makes another attempt possible only after a proven refusal.
-// A lost reply could mean the prompt reached the terminal.
+// A lost reply could mean the prompt reached the terminal. A refused claim
+// whose release fails stays in releases until a later pass frees it.
 func (d *driver) finishWake(ctx context.Context, result wakeResult) bool {
 	err := result.err
 	if !errors.Is(err, ErrStatusChanged) && !errors.Is(err, ErrGuardUnsupported) &&
@@ -462,12 +476,30 @@ func (d *driver) finishWake(ctx context.Context, result wakeResult) bool {
 		return false
 	}
 	term := result.attempt.terminal
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), activityTimeout)
-	defer cancel()
-	if err := d.bus.RefuseWatchReminder(ctx, term.Labels[swarmLabel], term.Labels[handleLabel], result.attempt.claim); err != nil {
-		recordFailure(ctx, "release_watch_reminder", err)
+	held := reminderClaim{swarm: term.Labels[swarmLabel], handle: term.Labels[handleLabel], claim: result.attempt.claim}
+	if d.releases == nil {
+		d.releases = make(map[reminderClaim]struct{})
 	}
+	d.releases[held] = struct{}{}
+	d.releaseRefusedClaims(ctx)
 	return true
+}
+
+// releaseRefusedClaims asks Chorus to free each refused claim still held and
+// reports whether all are free. Releasing a claim that another reminder has
+// replaced changes nothing, so a repeated release is safe.
+func (d *driver) releaseRefusedClaims(ctx context.Context) bool {
+	for held := range d.releases {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), activityTimeout)
+		err := d.bus.RefuseWatchReminder(releaseCtx, held.swarm, held.handle, held.claim)
+		cancel()
+		if err != nil {
+			recordFailure(ctx, "release_watch_reminder", err)
+			continue
+		}
+		delete(d.releases, held)
+	}
+	return len(d.releases) == 0
 }
 
 // firstDeadline takes the earlier of two deadlines. A zero value is unset.

@@ -265,6 +265,39 @@ func TestCompletedReminderRechecksAfterRefusal(t *testing.T) {
 	}
 }
 
+// TestRefusedReminderReleaseRetries fails the release of a reminder Herdr did
+// not submit. The driver keeps releasing it, so the agent's next reminder
+// still reaches the terminal once Chorus recovers.
+func TestRefusedReminderReleaseRetries(t *testing.T) {
+	term := observableTerminal("t1", 73)
+	term.Status = &Status{State: "idle"}
+	bus := &reminderBus{state: Reminder{Due: time.Now().Add(-time.Second), Gap: "gap"}, releaseFailures: 2}
+	hc := newReminderTerminal(term)
+	attempts := 0
+	hc.send = func(context.Context, string) error {
+		attempts++
+		if attempts == 1 {
+			return ErrWakeNotSubmitted
+		}
+		return nil
+	}
+	ctx, done := runReminderSession(t, hc, bus)
+	hc.updates <- Update{Snapshot: true, Terminals: []Terminal{term}}
+	for attempt := range 2 {
+		select {
+		case sent := <-hc.sent:
+			assert.Equal(t, "idle", sent.guard)
+		case <-ctx.Done():
+			t.Fatalf("reminder attempt %d did not reach Herdr", attempt+1)
+		}
+	}
+	close(hc.updates)
+	require.ErrorIs(t, <-done, io.EOF)
+	bus.mu.Lock()
+	defer bus.mu.Unlock()
+	assert.Zero(t, bus.releaseFailures, "the release was retried past each failure")
+}
+
 // TestDriverDisconnectClearsObservation preserves the dashboard's access
 // check across reconnects independently of any reminder.
 func TestDriverDisconnectClearsObservation(t *testing.T) {
@@ -411,6 +444,8 @@ type reminderBus struct {
 	mu     sync.Mutex
 	state  Reminder
 	notify func()
+	// releaseFailures makes that many releases fail, as during an outage.
+	releaseFailures int
 }
 
 func (b *reminderBus) WatchReminder(context.Context, string, string, bool) (Reminder, error) {
@@ -432,6 +467,10 @@ func (b *reminderBus) ClaimWatchReminder(context.Context, string, string, bool) 
 func (b *reminderBus) RefuseWatchReminder(_ context.Context, _, _, claim string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.releaseFailures > 0 {
+		b.releaseFailures--
+		return errors.New("chorus unavailable")
+	}
 	if b.state.Claim == claim {
 		b.state.Claim = ""
 	}
