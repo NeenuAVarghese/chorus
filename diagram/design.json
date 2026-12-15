@@ -1,7 +1,7 @@
 {
     "name": "Chorus Architecture",
     "description": "Views and visual styles for the Chorus multi-agent coordination architecture.",
-    "version": "1.11.3",
+    "version": "1.12.0",
     "model": {
         "softwareSystems": [
             {
