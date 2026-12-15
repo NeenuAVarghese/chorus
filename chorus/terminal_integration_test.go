@@ -18,7 +18,9 @@ import (
 	"github.com/goadesign/chorus/chorus"
 	"github.com/goadesign/chorus/chorus/hcdriver"
 	genchorus "github.com/goadesign/chorus/gen/chorus"
+	genviewclient "github.com/goadesign/chorus/gen/http/view/client"
 	genwatchclient "github.com/goadesign/chorus/gen/http/watch/client"
+	genview "github.com/goadesign/chorus/gen/view"
 	genwatch "github.com/goadesign/chorus/gen/watch"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,6 +52,33 @@ type pausedTerminalLookup struct {
 	*terminalInventory
 	started chan struct{}
 	resume  chan struct{}
+}
+
+// pausedRegistrationRefresh can hold a driver's refresh before it reaches
+// the real service and updates the agent's saved registration.
+type pausedRegistrationRefresh struct {
+	*chorus.Service
+	// started reports that the driver reached the refresh call.
+	started chan<- struct{}
+	// resume releases the held refresh and all subsequent calls.
+	resume <-chan struct{}
+}
+
+// RefreshTerminalRegistration forwards the driver's refresh after the test
+// releases its hold. Cancelling the driver also unblocks a paused call.
+func (f pausedRegistrationRefresh) RefreshTerminalRegistration(
+	ctx context.Context, swarm, handle string, observed hcdriver.Terminal,
+) error {
+	select {
+	case f.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-f.resume:
+		return f.Service.RefreshTerminalRegistration(ctx, swarm, handle, observed)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // TestIdleTerminalReadsSignalAfterWatchEnds leaves a printed signal unread
@@ -203,41 +232,65 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	require.Equal(t, "73:agent-start", current.Labels["chorus.process-start"])
 	require.Nil(t, current.Status)
 
+	initialSeen := c.currentTime().Unix()
 	c.advanceClock(time.Second)
+	started, resume := make(chan struct{}, 1), make(chan struct{})
+	service := c.replicas[0].svc
+	refresh := pausedRegistrationRefresh{Service: service, started: started, resume: resume}
 	driverCtx, cancel := context.WithCancel(ctx)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		hcdriver.Run(driverCtx, hc, c.replicas[0].svc, bindings, onlineWindow)
+		hcdriver.Run(driverCtx, hc, refresh, bindings, onlineWindow)
 	}()
 	t.Cleanup(func() {
 		cancel()
 		<-stopped
 	})
-	// A new list proves the previous pass, including its possible write,
-	// finished. Wait for two lists after changing the test clock or process.
-	waitForPass := func() {
-		before := hc.lists.Load()
-		require.Eventually(t, func() bool { return hc.lists.Load() >= before+2 },
-			4*time.Second, 10*time.Millisecond)
+	// Hold the first refresh before it can save, even though both the
+	// subscription and the refresh have already listed the terminal.
+	select {
+	case <-started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("the driver did not start refreshing the child's registration")
 	}
+	firstView, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
+	require.NotEmpty(t, firstView.Agents)
+	require.Equal(t, initialSeen, firstView.Agents[0].LastSeen)
+	close(resume)
+
+	viewClient := genviewclient.NewClient(
+		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false, nil, nil,
+	)
+	// Observe the saved timestamp before advancing the test clock again.
 	for _, advance := range []time.Duration{0, time.Second, time.Second} {
 		c.advanceClock(advance)
-		waitForPass()
-		view, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
-		require.NotEmpty(t, view.Agents)
-		require.Equal(t, agent, view.Agents[0].Handle, "the running child is missing from the roster")
-		assert.Equal(t, c.currentTime().Unix(), view.Agents[0].LastSeen)
-		assert.False(t, view.Agents[0].Watching, "the registration check does not start a watch")
+		wantSeen := c.currentTime().Unix()
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
+			readCtx, stopReading := context.WithTimeout(ctx, time.Second)
+			defer stopReading()
+			result, err := viewClient.View()(readCtx, &genview.ViewPayload{Swarm: swarm})
+			if !assert.NoError(check, err) {
+				return
+			}
+			view := result.(*genview.SwarmView)
+			if assert.NotEmpty(check, view.Agents) {
+				assert.Equal(check, agent, view.Agents[0].Handle, "the running child is missing from the roster")
+				assert.Equal(check, wantSeen, view.Agents[0].LastSeenUnix)
+				assert.False(check, view.Agents[0].WatchingOnThisServer, "the registration check does not start a watch")
+			}
+		}, 4*time.Second, 10*time.Millisecond)
 	}
+	cancel()
+	<-stopped
 	assert.Empty(t, hc.pastes, "the closed watch already signalled the addressed publication")
 
-	// Losing the original process stops renewal even while the terminal
-	// shell is alive. A later pass cannot revive an expired registration.
+	// Try refreshing at the service boundary when the bound child exits and
+	// when it comes back too late. The driver can skip these attempts.
 	lastSeen := c.currentTime().Unix()
 	live.Store(false)
 	c.advanceClock(time.Second)
-	waitForPass()
+	require.NoError(t, service.RefreshTerminalRegistration(ctx, swarm, agent, current))
 	view, _ := getView(t, server.URL, swarm, "", 0, http.StatusOK)
 	require.NotEmpty(t, view.Agents)
 	require.Equal(t, agent, view.Agents[0].Handle, "a recent registration still has time left")
@@ -245,12 +298,11 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 
 	c.advanceClock(2 * time.Second)
 	live.Store(true)
-	waitForPass()
+	require.NoError(t, service.RefreshTerminalRegistration(ctx, swarm, agent, current))
 	view, _ = getView(t, server.URL, swarm, "", 0, http.StatusOK)
 	assert.True(t, slices.ContainsFunc(view.Departed, func(member viewDeparted) bool {
 		return member.Handle == agent && member.Gone == "expired"
 	}), "an expired registration stays expired even when the process can be verified again")
-	assert.Empty(t, hc.pastes)
 }
 
 // TestAssignedTerminalCanReplaceItsWatch proves a restarted assigned
@@ -1033,7 +1085,7 @@ func (f *presenceTerminals) Send(ctx context.Context, _, _, text string) error {
 	}
 }
 
-// Terminals counts inventory reads so assertions can wait for a full pass.
+// Terminals counts inventory reads from the subscription and later scans.
 func (f *presenceTerminals) Terminals(ctx context.Context, finished bool) ([]hcdriver.Terminal, error) {
 	f.lists.Add(1)
 	return f.terminalInventory.Terminals(ctx, finished)
