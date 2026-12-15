@@ -1014,49 +1014,49 @@ func checkTextBlockValue(in *TextBlock) error {
 		return fmt.Errorf("missing root value")
 	}
 	active := make(map[any]bool)
-	if err := checkTextBlockTextBlockValue(in, "$", active); err != nil {
-		return err
+	if suffix, err := checkTextBlockTextBlockValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
 	}
 	return nil
 }
 
-// checkTextBlockTextBlockValue checks one generated value on the active path.
-func checkTextBlockTextBlockValue(in *TextBlock, field string, active map[any]bool) error {
+// checkTextBlockTextBlockValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkTextBlockTextBlockValue(in *TextBlock, active map[any]bool) (string, error) {
 	if in == nil {
-		return nil
+		return "", nil
 	}
 	if active[in] {
-		return fmt.Errorf("%s: cyclic Go value", field)
+		return "", fmt.Errorf("cyclic Go value")
 	}
 	active[in] = true
 	defer delete(active, in)
 	if in != nil {
 		if branch1, ok := in.Content.AsText(); ok {
 			_ = branch1
-			if err := checkTextBlockcontentTextValue(branch1, generatedJSONChildPath(generatedJSONChildPath(field, "content", false), "value", false), active); err != nil {
-				return err
+			if suffix, err := checkTextBlockcontentTextValue(branch1, active); err != nil {
+				return generatedJSONChildPath(generatedJSONChildPath("", "content", false), "value", false) + suffix, err
 			}
 		}
 	}
-	return nil
+	return "", nil
 }
 
-// checkTextBlockcontentTextValue checks one generated value on the active path.
-func checkTextBlockcontentTextValue(in *ContentBranchText, field string, active map[any]bool) error {
+// checkTextBlockcontentTextValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkTextBlockcontentTextValue(in *ContentBranchText, active map[any]bool) (string, error) {
 	if in == nil {
-		return nil
+		return "", nil
 	}
 	if active[in] {
-		return fmt.Errorf("%s: cyclic Go value", field)
+		return "", fmt.Errorf("cyclic Go value")
 	}
 	active[in] = true
 	defer delete(active, in)
 	if in != nil {
 		if !utf8.ValidString(string(in.Text)) {
-			return fmt.Errorf("%s: invalid UTF-8", generatedJSONChildPath(field, "text", false))
+			return generatedJSONChildPath("", "text", false), fmt.Errorf("invalid UTF-8")
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // checkTextResultValue checks text and cycles before conversion.
@@ -1065,19 +1065,19 @@ func checkTextResultValue(in *TextResult) error {
 		return fmt.Errorf("missing root value")
 	}
 	active := make(map[any]bool)
-	if err := checkTextResultTextResultValue(in, "$", active); err != nil {
-		return err
+	if suffix, err := checkTextResultTextResultValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
 	}
 	return nil
 }
 
-// checkTextResultTextResultValue checks one generated value on the active path.
-func checkTextResultTextResultValue(in *TextResult, field string, active map[any]bool) error {
+// checkTextResultTextResultValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkTextResultTextResultValue(in *TextResult, active map[any]bool) (string, error) {
 	if in == nil {
-		return nil
+		return "", nil
 	}
 	if active[in] {
-		return fmt.Errorf("%s: cyclic Go value", field)
+		return "", fmt.Errorf("cyclic Go value")
 	}
 	active[in] = true
 	defer delete(active, in)
@@ -1085,10 +1085,10 @@ func checkTextResultTextResultValue(in *TextResult, field string, active map[any
 		for index1, item1 := range in.Content {
 			_ = index1
 			_ = item1
-			if err := checkTextBlockTextBlockValue(item1, generatedJSONChildPath(generatedJSONChildPath(field, "content", false), strconv.Itoa(index1), true), active); err != nil {
-				return err
+			if suffix, err := checkTextBlockTextBlockValue(item1, active); err != nil {
+				return generatedJSONChildPath(generatedJSONChildPath("", "content", false), strconv.Itoa(index1), true) + suffix, err
 			}
 		}
 	}
-	return nil
+	return "", nil
 }

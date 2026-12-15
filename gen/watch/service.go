@@ -843,61 +843,61 @@ func checkWatchConfirmationValue(in *WatchConfirmation) error {
 		return fmt.Errorf("missing root value")
 	}
 	active := make(map[any]bool)
-	if err := checkWatchConfirmationWatchConfirmationValue(in, "$", active); err != nil {
-		return err
+	if suffix, err := checkWatchConfirmationWatchConfirmationValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
 	}
 	return nil
 }
 
-// checkWatchConfirmationWatchConfirmationValue checks one generated value on the active path.
-func checkWatchConfirmationWatchConfirmationValue(in *WatchConfirmation, field string, active map[any]bool) error {
+// checkWatchConfirmationWatchConfirmationValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkWatchConfirmationWatchConfirmationValue(in *WatchConfirmation, active map[any]bool) (string, error) {
 	if in == nil {
-		return nil
+		return "", nil
 	}
 	if active[in] {
-		return fmt.Errorf("%s: cyclic Go value", field)
+		return "", fmt.Errorf("cyclic Go value")
 	}
 	active[in] = true
 	defer delete(active, in)
 	if in != nil {
 		if !utf8.ValidString(string(in.Swarm)) {
-			return fmt.Errorf("%s: invalid UTF-8", generatedJSONChildPath(field, "swarm", false))
+			return generatedJSONChildPath("", "swarm", false), fmt.Errorf("invalid UTF-8")
 		}
 		for index1, item1 := range in.Positions {
 			_ = index1
 			_ = item1
-			if err := checkWatchConfirmationWatchPositionValue(item1, generatedJSONChildPath(generatedJSONChildPath(field, "positions", false), strconv.Itoa(index1), true), active); err != nil {
-				return err
+			if suffix, err := checkWatchConfirmationWatchPositionValue(item1, active); err != nil {
+				return generatedJSONChildPath(generatedJSONChildPath("", "positions", false), strconv.Itoa(index1), true) + suffix, err
 			}
 		}
 		if in.WatchToken != nil {
 			if !utf8.ValidString(string(*in.WatchToken)) {
-				return fmt.Errorf("%s: invalid UTF-8", generatedJSONChildPath(field, "watch_token", false))
+				return generatedJSONChildPath("", "watch_token", false), fmt.Errorf("invalid UTF-8")
 			}
 		}
 	}
-	return nil
+	return "", nil
 }
 
-// checkWatchConfirmationWatchPositionValue checks one generated value on the active path.
-func checkWatchConfirmationWatchPositionValue(in *WatchPosition, field string, active map[any]bool) error {
+// checkWatchConfirmationWatchPositionValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkWatchConfirmationWatchPositionValue(in *WatchPosition, active map[any]bool) (string, error) {
 	if in == nil {
-		return nil
+		return "", nil
 	}
 	if active[in] {
-		return fmt.Errorf("%s: cyclic Go value", field)
+		return "", fmt.Errorf("cyclic Go value")
 	}
 	active[in] = true
 	defer delete(active, in)
 	if in != nil {
 		if !utf8.ValidString(string(in.Target)) {
-			return fmt.Errorf("%s: invalid UTF-8", generatedJSONChildPath(field, "target", false))
+			return generatedJSONChildPath("", "target", false), fmt.Errorf("invalid UTF-8")
 		}
 		if !utf8.ValidString(string(in.Generation)) {
-			return fmt.Errorf("%s: invalid UTF-8", generatedJSONChildPath(field, "generation", false))
+			return generatedJSONChildPath("", "generation", false), fmt.Errorf("invalid UTF-8")
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // checkWatchPositionValue checks text and cycles before conversion.
@@ -906,8 +906,8 @@ func checkWatchPositionValue(in *WatchPosition) error {
 		return fmt.Errorf("missing root value")
 	}
 	active := make(map[any]bool)
-	if err := checkWatchConfirmationWatchPositionValue(in, "$", active); err != nil {
-		return err
+	if suffix, err := checkWatchConfirmationWatchPositionValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
 	}
 	return nil
 }
