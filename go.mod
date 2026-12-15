@@ -10,7 +10,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	goa.design/goa-ai v0.92.1
+	goa.design/goa-ai v0.92.2
 	goa.design/goa/v3 v3.37.1
 	goa.design/model v1.16.11
 	goa.design/pulse v1.11.1
@@ -70,7 +70,7 @@ require (
 	github.com/robfig/cron v1.2.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2 // indirect
-	github.com/stretchr/objx v0.8.0 // indirect
+	github.com/stretchr/objx v0.9.0 // indirect
 	github.com/tidwall/gjson v1.21.3 // indirect
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.1 // indirect
