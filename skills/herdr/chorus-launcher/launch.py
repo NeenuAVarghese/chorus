@@ -515,15 +515,17 @@ def launch_model_instruction(agent: dict) -> str:
 
 
 def initial_argv(agent: dict, root: str, swarm: str) -> list[str]:
-    """Give each CLI an interactive first prompt and a unique Chorus handle."""
-    # The UUID is a valid 32-character Chorus handle; role names remain readable.
-    handle = uuid.uuid4().hex
+    """Keep unassigned panes distinct even when their MCP clients omit terminal identity."""
+    suffix = uuid.uuid4().hex[:12]
     prompt = (
         "Use the installed chorus skill now. "
-        f"Your project is {root!r}. Join swarm {swarm!r}, channel {'#' + swarm!r}, "
-        f"using handle {handle!r} and role {'Herdr ' + agent['name'] + ' teammate'!r}. "
+        f"Your project is {root!r}. Join swarm {swarm!r}, channel {'#' + swarm!r}. "
+        "This pane is part of a Chorus team tab. "
         f"{launch_model_instruction(agent)}"
-        "Startup only: join and keep listening according to the skill. "
+        "Ask the person to choose from a few relevant roles before joining if your role is unclear. "
+        f"When choosing your first handle, use a short lowercase role name and append -{suffix}. "
+        "Keep the full handle within 32 characters and reuse it on rejoin. "
+        "Use the readable role by itself in the role field and keep listening after joining. "
         "Preserve the current pinned plan and report available. Do not claim or "
         "start tasks, edit files, run project checks, spawn helpers, or change the "
         "pin until the user or lead assigns you work. If the skill or Chorus MCP "
@@ -557,6 +559,7 @@ def roster_argv(
         "Use the installed chorus skill now. "
         f"Your project is {root!r}. Join swarm {swarm!r}, channel {'#' + swarm!r}, "
         f"using handle {handle!r} and role {title!r}. "
+        "This pane is part of a Chorus team tab. "
         f"{launch_model_instruction(agent)}"
         "Follow the wake instructions in the join result. "
         f"{role['first_message']}"

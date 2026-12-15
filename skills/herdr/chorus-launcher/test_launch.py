@@ -163,7 +163,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(creations[0][1]["space"], "sp1")
         self.assertEqual(creations[0][1]["folder"], payload["root"])
         self.assertEqual([args["direction"] for name, args in creations if name == "pane.split"], ["right", "down", "down"])
-        handles = set()
+        suffixes = set()
         for name, args in creations:
             argv = args["argv"]
             if name == "pane.split":
@@ -171,10 +171,11 @@ class LaunchTests(unittest.TestCase):
             self.assertIn("Use the installed chorus skill", argv[-1])
             self.assertIn("Do not claim", argv[-1])
             self.assertNotIn("--dangerously", argv)
-            handle = argv[-1].split("using handle '")[1].split("'")[0]
-            self.assertRegex(handle, r"^[a-f0-9]{32}$")
-            handles.add(handle)
-        self.assertEqual(len(handles), 4)
+            self.assertNotIn("using handle", argv[-1])
+            suffix = launch.re.search(r"role name and append (-[0-9a-f]{12})\.", argv[-1])
+            self.assertIsNotNone(suffix)
+            suffixes.add(suffix[1])
+        self.assertEqual(len(suffixes), len(creations))
         self.assertIn("--prompt-interactive", creations[2][1]["argv"])
         self.assertEqual(len(owner.listing["spaces"][0]["tabs"]), 1)
 
@@ -1241,10 +1242,11 @@ class LaunchTests(unittest.TestCase):
             res_with_home = launch.launch_team(payload_with_home, owner_with_home.app, owner_with_home.core, app_home)
             self.assertEqual(res_default, res_with_home)
 
-            def scrub_uuid(obj):
-                return launch.re.sub(r"using handle '[0-9a-f]{32}'", "using handle '<uuid>'", json.dumps(obj, sort_keys=True))
+            def without_launch_suffix(commands):
+                return launch.re.sub(r"and append -[0-9a-f]{12}\.", "and append <suffix>.",
+                                     json.dumps(commands, sort_keys=True))
 
-            self.assertEqual(scrub_uuid(owner_default.commands), scrub_uuid(owner_with_home.commands))
+            self.assertEqual(without_launch_suffix(owner_default.commands), without_launch_suffix(owner_with_home.commands))
             self.assertEqual(owner_default.terminals, owner_with_home.terminals)
 
     def test_is_running_agent_shared_contract_distinguishes_idle_shells_wrappers_and_agents(self):

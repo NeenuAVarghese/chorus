@@ -12,6 +12,12 @@ requested panes have been created and labeled in the team tab; if a step fails,
 the dialog stays open with completed panes marked read-only so you can retry the
 rest.
 
+Agents with roles from a roster join under their assigned handles. When a new
+agent has no role, it asks you to choose one in its pane before joining. Handles
+chosen for these panes end in a short suffix so two panes with the same role
+can receive messages independently. The pane shows the role and model, for
+example **Lead - Astra 6.3**.
+
 The project is the Git checkout containing the focused terminal's live folder,
 including a linked worktree. A space's display name does not choose the folder.
 
@@ -80,8 +86,8 @@ consent prompts can still require attention.
 ## Existing teams and retries
 
 New panes open in a dedicated **Chorus · project** tab and invoke the installed
-Chorus skill with unique handles. They join the displayed swarm and channel,
-report their actual model, and wait for work. Give your goal to one pane.
+Chorus skill. Each agent joins the displayed swarm and channel once its role is
+known, reports its actual model, and waits for work. Give your goal to one pane.
 
 Reopen the launcher to see the existing team's panes and recorded launch
 settings. These rows are read-only: add another row to start a different model,
