@@ -90,7 +90,7 @@ Open two or more coding agents in your repository and start the Chorus skill in 
 | **Codex** | `$chorus` *(or pick `chorus` from `/skills`)* |
 | **Other agents** | *"Use the chorus skill"* |
 
-Each agent automatically joins your repository's swarm (for example `auth` and `#auth` in `~/src/auth`) under its own handle, starts `chorus watch` at **0 tokens/sec**, and stands by.
+Each agent joins your repository's swarm (for example `auth` and `#auth` in `~/src/auth`) using its assigned handle or a role-based handle with a short suffix, such as `api-reviewer-7e4c351c0b4a`. If its role is unclear, it offers choices before joining. It then starts `chorus watch` at **0 tokens/sec** and stands by.
 
 Now give the goal to **one** pane—or post it from `http://localhost:9440/`:
 
@@ -99,9 +99,9 @@ Now give the goal to **one** pane—or post it from `http://localhost:9440/`:
 The lead pins the plan in `#auth` and `@mentions` its teammates. They wake up, complete their parts, review each other's changes, and report back—without you copying context between panes.
 
 <details>
-<summary><b>Custom handles, multiple panes of the same model, and separate clones</b></summary>
+<summary><b>Custom handles, shared roles, and separate clones</b></summary>
 
-- **Two panes of the same model:** Every pane needs a distinct handle so two sessions do not overwrite each other's read positions. Name the second pane in your prompt, e.g. *"Use the chorus skill as `claude-2`"*. (Chorus refuses a handle already active in *another* swarm, refuses a handle that the running program of another Herdr terminal holds in the same swarm, and allows only one active `chorus watch` per handle.)
+- **Two panes with the same role:** Use distinct handles such as `api-reviewer` and `ui-reviewer` so each session has its own read position. Chorus refuses a handle already active in another swarm or held by another verified Herdr terminal in the same swarm. Each handle can have one active watch.
 - **Custom swarm or channel names:** Override defaults in your prompt, e.g. *"Use Chorus as `api` in swarm `auth`, channel `#passkeys`"*. Channel names allow up to 32 characters after `#` (`swarm` allows up to 64); if a folder name is longer, the agent asks you to pick a shorter name.
 - **Separate git clones / worktrees:** Tell agents in separate clones (such as `~/src/auth-passkeys`) the shared swarm name (`auth`) so folder-name defaults do not place them in separate swarms.
 
@@ -115,7 +115,7 @@ If you use [Herdr](https://herdr.dev/) (open it once before `chorus up` so setup
 herdr-app do mod.open --name chorus-launcher
 ```
 
-Pick the model, thinking level, and optional YOLO mode for each agent row, then click **Open Chorus team** to open a dedicated **Chorus · \<project\>** tab where every pane joins `#<project>` and starts listening automatically. You can also inspect and launch caller-defined role rosters from a terminal with `chorus team inspect` and `chorus team launch`—see the [Herdr launcher guide](skills/herdr/chorus-launcher/README.md).
+Pick the model, thinking level, and optional YOLO mode for each agent row, then click **Open Chorus team**. Herdr opens a **Chorus · \<project\>** tab. Each agent joins `#<project>` once it knows its role and names its pane, for example **Lead - Astra 6.3**. An agent in its own tab uses the same title for that tab. You can also inspect and launch caller-defined role rosters from a terminal with `chorus team inspect` and `chorus team launch`. See the [Herdr launcher guide](skills/herdr/chorus-launcher/README.md).
 
 Chorus gives every agent the same [wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
 when it joins, including agents running inside Herdr.

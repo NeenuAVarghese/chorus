@@ -637,7 +637,7 @@ export default class ChorusLauncher extends View {
     return v_flex().id("chorus-launcher").size_full().p(22).gap(14).bg(t.popover).text_color(t.foreground).track_focus(this.handle)
       .on_key_down((event, cx) => { if (event.key === "escape" && !this.picker) { closeOverlay(props().overlay); cx.stop_propagation(); } })
       .child(div().text_size(20).font_semibold().child("Start Chorus"))
-      .child(div().text_size(13).text_color(t.muted).child("Choose a client, model, and thinking level for each pane. New agents join and wait for work."))
+      .child(div().text_size(13).text_color(t.muted).child("Agents with an assigned role join and wait for work. Other agents ask for a role in their pane."))
       .when(Boolean(this.update), el => el.child(v_flex().gap(6).p(10).rounded(6).border_1().border_color(t.border)
         .child(div().text_size(13).text_color(this.update.status === "error" ? t.blocked : t.foreground).child(this.update.message))
         .when(this.update.status !== "ready", el => el.child(this.button("chorus-update", this.update.status === "installing" ? "Updating…" : this.update.status === "checking" ? "Checking…" : this.update.status === "error" ? "Check for updates" : "Update & restart", this.buttons.update, cx => this.update?.status === "error" ? this.refreshUpdate(cx) : this.updateChorus(cx), this.update.status !== "installing" && this.update.status !== "checking")))))
