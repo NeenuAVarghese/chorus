@@ -45,9 +45,9 @@ case "$request" in
 esac
 `
 
-// TestHCWake exercises the installed hc's real event stream
-// and PTY input path. Its state, config, socket and terminal are disposable.
-func TestHCWake(t *testing.T) {
+// TestHCObservation exercises the installed hc's event stream and binding
+// with a disposable local terminal.
+func TestHCObservation(t *testing.T) {
 	program, err := exec.LookPath("hc")
 	if err != nil {
 		t.Skip("hc is not installed")
@@ -59,7 +59,6 @@ func TestHCWake(t *testing.T) {
 	t.Setenv("HC_SOCKET", filepath.Join(root, "s"))
 	t.Setenv("HC_SESSION", "test")
 	t.Setenv("HC_TERMINAL_ID", "")
-	t.Setenv("HC_SETTLE_MS", "0")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, program, "server", "start").CombinedOutput()
@@ -70,29 +69,22 @@ func TestHCWake(t *testing.T) {
 		output, err := exec.CommandContext(cleanup, program, "server", "stop").CombinedOutput()
 		assert.NoError(t, err, "%s", output)
 	})
-	const terminal = "chorus-guard-test"
-	received := filepath.Join(root, "received")
-	const script = `stty -echo; printf '\033]7501;state=working\033\\\033]7501;state=idle\033\\'; IFS= read -r message; printf '%s' "$message" > "$1"; printf '\033]7501;state=working\033\\'`
-	output, err = exec.CommandContext(ctx, program, "run", "--bg", "--name", terminal,
-		"--no-parent",
-		"--", "sh", "-c", script, "sh", received).CombinedOutput()
+	output, err = exec.CommandContext(ctx, program, "run", "--bg", "--name", "chorus-observation-test",
+		"--no-parent", "--", "sleep", "20").CombinedOutput()
 	require.NoError(t, err, "%s", output)
 
 	hc := hcConnect{binary: program}
-	var running hcdriver.Terminal
+	var address string
 	require.Eventually(t, func() bool {
 		terminals, err := hc.Terminals(ctx, false)
-		if err != nil || len(terminals) != 1 || terminals[0].Foreground == nil || terminals[0].Turn < 1 {
+		if err != nil || len(terminals) != 1 || terminals[0].Foreground == nil {
 			return false
 		}
-		running = terminals[0]
+		address = terminals[0].Address
 		return true
 	}, 3*time.Second, 20*time.Millisecond, "Herdr must identify the foreground program")
-	require.Empty(t, running.Labels)
-	bindings := hcdriver.NewBindings(hc, "sh", processAlive, processIdentity)
-	require.NoError(t, bindings.Bind(ctx, running.Address, "demo", "worker"))
 
-	updates := make(chan hcdriver.Update)
+	updates := make(chan hcdriver.Update, 8)
 	done := make(chan error, 1)
 	go func() {
 		done <- hc.Subscribe(ctx, func(update hcdriver.Update) {
@@ -106,62 +98,28 @@ func TestHCWake(t *testing.T) {
 		cancel()
 		<-done
 	}()
-	address := waitHCTerminal(t, ctx, updates)
-	assert.ErrorIs(t, hc.Send(ctx, address, "working", "must never appear"), hcdriver.ErrStatusChanged)
-	const wake = "[Chorus] Read your messages."
-	turn, err := hc.SendWithTurn(ctx, address, "idle", wake)
-	require.NoError(t, err)
-	assert.Equal(t, running.Turn, turn)
-	data, err := os.ReadFile(received)
-	require.NoError(t, err)
-	assert.Equal(t, wake, string(data))
-}
+	select {
+	case snapshot := <-updates:
+		require.True(t, snapshot.Snapshot)
+		require.Len(t, snapshot.Terminals, 1)
+		require.Empty(t, snapshot.Terminals[0].Labels)
+	case <-ctx.Done():
+		t.Fatal("Herdr did not send a terminal snapshot")
+	}
 
-// TestHCSendDistinguishesLostReply checks that only an error before request
-// submission is eligible for another try in the same turn.
-func TestHCSendDistinguishesLostReply(t *testing.T) {
-	root := t.TempDir()
-	ctx := t.Context()
-	missing := hcConnect{binary: filepath.Join(root, "missing")}
-	assert.ErrorIs(t, missing.Send(ctx, "t1", "idle", "read"), hcdriver.ErrWakeNotSubmitted)
-	program := filepath.Join(root, "accept-then-close")
-	require.NoError(t, os.WriteFile(program, []byte("#!/bin/sh\nIFS= read -r request\n"), 0o755))
-	err := (hcConnect{binary: program}).Send(ctx, "t1", "idle", "read")
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, hcdriver.ErrWakeNotSubmitted)
-}
-
-// TestHCClassifiesOnlyTheUnknownDoneGuard keeps other refusals away from the
-// compatibility path, including invalid parameters unrelated to the guard.
-func TestHCClassifiesOnlyTheUnknownDoneGuard(t *testing.T) {
-	for _, tc := range []struct {
-		name, kind, message string
-		code                int
-		want                error
-	}{
-		{"unknown done", "invalid_params", "unknown variant `done`, expected `idle` or `working`", -32602, hcdriver.ErrGuardUnsupported},
-		{"bad parameter", "invalid_params", "missing field `terminal`", -32602, nil},
-		{"blocked dialog", "blocked", "terminal is blocked", -32000, hcdriver.ErrStatusChanged},
-		{"working", "status_mismatch", "t1 is working, not done", -32000, hcdriver.ErrStatusChanged},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reply, err := json.Marshal(map[string]any{
-				"jsonrpc": "2.0", "id": 1, "error": map[string]any{
-					"code": tc.code, "message": tc.message, "data": map[string]string{"kind": tc.kind},
-				},
-			})
-			require.NoError(t, err)
-			program := filepath.Join(t.TempDir(), "hc")
-			script := "#!/bin/sh\nIFS= read -r request || exit 1\ncat <<'JSON'\n" + string(reply) + "\nJSON\n"
-			require.NoError(t, os.WriteFile(program, []byte(script), 0o755))
-			err = (hcConnect{binary: program}).Send(t.Context(), "t1", "done", "read")
-			require.Error(t, err)
-			if tc.want == nil {
-				assert.NotErrorIs(t, err, hcdriver.ErrGuardUnsupported)
-			} else {
-				assert.ErrorIs(t, err, tc.want)
+	bindings := hcdriver.NewBindings(hc, "sh", processAlive, processIdentity)
+	require.NoError(t, bindings.Bind(ctx, address, "demo", "worker"))
+	for {
+		select {
+		case update := <-updates:
+			for _, term := range update.Terminals {
+				if term.Address == address && term.Labels["chorus.handle"] == "worker" {
+					return
+				}
 			}
-		})
+		case <-ctx.Done():
+			t.Fatal("Herdr did not report the Chorus label")
+		}
 	}
 }
 
@@ -215,7 +173,7 @@ wait
 
 // TestHCCancelledWriteReturnsContextError cancels while the request is still
 // being written to a helper that stopped reading after its first byte, and
-// checks what the caller can classify. The helper holds its input open far
+// checks the reported error. The helper holds its input open far
 // longer than the test waits, so a write that returns in time was stopped by
 // the cancellation, not by the helper exiting.
 func TestHCCancelledWriteReturnsContextError(t *testing.T) {
@@ -230,18 +188,16 @@ exec /bin/sleep 60
 	require.NoError(t, os.WriteFile(program, []byte(script), 0o755))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	var submitted bool
 	var writeErr error
 	done := make(chan struct{})
 	go func() {
-		submitted, writeErr = (hcConnect{binary: program}).exchange(ctx, "terminal.list", strings.Repeat("x", 1<<20), nil)
+		writeErr = (hcConnect{binary: program}).exchange(ctx, "terminal.list", strings.Repeat("x", 1<<20), nil)
 		close(done)
 	}()
 	awaitHelperMarker(t, ready, done, func() error { return writeErr })
 	cancel()
 	select {
 	case <-done:
-		assert.False(t, submitted)
 		assert.ErrorIs(t, writeErr, context.Canceled)
 	case <-time.After(hcTestWait):
 		t.Fatal("the cancelled write did not return")
@@ -272,18 +228,17 @@ func awaitHelperMarker(t *testing.T, marker string, done <-chan struct{}, callEr
 // TestHCMissedEventsReplaceTerminalFacts checks the delta owning code without
 // launching a process just to deliver JSON packets.
 func TestHCMissedEventsReplaceTerminalFacts(t *testing.T) {
-	wake := hcdriver.Terminal{Address: "t7", Status: &hcdriver.Status{State: "idle"}}
-	terminals := map[string]hcdriver.Terminal{"t7": wake}
+	terminals := map[string]hcdriver.Terminal{"t7": {Address: "t7", State: "live"}}
 	var update hcdriver.Update
 	emit := func(u hcdriver.Update) { update = u }
 	loadHCSnapshot(hcSnapshot{Terminals: []hcdriver.Terminal{{Address: "t9"}}}, terminals, emit)
 	assert.True(t, update.Snapshot)
 	assert.NotContains(t, terminals, "t7")
 	require.NoError(t, applyHCEvent(terminals, hcEvent{
-		Terminal: "t9", Type: "status", Data: json.RawMessage(`{"status":{"state":"done"}}`),
+		Terminal: "t9", Type: "labels", Data: json.RawMessage(`{"labels":{"chorus.handle":"worker"}}`),
 	}, emit))
 	require.Len(t, update.Terminals, 1)
-	assert.Equal(t, "done", update.Terminals[0].Status.State)
+	assert.Equal(t, "worker", update.Terminals[0].Labels["chorus.handle"])
 	require.NoError(t, applyHCEvent(terminals, hcEvent{Terminal: "t9", Type: "removed"}, emit))
 	assert.Empty(t, terminals)
 }
@@ -309,23 +264,5 @@ func TestHCExitEventsKeepBindingsForCleanup(t *testing.T) {
 			assert.Equal(t, kind, changed.State)
 			assert.Equal(t, original.Labels, changed.Labels)
 		})
-	}
-}
-
-// waitHCTerminal reads the snapshot or the live notification for the idle PTY.
-func waitHCTerminal(t *testing.T, ctx context.Context, updates <-chan hcdriver.Update) string {
-	t.Helper()
-	for {
-		select {
-		case update := <-updates:
-			for _, term := range update.Terminals {
-				if term.Labels["chorus.handle"] == "worker" && term.Status != nil && term.Status.State == "idle" {
-					return term.Address
-				}
-			}
-		case <-ctx.Done():
-			t.Fatal("no idle terminal in the hc event stream")
-			return ""
-		}
 	}
 }

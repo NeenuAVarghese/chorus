@@ -38,7 +38,6 @@ type (
 		Result json.RawMessage `json:"result"`
 		Params json.RawMessage `json:"params"`
 		Error  *struct {
-			Code    int    `json:"code"`
 			Message string `json:"message"`
 			Data    struct {
 				Kind string `json:"kind"`
@@ -71,7 +70,7 @@ type (
 // values, so this connection receives all local terminal label changes and
 // lets the driver pick terminals carrying both Chorus labels.
 func (hc hcConnect) Subscribe(ctx context.Context, emit func(hcdriver.Update)) error {
-	_, err := hc.exchange(ctx, "events.subscribe", struct{}{}, func(reply hcPacket, decoder *json.Decoder) error {
+	err := hc.exchange(ctx, "events.subscribe", struct{}{}, func(reply hcPacket, decoder *json.Decoder) error {
 		var snap hcSnapshot
 		if err := json.Unmarshal(reply.Result, &snap); err != nil {
 			return fmt.Errorf("decode hc terminal snapshot: %w", err)
@@ -109,61 +108,13 @@ func (hc hcConnect) Subscribe(ctx context.Context, emit func(hcdriver.Update)) e
 	return err
 }
 
-// Send submits a reminder through Herdr's normal draft and dialog checks.
-// A program without a reported status cannot supply a status guard.
-func (hc hcConnect) Send(ctx context.Context, address, status, message string) error {
-	_, err := hc.SendWithTurn(ctx, address, status, message)
-	return err
-}
-
-// SendWithTurn sends the prompt and returns the terminal's turn at the paste.
-func (hc hcConnect) SendWithTurn(ctx context.Context, address, status, message string) (uint64, error) {
-	params := struct {
-		Terminal string `json:"terminal"`
-		Text     string `json:"text"`
-		If       string `json:"if,omitempty"`
-		Force    bool   `json:"force"`
-	}{Terminal: address, Text: message, If: status}
-	var sent struct {
-		Turn *uint64 `json:"turn"`
-	}
-	submitted, err := hc.exchange(ctx, "terminal.send", params, func(reply hcPacket, _ *json.Decoder) error {
-		if reply.Error == nil {
-			if err := json.Unmarshal(reply.Result, &sent); err != nil {
-				return fmt.Errorf("decode terminal send result: %w", err)
-			}
-			if sent.Turn == nil {
-				return errors.New("terminal send result omitted the paste turn")
-			}
-			return nil
-		}
-		if status == "done" && reply.Error.Code == -32602 && reply.Error.Data.Kind == "invalid_params" &&
-			reply.Error.Message == "unknown variant `done`, expected `idle` or `working`" {
-			return hcdriver.ErrGuardUnsupported
-		}
-		switch reply.Error.Data.Kind {
-		case "status_mismatch", "blocked", "not_found", "finished":
-			return hcdriver.ErrStatusChanged
-		default:
-			return fmt.Errorf("hc terminal.send: %s", reply.Error.Message)
-		}
-	})
-	if err != nil {
-		if !submitted {
-			err = fmt.Errorf("%w: %w", hcdriver.ErrWakeNotSubmitted, err)
-		}
-		return 0, err
-	}
-	return *sent.Turn, nil
-}
-
 // Terminal reads one record by address. A removed terminal is an expected
 // absence and cannot receive a label change.
 func (hc hcConnect) Terminal(ctx context.Context, address string) (result hcdriver.Terminal, found bool, err error) {
 	params := struct {
 		Terminal string `json:"terminal"`
 	}{Terminal: address}
-	_, err = hc.exchange(ctx, "terminal.get", params, func(reply hcPacket, _ *json.Decoder) error {
+	err = hc.exchange(ctx, "terminal.get", params, func(reply hcPacket, _ *json.Decoder) error {
 		if reply.Error != nil {
 			if reply.Error.Data.Kind == "not_found" {
 				return nil
@@ -188,7 +139,7 @@ func (hc hcConnect) Terminals(ctx context.Context, all bool) ([]hcdriver.Termina
 	var result struct {
 		Terminals []hcdriver.Terminal `json:"terminals"`
 	}
-	_, err := hc.exchange(ctx, "terminal.list", params, func(reply hcPacket, _ *json.Decoder) error {
+	err := hc.exchange(ctx, "terminal.list", params, func(reply hcPacket, _ *json.Decoder) error {
 		if reply.Error != nil {
 			return fmt.Errorf("hc terminal.list: %s", reply.Error.Message)
 		}
@@ -207,7 +158,7 @@ func (hc hcConnect) SetLabels(ctx context.Context, address string, labels map[st
 		Terminal string            `json:"terminal"`
 		Labels   map[string]string `json:"labels"`
 	}{Terminal: address, Labels: labels}
-	_, err := hc.exchange(ctx, "terminal.label", params, func(reply hcPacket, _ *json.Decoder) error {
+	err := hc.exchange(ctx, "terminal.label", params, func(reply hcPacket, _ *json.Decoder) error {
 		if reply.Error != nil {
 			return fmt.Errorf("hc terminal.label: %s", reply.Error.Message)
 		}
@@ -275,7 +226,7 @@ func loadHCSnapshot(
 }
 
 // applyHCEvent updates the fields the driver uses. Other terminal events are
-// for display and do not change presence or the safe wake condition.
+// outside the terminal inventory used by Chorus.
 func applyHCEvent(
 	terminals map[string]hcdriver.Terminal, event hcEvent, emit func(hcdriver.Update),
 ) error {
@@ -286,18 +237,6 @@ func applyHCEvent(
 		if err := json.Unmarshal(event.Data, &term); err != nil {
 			return err
 		}
-	case "status":
-		var data struct{ Status *hcdriver.Status }
-		if err := json.Unmarshal(event.Data, &data); err != nil {
-			return err
-		}
-		term.Status = data.Status
-	case "turn":
-		var data struct{ Turn uint64 }
-		if err := json.Unmarshal(event.Data, &data); err != nil {
-			return err
-		}
-		term.Turn = data.Turn
 	case "foreground":
 		var data *hcdriver.Foreground
 		if err := json.Unmarshal(event.Data, &data); err != nil {
@@ -340,24 +279,24 @@ func applyHCEvent(
 
 // exchange keeps stdin open for the lifetime of the request or stream and
 // always reaps the helper process. In plain mode a subscription owns its
-// connection, so sends use a separate connection.
+// connection, so terminal lookups and label changes use separate connections.
 func (hc hcConnect) exchange(
 	ctx context.Context, method string, params any, receive func(hcPacket, *json.Decoder) error,
-) (submitted bool, err error) {
+) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	cmd := exec.CommandContext(ctx, hc.binary, "connect")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return false, fmt.Errorf("open hc input: %w", err)
+		return fmt.Errorf("open hc input: %w", err)
 	}
 	defer stdin.Close()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return false, fmt.Errorf("open hc output: %w", err)
+		return fmt.Errorf("open hc output: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return false, fmt.Errorf("start hc connect: %w", err)
+		return fmt.Errorf("start hc connect: %w", err)
 	}
 	// Stop and reap the helper even when it continues waiting after a reply.
 	defer cmd.Wait()
@@ -376,29 +315,29 @@ func (hc hcConnect) exchange(
 	}
 	if err := json.NewEncoder(stdin).Encode(hcRequest{"2.0", 1, method, params}); err != nil {
 		if ctx.Err() != nil {
-			return false, context.Cause(ctx)
+			return context.Cause(ctx)
 		}
-		return false, fmt.Errorf("write hc %s: %w", method, err)
+		return fmt.Errorf("write hc %s: %w", method, err)
 	}
 	decoder := json.NewDecoder(stdout)
 	var reply hcPacket
 	if err := decoder.Decode(&reply); err != nil {
 		if ctx.Err() != nil {
-			return true, context.Cause(ctx)
+			return context.Cause(ctx)
 		}
-		return true, fmt.Errorf("read hc %s reply: %w", method, err)
+		return fmt.Errorf("read hc %s reply: %w", method, err)
 	}
 	if handshake != nil {
 		handshake.Stop()
 	}
 	if reply.ID != 1 {
-		return true, fmt.Errorf("unexpected hc %s reply ID %d", method, reply.ID)
+		return fmt.Errorf("unexpected hc %s reply ID %d", method, reply.ID)
 	}
 	if reply.Error != nil && method == "events.subscribe" {
-		return true, fmt.Errorf("hc events.subscribe: %s", reply.Error.Message)
+		return fmt.Errorf("hc events.subscribe: %s", reply.Error.Message)
 	}
 	if reply.Error == nil && len(reply.Result) == 0 {
-		return true, errors.New("hc response has no result")
+		return errors.New("hc response has no result")
 	}
-	return true, receive(reply, decoder)
+	return receive(reply, decoder)
 }

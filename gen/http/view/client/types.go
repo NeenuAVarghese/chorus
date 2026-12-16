@@ -38,8 +38,8 @@ type PostMessageRequestBody struct {
 // SeenRequestBody is the type of the "view" service "seen" endpoint HTTP
 // request body.
 type SeenRequestBody struct {
-	// Position returned in the dashboard view for this conversation.
-	Position *SeenPositionRequestBody `form:"position" json:"position" xml:"position"`
+	// Displayed messages grouped by conversation.
+	Conversations []*SeenConversationRequestBody `form:"conversations" json:"conversations" xml:"conversations"`
 }
 
 // ObserveTerminalStreamingBody is the type of the "view" service
@@ -349,8 +349,10 @@ type DashboardAttentionResponseBody struct {
 // ConversationAttentionResponseBody is used to define fields on response body
 // types.
 type ConversationAttentionResponseBody struct {
-	// Position to send back when the person sees this conversation.
+	// Conversation and stream generation that own the unseen entries.
 	Position *SeenPositionResponseBody `form:"position,omitempty" json:"position,omitempty" xml:"position,omitempty"`
+	// Exact unseen addressed entries in ascending message order.
+	Unseen []*DashboardMessageResponseBody `form:"unseen,omitempty" json:"unseen,omitempty" xml:"unseen,omitempty"`
 	// Number of the oldest unseen addressed message in the source.
 	OldestSeq *int `form:"oldest_seq,omitempty" json:"oldest_seq,omitempty" xml:"oldest_seq,omitempty"`
 	// Number of retained unseen addressed messages.
@@ -366,10 +368,13 @@ type SeenPositionResponseBody struct {
 	Peer *string `form:"peer,omitempty" json:"peer,omitempty" xml:"peer,omitempty"`
 	// Stream incarnation that owns these message numbers.
 	Generation *string `form:"generation,omitempty" json:"generation,omitempty" xml:"generation,omitempty"`
-	// Latest published message number shown for this conversation.
-	Through *int `form:"through,omitempty" json:"through,omitempty" xml:"through,omitempty"`
-	// Exact stored entry ID of the displayed message at through. Return it
-	// unchanged.
+}
+
+// DashboardMessageResponseBody is used to define fields on response body types.
+type DashboardMessageResponseBody struct {
+	// Published number of the message displayed.
+	Seq *int `form:"seq,omitempty" json:"seq,omitempty" xml:"seq,omitempty"`
+	// Exact stored entry identifier supplied by the dashboard view.
 	Anchor *string `form:"anchor,omitempty" json:"anchor,omitempty" xml:"anchor,omitempty"`
 }
 
@@ -381,8 +386,8 @@ type TerminalSizeResponseBody struct {
 	Rows *uint32 `form:"rows,omitempty" json:"rows,omitempty" xml:"rows,omitempty"`
 }
 
-// SeenPositionRequestBody is used to define fields on request body types.
-type SeenPositionRequestBody struct {
+// SeenConversationRequestBody is used to define fields on request body types.
+type SeenConversationRequestBody struct {
 	// Exact channel name or incoming inbox address.
 	Source string `form:"source" json:"source" xml:"source"`
 	// Exact sender handle without '@'. Required for an inbox and omitted for a
@@ -390,10 +395,15 @@ type SeenPositionRequestBody struct {
 	Peer *string `form:"peer,omitempty" json:"peer,omitempty" xml:"peer,omitempty"`
 	// Stream incarnation that owns these message numbers.
 	Generation string `form:"generation" json:"generation" xml:"generation"`
-	// Latest published message number shown for this conversation.
-	Through int `form:"through" json:"through" xml:"through"`
-	// Exact stored entry ID of the displayed message at through. Return it
-	// unchanged.
+	// Only the unseen messages whose full contents were displayed.
+	Messages []*DashboardMessageRequestBody `form:"messages" json:"messages" xml:"messages"`
+}
+
+// DashboardMessageRequestBody is used to define fields on request body types.
+type DashboardMessageRequestBody struct {
+	// Published number of the message displayed.
+	Seq int `form:"seq" json:"seq" xml:"seq"`
+	// Exact stored entry identifier supplied by the dashboard view.
 	Anchor string `form:"anchor" json:"anchor" xml:"anchor"`
 }
 
@@ -586,8 +596,17 @@ func NewPostMessageRequestBody(p *view.PostMessagePayload) *PostMessageRequestBo
 // "seen" endpoint of the "view" service.
 func NewSeenRequestBody(p *view.SeenPayload) *SeenRequestBody {
 	body := &SeenRequestBody{}
-	if p.Position != nil {
-		body.Position = marshalViewSeenPositionToSeenPositionRequestBody(p.Position)
+	if p.Conversations != nil {
+		body.Conversations = make([]*SeenConversationRequestBody, len(p.Conversations))
+		for i, val := range p.Conversations {
+			if val == nil {
+				body.Conversations[i] = nil
+				continue
+			}
+			body.Conversations[i] = marshalViewSeenConversationToSeenConversationRequestBody(val)
+		}
+	} else {
+		body.Conversations = []*SeenConversationRequestBody{}
 	}
 	return body
 }
@@ -1526,9 +1545,22 @@ func ValidateConversationAttentionResponseBody(body *ConversationAttentionRespon
 	if body.Count == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("count", "body"))
 	}
+	if body.Unseen == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("unseen", "body"))
+	}
 	if body.Position != nil {
 		if err2 := validateSeenPositionResponseBody(body.Position, "body.position"); err2 != nil {
 			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if len(body.Unseen) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("body.unseen", body.Unseen, len(body.Unseen), 1, true))
+	}
+	for _, e := range body.Unseen {
+		if e != nil {
+			if err2 := validateDashboardMessageResponseBody(e, "body.unseen[*]"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
 		}
 	}
 	if body.OldestSeq != nil {
@@ -1556,9 +1588,22 @@ func validateConversationAttentionResponseBody(body *ConversationAttentionRespon
 	if body.Count == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("count", path))
 	}
+	if body.Unseen == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("unseen", path))
+	}
 	if body.Position != nil {
 		if err2 := validateSeenPositionResponseBody(body.Position, path+".position"); err2 != nil {
 			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if len(body.Unseen) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError(path+".unseen", body.Unseen, len(body.Unseen), 1, true))
+	}
+	for _, e := range body.Unseen {
+		if e != nil {
+			if err2 := validateDashboardMessageResponseBody(e, path+".unseen[*]"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
 		}
 	}
 	if body.OldestSeq != nil {
@@ -1582,12 +1627,6 @@ func ValidateSeenPositionResponseBody(body *SeenPositionResponseBody) (err error
 	if body.Generation == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("generation", "body"))
 	}
-	if body.Through == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("through", "body"))
-	}
-	if body.Anchor == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", "body"))
-	}
 	if body.Source != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.source", *body.Source, "^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
@@ -1602,14 +1641,6 @@ func ValidateSeenPositionResponseBody(body *SeenPositionResponseBody) (err error
 			err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", *body.Generation, utf8.RuneCountInString(*body.Generation), 128, false))
 		}
 	}
-	if body.Through != nil {
-		if *body.Through < 1 {
-			err = goa.MergeErrors(err, goa.InvalidRangeError("body.through", *body.Through, 1, true))
-		}
-	}
-	if body.Anchor != nil {
-		err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", *body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
-	}
 	return
 }
 
@@ -1621,12 +1652,6 @@ func validateSeenPositionResponseBody(body *SeenPositionResponseBody, path strin
 	}
 	if body.Generation == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("generation", path))
-	}
-	if body.Through == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("through", path))
-	}
-	if body.Anchor == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", path))
 	}
 	if body.Source != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern(path+".source", *body.Source, "^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
@@ -1642,9 +1667,41 @@ func validateSeenPositionResponseBody(body *SeenPositionResponseBody, path strin
 			err = goa.MergeErrors(err, goa.InvalidLengthError(path+".generation", *body.Generation, utf8.RuneCountInString(*body.Generation), 128, false))
 		}
 	}
-	if body.Through != nil {
-		if *body.Through < 1 {
-			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".through", *body.Through, 1, true))
+	return
+}
+
+// ValidateDashboardMessageResponseBody runs the validations defined on
+// DashboardMessage
+func ValidateDashboardMessageResponseBody(body *DashboardMessageResponseBody) (err error) {
+	if body.Seq == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("seq", "body"))
+	}
+	if body.Anchor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", "body"))
+	}
+	if body.Seq != nil {
+		if *body.Seq < 1 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", *body.Seq, 1, true))
+		}
+	}
+	if body.Anchor != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", *body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	}
+	return
+}
+
+// validateDashboardMessageResponseBody checks DashboardMessage and reports
+// errors using the path supplied by its caller
+func validateDashboardMessageResponseBody(body *DashboardMessageResponseBody, path string) (err error) {
+	if body.Seq == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("seq", path))
+	}
+	if body.Anchor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", path))
+	}
+	if body.Seq != nil {
+		if *body.Seq < 1 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".seq", *body.Seq, 1, true))
 		}
 	}
 	if body.Anchor != nil {
@@ -1696,8 +1753,12 @@ func validateTerminalSizeResponseBody(body *TerminalSizeResponseBody, path strin
 	return
 }
 
-// ValidateSeenPositionRequestBody runs the validations defined on SeenPosition
-func ValidateSeenPositionRequestBody(body *SeenPositionRequestBody) (err error) {
+// ValidateSeenConversationRequestBody runs the validations defined on
+// SeenConversation
+func ValidateSeenConversationRequestBody(body *SeenConversationRequestBody) (err error) {
+	if body.Messages == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("messages", "body"))
+	}
 	err = goa.MergeErrors(err, goa.ValidatePattern("body.source", body.Source, "^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	if body.Peer != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.peer", *body.Peer, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
@@ -1708,16 +1769,25 @@ func ValidateSeenPositionRequestBody(body *SeenPositionRequestBody) (err error) 
 	if utf8.RuneCountInString(body.Generation) > 128 {
 		err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", body.Generation, utf8.RuneCountInString(body.Generation), 128, false))
 	}
-	if body.Through < 1 {
-		err = goa.MergeErrors(err, goa.InvalidRangeError("body.through", body.Through, 1, true))
+	if len(body.Messages) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("body.messages", body.Messages, len(body.Messages), 1, true))
 	}
-	err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	for _, e := range body.Messages {
+		if e != nil {
+			if err2 := validateDashboardMessageRequestBody(e, "body.messages[*]"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+	}
 	return
 }
 
-// validateSeenPositionRequestBody checks SeenPosition and reports errors using
-// the path supplied by its caller
-func validateSeenPositionRequestBody(body *SeenPositionRequestBody, path string) (err error) {
+// validateSeenConversationRequestBody checks SeenConversation and reports
+// errors using the path supplied by its caller
+func validateSeenConversationRequestBody(body *SeenConversationRequestBody, path string) (err error) {
+	if body.Messages == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("messages", path))
+	}
 	err = goa.MergeErrors(err, goa.ValidatePattern(path+".source", body.Source, "^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	if body.Peer != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern(path+".peer", *body.Peer, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
@@ -1728,8 +1798,34 @@ func validateSeenPositionRequestBody(body *SeenPositionRequestBody, path string)
 	if utf8.RuneCountInString(body.Generation) > 128 {
 		err = goa.MergeErrors(err, goa.InvalidLengthError(path+".generation", body.Generation, utf8.RuneCountInString(body.Generation), 128, false))
 	}
-	if body.Through < 1 {
-		err = goa.MergeErrors(err, goa.InvalidRangeError(path+".through", body.Through, 1, true))
+	if len(body.Messages) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError(path+".messages", body.Messages, len(body.Messages), 1, true))
+	}
+	for _, e := range body.Messages {
+		if e != nil {
+			if err2 := validateDashboardMessageRequestBody(e, path+".messages[*]"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+	}
+	return
+}
+
+// ValidateDashboardMessageRequestBody runs the validations defined on
+// DashboardMessage
+func ValidateDashboardMessageRequestBody(body *DashboardMessageRequestBody) (err error) {
+	if body.Seq < 1 {
+		err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", body.Seq, 1, true))
+	}
+	err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	return
+}
+
+// validateDashboardMessageRequestBody checks DashboardMessage and reports
+// errors using the path supplied by its caller
+func validateDashboardMessageRequestBody(body *DashboardMessageRequestBody, path string) (err error) {
+	if body.Seq < 1 {
+		err = goa.MergeErrors(err, goa.InvalidRangeError(path+".seq", body.Seq, 1, true))
 	}
 	err = goa.MergeErrors(err, goa.ValidatePattern(path+".anchor", body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
 	return

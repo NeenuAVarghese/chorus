@@ -133,7 +133,6 @@ func TestObservationInventorySignalsChanges(t *testing.T) {
 	require.True(t, b.ObservableHandles("work")["builder"])
 	require.Empty(t, other)
 
-	term.Status = &Status{State: "working"}
 	b.live.put(term)
 	require.Empty(t, local)
 	term.Foreground = &Foreground{PID: 74, Argv: []string{"another-program"}}

@@ -115,9 +115,14 @@ function makeNode(tag, isFragment = false) {
     tabIndex: -1,
     start: 1,
     isConnected: true,
+    clientHeight: 0,
+    offsetHeight: 0,
     dataset: {},
     attributes: {},
-    style: {},
+    style: {
+      setProperty(k, v) { this[k] = String(v); },
+      getPropertyValue(k) { return this[k] || ''; },
+    },
     classList: classSet(''),
     childNodes: [],
     parentElement: null,
@@ -882,7 +887,12 @@ test('chronological stream rows, non-adjacent parent-reply previews without <br>
     1,
     true,
   );
+  assert.equal(skillEnv.els.subtitleEl.hidden, true, 'open Plan hides duplicate header goal headline');
+  skillEnv.state.planOpen = false;
+  stream.render(skillEnv.els, skillEnv.state, skillEnv.actions);
   assert.equal(skillEnv.els.subtitleEl.textContent, 'passkey login');
+  skillEnv.state.planOpen = true;
+  stream.render(skillEnv.els, skillEnv.state, skillEnv.actions);
   const sliceItems = skillEnv.els.planPaneEl.querySelectorAll('.pin-owner-text li.md-list-item');
   assert.equal(sliceItems.length, 3);
   assert.match(sliceItems[0].textContent, /a \| b/);
@@ -912,7 +922,12 @@ test('chronological stream rows, non-adjacent parent-reply previews without <br>
     1,
     true,
   );
+  assert.equal(mlEnv.els.subtitleEl.hidden, true);
+  mlEnv.state.planOpen = false;
+  stream.render(mlEnv.els, mlEnv.state, mlEnv.actions);
   assert.equal(mlEnv.els.subtitleEl.textContent, 'Ship WebAuthn passkeys');
+  mlEnv.state.planOpen = true;
+  stream.render(mlEnv.els, mlEnv.state, mlEnv.actions);
   assert.ok(mlEnv.els.planPaneEl.querySelector('.pin-markdown-body table.md-table'));
   assert.ok(mlEnv.els.streamEl.querySelector('article.message-row table.md-table'));
 
@@ -1020,4 +1035,60 @@ test('message numbers link to kept messages, mentions share one look, and only n
   state.view.channels[0].head_seq = 6;
   stream.render(els, state, actions);
   assert.deepEqual(arriving(), ['#ops:5', '#ops:6']);
+
+  // A message that arrives outside Team DMs is already part of the history
+  // when the reader switches back to All. Reveal it with the retained rows.
+  state.view.inboxes = [{
+    recipient: 'bob', head_seq: 1,
+    messages: [{ seq: 1, sender: 'alice', sent_at_ms: 4500, text: 'Team DM' }],
+  }];
+  state.selectedTarget = { kind: 'conversations' };
+  state.conversationFilter = 'team';
+  stream.render(els, state, actions);
+  state.view.channels[0].messages.push({ seq: 7, sender: 'bob', sent_at_ms: 7000, text: 'Burst 7' });
+  state.view.channels[0].head_seq = 7;
+  stream.render(els, state, actions);
+  assert.deepEqual(arriving(), []);
+  state.conversationFilter = 'all';
+  stream.render(els, state, actions);
+  assert.ok(els.streamEl.querySelector('[data-message-key="#ops:7"]'));
+  assert.deepEqual(arriving(), [], 'changing audience reveals the received history immediately');
+
+  // Member and search filters also change which history is visible. Only a
+  // subsequent matching post should animate in the filtered stream.
+  state.memberFilter = 'bob';
+  state.searchQuery = 'Burst';
+  stream.render(els, state, actions);
+  assert.deepEqual(arriving(), []);
+  state.view.channels[0].messages.push({ seq: 8, sender: 'bob', sent_at_ms: 8000, text: 'Burst 8' });
+  state.view.channels[0].head_seq = 8;
+  stream.render(els, state, actions);
+  assert.deepEqual(arriving(), ['#ops:8']);
+
+  // While a burst still rises into the same view, a later render keeps the
+  // rows already rising and adds the next match.
+  const burst = (seqs) => {
+    for (const seq of seqs) state.view.channels[0].messages.push({ seq, sender: 'bob', sent_at_ms: seq * 1000, text: `Burst ${seq}` });
+    state.view.channels[0].head_seq = seqs.at(-1);
+    stream.render(els, state, actions);
+  };
+  burst([9, 10]);
+  burst([11]);
+  assert.deepEqual(arriving(), ['#ops:8', '#ops:9', '#ops:10', '#ops:11']);
+
+  // Clearing the search before the burst settles shows the same rows as
+  // history: none of them stays transparent waiting for its turn to rise.
+  const rising = els.streamEl.querySelector('[data-message-key="#ops:10"]');
+  state.searchQuery = '';
+  stream.render(els, state, actions);
+  assert.ok(els.streamEl.querySelector('[data-message-key="#ops:10"]') === rising, 'the row is reused');
+  assert.deepEqual(arriving(), [], 'a reused row settles when the search changes');
+
+  // Changing the audience mid-burst settles the rows it keeps as well.
+  burst([12, 13]);
+  assert.deepEqual(arriving(), ['#ops:12', '#ops:13']);
+  state.conversationFilter = 'channels';
+  stream.render(els, state, actions);
+  assert.ok(els.streamEl.querySelector('[data-message-key="#ops:13"]'));
+  assert.deepEqual(arriving(), [], 'a reused row settles when the audience changes');
 });

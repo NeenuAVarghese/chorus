@@ -189,7 +189,7 @@ const (
 
 	// signalledNotReading identifies a confirmed watch signal without a read.
 	signalledNotReading = "signalled_not_reading"
-	// noWakeRoute identifies an agent with no active watcher or labeled terminal.
+	// noWakeRoute identifies an agent with no active CLI watch.
 	noWakeRoute = "no_wake_route"
 )
 
@@ -1380,11 +1380,6 @@ func (s *swarmHandle) finishLeave(
 	if rec.ChannelRemoved {
 		return nil
 	}
-	if pending {
-		if _, err := s.changeWatch(ctx, agent, "leave", channel); err != nil {
-			return err
-		}
-	}
 	snap := s.state.Map()
 	// This server's copy may not show the removed subscription yet, so agent
 	// is left out of the count explicitly.
@@ -1710,9 +1705,6 @@ func (s *swarmHandle) appendUnderSemaphore(
 	wake := slices.DeleteFunc(slices.Clone(mentions), func(h string) bool {
 		return h == senderLower && h != "all"
 	})
-	if err := s.armReminder(ctx, sender, target, seq, wake); err != nil {
-		return nil, err
-	}
 	if err := s.commitMessage(ctx, target, seq, wake); err != nil {
 		return nil, err
 	}

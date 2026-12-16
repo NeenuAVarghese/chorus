@@ -36,9 +36,9 @@ type Service interface {
 	// Publish as a person or local service and return the saved message. Posting
 	// to a channel creates it if needed and subscribes the sender.
 	PostMessage(context.Context, *PostMessagePayload) (res *PostMessageResult, err error)
-	// Save the latest position the local dashboard displayed for the named person
-	// and conversation. Repeated or superseded positions succeed without moving
-	// the saved position backward.
+	// Acknowledge only the exact messages the local dashboard displayed for the
+	// named person. Repeated, trimmed or replaced entries succeed without changing
+	// other messages.
 	Seen(context.Context, *SeenPayload) (err error)
 	// Open a read-only view of a participant's local Herdr terminal. The browser
 	// acknowledges displayed bytes and receives terminal output until it closes
@@ -148,8 +148,10 @@ type Channel struct {
 }
 
 type ConversationAttention struct {
-	// Position to send back when the person sees this conversation.
+	// Conversation and stream generation that own the unseen entries.
 	Position *SeenPosition
+	// Exact unseen addressed entries in ascending message order.
+	Unseen []*DashboardMessage
 	// Number of the oldest unseen addressed message in the source.
 	OldestSeq int
 	// Number of retained unseen addressed messages.
@@ -161,6 +163,13 @@ type DashboardAttention struct {
 	Viewer string
 	// Conversations with unseen addressed messages, sorted by source and sender.
 	Conversations []*ConversationAttention
+}
+
+type DashboardMessage struct {
+	// Published number of the message displayed.
+	Seq int
+	// Exact stored entry identifier supplied by the dashboard view.
+	Anchor string
 }
 
 // An agent that is not present: its registration expired, or it left the swarm.
@@ -307,14 +316,26 @@ type PostMessageResult struct {
 	Message *Message
 }
 
+type SeenConversation struct {
+	// Exact channel name or incoming inbox address.
+	Source string
+	// Exact sender handle without '@'. Required for an inbox and omitted for a
+	// channel.
+	Peer *string
+	// Stream incarnation that owns these message numbers.
+	Generation string
+	// Only the unseen messages whose full contents were displayed.
+	Messages []*DashboardMessage
+}
+
 // SeenPayload is the payload type of the view service seen method.
 type SeenPayload struct {
 	// Swarm containing the conversation.
 	Swarm string
 	// Person's handle without '@'. Accepted from a loopback peer.
 	Viewer string
-	// Position returned in the dashboard view for this conversation.
-	Position *SeenPosition
+	// Displayed messages grouped by conversation.
+	Conversations []*SeenConversation
 }
 
 type SeenPosition struct {
@@ -325,11 +346,6 @@ type SeenPosition struct {
 	Peer *string
 	// Stream incarnation that owns these message numbers.
 	Generation string
-	// Latest published message number shown for this conversation.
-	Through int
-	// Exact stored entry ID of the displayed message at through. Return it
-	// unchanged.
-	Anchor string
 }
 
 // SwarmView is the result type of the view service view method.
@@ -726,8 +742,10 @@ func validatejsonChannelTransport(value *jsonChannelTransport) (err error) {
 
 // jsonConversationAttentionTransport stores JSON fields until they have been validated.
 type jsonConversationAttentionTransport struct {
-	// Position to send back when the person sees this conversation.
+	// Conversation and stream generation that own the unseen entries.
 	Position *jsonSeenPositionTransport `json:"position"`
+	// Exact unseen addressed entries in ascending message order.
+	Unseen []*jsonDashboardMessageTransport `json:"unseen"`
 	// Number of the oldest unseen addressed message in the source.
 	OldestSeq *conversationAttentionIntTransport `json:"oldest_seq"`
 	// Number of retained unseen addressed messages.
@@ -748,9 +766,22 @@ func validatejsonConversationAttentionTransport(value *jsonConversationAttention
 	if value.Count == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("count", "body"))
 	}
+	if value.Unseen == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("unseen", "body"))
+	}
 	if value.Position != nil {
 		if err2 := validatejsonSeenPositionTransport(value.Position); err2 != nil {
 			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if len(value.Unseen) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("body.unseen", value.Unseen, len(value.Unseen), 1, true))
+	}
+	for _, e := range value.Unseen {
+		if e != nil {
+			if err2 := validatejsonDashboardMessageTransport(e); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
 		}
 	}
 	if value.OldestSeq != nil {
@@ -791,6 +822,36 @@ func validatejsonDashboardAttentionTransport(value *jsonDashboardAttentionTransp
 				err = goa.MergeErrors(err, err2)
 			}
 		}
+	}
+	return err
+}
+
+// jsonDashboardMessageTransport stores JSON fields until they have been validated.
+type jsonDashboardMessageTransport struct {
+	// Published number of the message displayed.
+	Seq *conversationAttentionIntTransport `json:"seq"`
+	// Exact stored entry identifier supplied by the dashboard view.
+	Anchor *string `json:"anchor"`
+}
+
+// validatejsonDashboardMessageTransport checks decoded JSON before it becomes a service value.
+func validatejsonDashboardMessageTransport(value *jsonDashboardMessageTransport) (err error) {
+	if value == nil {
+		return goa.MissingFieldError("body", "JSON value")
+	}
+	if value.Seq == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("seq", "body"))
+	}
+	if value.Anchor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", "body"))
+	}
+	if value.Seq != nil {
+		if int(*value.Seq) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", int(*value.Seq), 1, true))
+		}
+	}
+	if value.Anchor != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", *value.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
 	}
 	return err
 }
@@ -1096,8 +1157,8 @@ func validatejsonPostMessageResultTransport(value *jsonPostMessageResultTranspor
 	return err
 }
 
-// jsonSeenPositionTransport stores JSON fields until they have been validated.
-type jsonSeenPositionTransport struct {
+// jsonSeenConversationTransport stores JSON fields until they have been validated.
+type jsonSeenConversationTransport struct {
 	// Exact channel name or incoming inbox address.
 	Source *string `json:"source"`
 	// Exact sender handle without '@'. Required for an inbox and omitted for a
@@ -1105,15 +1166,12 @@ type jsonSeenPositionTransport struct {
 	Peer *string `json:"peer,omitempty"`
 	// Stream incarnation that owns these message numbers.
 	Generation *string `json:"generation"`
-	// Latest published message number shown for this conversation.
-	Through *conversationAttentionIntTransport `json:"through"`
-	// Exact stored entry ID of the displayed message at through. Return it
-	// unchanged.
-	Anchor *string `json:"anchor"`
+	// Only the unseen messages whose full contents were displayed.
+	Messages []*jsonDashboardMessageTransport `json:"messages"`
 }
 
-// validatejsonSeenPositionTransport checks decoded JSON before it becomes a service value.
-func validatejsonSeenPositionTransport(value *jsonSeenPositionTransport) (err error) {
+// validatejsonSeenConversationTransport checks decoded JSON before it becomes a service value.
+func validatejsonSeenConversationTransport(value *jsonSeenConversationTransport) (err error) {
 	if value == nil {
 		return goa.MissingFieldError("body", "JSON value")
 	}
@@ -1123,11 +1181,8 @@ func validatejsonSeenPositionTransport(value *jsonSeenPositionTransport) (err er
 	if value.Generation == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("generation", "body"))
 	}
-	if value.Through == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("through", "body"))
-	}
-	if value.Anchor == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", "body"))
+	if value.Messages == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("messages", "body"))
 	}
 	if value.Source != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.source", *value.Source, "^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
@@ -1143,13 +1198,54 @@ func validatejsonSeenPositionTransport(value *jsonSeenPositionTransport) (err er
 			err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", *value.Generation, utf8.RuneCountInString(*value.Generation), 128, false))
 		}
 	}
-	if value.Through != nil {
-		if int(*value.Through) < 1 {
-			err = goa.MergeErrors(err, goa.InvalidRangeError("body.through", int(*value.Through), 1, true))
+	if len(value.Messages) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("body.messages", value.Messages, len(value.Messages), 1, true))
+	}
+	for _, e := range value.Messages {
+		if e != nil {
+			if err2 := validatejsonDashboardMessageTransport(e); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
 		}
 	}
-	if value.Anchor != nil {
-		err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", *value.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	return err
+}
+
+// jsonSeenPositionTransport stores JSON fields until they have been validated.
+type jsonSeenPositionTransport struct {
+	// Exact channel name or incoming inbox address.
+	Source *string `json:"source"`
+	// Exact sender handle without '@'. Required for an inbox and omitted for a
+	// channel.
+	Peer *string `json:"peer,omitempty"`
+	// Stream incarnation that owns these message numbers.
+	Generation *string `json:"generation"`
+}
+
+// validatejsonSeenPositionTransport checks decoded JSON before it becomes a service value.
+func validatejsonSeenPositionTransport(value *jsonSeenPositionTransport) (err error) {
+	if value == nil {
+		return goa.MissingFieldError("body", "JSON value")
+	}
+	if value.Source == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("source", "body"))
+	}
+	if value.Generation == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("generation", "body"))
+	}
+	if value.Source != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.source", *value.Source, "^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if value.Peer != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.peer", *value.Peer, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if value.Generation != nil {
+		if utf8.RuneCountInString(*value.Generation) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", *value.Generation, utf8.RuneCountInString(*value.Generation), 1, true))
+		}
+		if utf8.RuneCountInString(*value.Generation) > 128 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", *value.Generation, utf8.RuneCountInString(*value.Generation), 128, false))
+		}
 	}
 	return err
 }
@@ -1461,9 +1557,22 @@ func validateConversationAttentionOriginal(value *ConversationAttention) (err er
 	if value.Position == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("position", "value"))
 	}
+	if value.Unseen == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("unseen", "value"))
+	}
 	if value.Position != nil {
 		if err2 := validateSeenPositionOriginal(value.Position); err2 != nil {
 			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if len(value.Unseen) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("value.unseen", value.Unseen, len(value.Unseen), 1, true))
+	}
+	for _, e := range value.Unseen {
+		if e != nil {
+			if err2 := validateDashboardMessageOriginal(e); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
 		}
 	}
 	if value.OldestSeq < 1 {
@@ -1487,8 +1596,13 @@ func validateSeenPositionOriginal(value *SeenPosition) (err error) {
 	if utf8.RuneCountInString(value.Generation) > 128 {
 		err = goa.MergeErrors(err, goa.InvalidLengthError("value.generation", value.Generation, utf8.RuneCountInString(value.Generation), 128, false))
 	}
-	if value.Through < 1 {
-		err = goa.MergeErrors(err, goa.InvalidRangeError("value.through", value.Through, 1, true))
+	return err
+}
+
+// validateDashboardMessageOriginal checks the original typed value before JSON conversion.
+func validateDashboardMessageOriginal(value *DashboardMessage) (err error) {
+	if value.Seq < 1 {
+		err = goa.MergeErrors(err, goa.InvalidRangeError("value.seq", value.Seq, 1, true))
 	}
 	err = goa.MergeErrors(err, goa.ValidatePattern("value.anchor", value.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
 	return err
@@ -1552,6 +1666,34 @@ func validatePostMessageResultOriginal(value *PostMessageResult) (err error) {
 	if value.Message != nil {
 		if err2 := validateMessageOriginal(value.Message); err2 != nil {
 			err = goa.MergeErrors(err, err2)
+		}
+	}
+	return err
+}
+
+// validateSeenConversationOriginal checks the original typed value before JSON conversion.
+func validateSeenConversationOriginal(value *SeenConversation) (err error) {
+	if value.Messages == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("messages", "value"))
+	}
+	err = goa.MergeErrors(err, goa.ValidatePattern("value.source", value.Source, "^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	if value.Peer != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.peer", *value.Peer, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if utf8.RuneCountInString(value.Generation) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("value.generation", value.Generation, utf8.RuneCountInString(value.Generation), 1, true))
+	}
+	if utf8.RuneCountInString(value.Generation) > 128 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("value.generation", value.Generation, utf8.RuneCountInString(value.Generation), 128, false))
+	}
+	if len(value.Messages) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("value.messages", value.Messages, len(value.Messages), 1, true))
+	}
+	for _, e := range value.Messages {
+		if e != nil {
+			if err2 := validateDashboardMessageOriginal(e); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
 		}
 	}
 	return err
@@ -2099,6 +2241,14 @@ func EncodeConversationAttention(in *ConversationAttention) ([]byte, error) {
 		count := conversationAttentionIntTransport(in.Count)
 		body.Count = &count
 		body.Position = encodeSeenPositionToSeenPositionTransport(in.Position)
+		body.Unseen = make([]*jsonDashboardMessageTransport, len(in.Unseen))
+		for i, val := range in.Unseen {
+			if val == nil {
+				body.Unseen[i] = nil
+				continue
+			}
+			body.Unseen[i] = encodeDashboardMessageToDashboardMessageTransport(val)
+		}
 	}
 	if err := validatejsonConversationAttentionTransport(body); err != nil {
 		return nil, fmt.Errorf("validate ConversationAttention JSON: %w", err)
@@ -2133,6 +2283,14 @@ func ValidateConversationAttentionValue(in *ConversationAttention) error {
 		count := conversationAttentionIntTransport(in.Count)
 		body.Count = &count
 		body.Position = encodeSeenPositionToSeenPositionTransport(in.Position)
+		body.Unseen = make([]*jsonDashboardMessageTransport, len(in.Unseen))
+		for i, val := range in.Unseen {
+			if val == nil {
+				body.Unseen[i] = nil
+				continue
+			}
+			body.Unseen[i] = encodeDashboardMessageToDashboardMessageTransport(val)
+		}
 	}
 	if err := validatejsonConversationAttentionTransport(body); err != nil {
 		return fmt.Errorf("validate ConversationAttention value: %w", err)
@@ -2170,6 +2328,14 @@ func DecodeConversationAttention(data []byte) (out *ConversationAttention, err e
 			Count:     int(*body.Count),
 		}
 		out.Position = decodeSeenPositionTransportToSeenPosition(body.Position)
+		out.Unseen = make([]*DashboardMessage, len(body.Unseen))
+		for i, val := range body.Unseen {
+			if val == nil {
+				out.Unseen[i] = nil
+				continue
+			}
+			out.Unseen[i] = decodeDashboardMessageTransportToDashboardMessage(val)
+		}
 	}
 	return out, nil
 }
@@ -2276,6 +2442,94 @@ func DecodeDashboardAttention(data []byte) (out *DashboardAttention, err error) 
 				continue
 			}
 			out.Conversations[i] = decodeConversationAttentionTransportToConversationAttention(val)
+		}
+	}
+	return out, nil
+}
+
+// EncodeDashboardMessage turns a service value into JSON using the field names in the Goa design.
+func EncodeDashboardMessage(in *DashboardMessage) ([]byte, error) {
+	if err := checkDashboardMessageValue(in); err != nil {
+		return nil, fmt.Errorf("encode DashboardMessage JSON: %w", err)
+	}
+	if err := validateDashboardMessageOriginal(in); err != nil {
+		return nil, fmt.Errorf("validate DashboardMessage value: %w", err)
+	}
+	var body *jsonDashboardMessageTransport
+	{
+		body = &jsonDashboardMessageTransport{
+			Anchor: &in.Anchor,
+		}
+		seq := conversationAttentionIntTransport(in.Seq)
+		body.Seq = &seq
+	}
+	if err := validatejsonDashboardMessageTransport(body); err != nil {
+		return nil, fmt.Errorf("validate DashboardMessage JSON: %w", err)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode DashboardMessage JSON: %w", err)
+	}
+	return data, nil
+}
+
+// ValidateDashboardMessageValue checks the original Go fields against their declared constraints.
+// It returns validation errors without encoding the value as JSON.
+
+func ValidateDashboardMessageValue(in *DashboardMessage) error {
+	if err := checkDashboardMessageValue(in); err != nil {
+		return fmt.Errorf("validate DashboardMessage value: %w", err)
+	}
+	if err := validateDashboardMessageOriginal(in); err != nil {
+		return fmt.Errorf("validate DashboardMessage value: %w", err)
+	}
+
+	if in == nil {
+		return goa.MissingFieldError("result", "DashboardMessage")
+	}
+
+	var body *jsonDashboardMessageTransport
+	{
+		body = &jsonDashboardMessageTransport{
+			Anchor: &in.Anchor,
+		}
+		seq := conversationAttentionIntTransport(in.Seq)
+		body.Seq = &seq
+	}
+	if err := validatejsonDashboardMessageTransport(body); err != nil {
+		return fmt.Errorf("validate DashboardMessage value: %w", err)
+	}
+	return nil
+}
+
+// DecodeDashboardMessage checks JSON field names from the Goa design and returns a service value.
+func DecodeDashboardMessage(data []byte) (out *DashboardMessage, err error) {
+	root, err := readStrictJSON(data)
+	if err != nil {
+		return out, fmt.Errorf("decode DashboardMessage JSON: %w", err)
+	}
+	if err := validateConversationAttentionJSONValue4("", root, ""); err != nil {
+		return out, fmt.Errorf("decode DashboardMessage JSON: %w", err)
+	}
+	var body *jsonDashboardMessageTransport
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		return out, fmt.Errorf("decode DashboardMessage JSON: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return out, fmt.Errorf("decode DashboardMessage JSON: multiple JSON values")
+		}
+		return out, fmt.Errorf("decode DashboardMessage JSON after first value: %w", err)
+	}
+	if err := validatejsonDashboardMessageTransport(body); err != nil {
+		return out, fmt.Errorf("validate DashboardMessage JSON: %w", err)
+	}
+	{
+		out = &DashboardMessage{
+			Seq:    int(*body.Seq),
+			Anchor: *body.Anchor,
 		}
 	}
 	return out, nil
@@ -2928,6 +3182,119 @@ func DecodePostMessageResult(data []byte) (out *PostMessageResult, err error) {
 	return out, nil
 }
 
+// EncodeSeenConversation turns a service value into JSON using the field names in the Goa design.
+func EncodeSeenConversation(in *SeenConversation) ([]byte, error) {
+	if err := checkSeenConversationValue(in); err != nil {
+		return nil, fmt.Errorf("encode SeenConversation JSON: %w", err)
+	}
+	if err := validateSeenConversationOriginal(in); err != nil {
+		return nil, fmt.Errorf("validate SeenConversation value: %w", err)
+	}
+	var body *jsonSeenConversationTransport
+	{
+		body = &jsonSeenConversationTransport{
+			Source:     &in.Source,
+			Peer:       in.Peer,
+			Generation: &in.Generation,
+		}
+		body.Messages = make([]*jsonDashboardMessageTransport, len(in.Messages))
+		for i, val := range in.Messages {
+			if val == nil {
+				body.Messages[i] = nil
+				continue
+			}
+			body.Messages[i] = encodeDashboardMessageToDashboardMessageTransport(val)
+		}
+	}
+	if err := validatejsonSeenConversationTransport(body); err != nil {
+		return nil, fmt.Errorf("validate SeenConversation JSON: %w", err)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode SeenConversation JSON: %w", err)
+	}
+	return data, nil
+}
+
+// ValidateSeenConversationValue checks the original Go fields against their declared constraints.
+// It returns validation errors without encoding the value as JSON.
+
+func ValidateSeenConversationValue(in *SeenConversation) error {
+	if err := checkSeenConversationValue(in); err != nil {
+		return fmt.Errorf("validate SeenConversation value: %w", err)
+	}
+	if err := validateSeenConversationOriginal(in); err != nil {
+		return fmt.Errorf("validate SeenConversation value: %w", err)
+	}
+
+	if in == nil {
+		return goa.MissingFieldError("result", "SeenConversation")
+	}
+
+	var body *jsonSeenConversationTransport
+	{
+		body = &jsonSeenConversationTransport{
+			Source:     &in.Source,
+			Peer:       in.Peer,
+			Generation: &in.Generation,
+		}
+		body.Messages = make([]*jsonDashboardMessageTransport, len(in.Messages))
+		for i, val := range in.Messages {
+			if val == nil {
+				body.Messages[i] = nil
+				continue
+			}
+			body.Messages[i] = encodeDashboardMessageToDashboardMessageTransport(val)
+		}
+	}
+	if err := validatejsonSeenConversationTransport(body); err != nil {
+		return fmt.Errorf("validate SeenConversation value: %w", err)
+	}
+	return nil
+}
+
+// DecodeSeenConversation checks JSON field names from the Goa design and returns a service value.
+func DecodeSeenConversation(data []byte) (out *SeenConversation, err error) {
+	root, err := readStrictJSON(data)
+	if err != nil {
+		return out, fmt.Errorf("decode SeenConversation JSON: %w", err)
+	}
+	if err := validateSeenConversationJSONValue("", root, ""); err != nil {
+		return out, fmt.Errorf("decode SeenConversation JSON: %w", err)
+	}
+	var body *jsonSeenConversationTransport
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		return out, fmt.Errorf("decode SeenConversation JSON: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return out, fmt.Errorf("decode SeenConversation JSON: multiple JSON values")
+		}
+		return out, fmt.Errorf("decode SeenConversation JSON after first value: %w", err)
+	}
+	if err := validatejsonSeenConversationTransport(body); err != nil {
+		return out, fmt.Errorf("validate SeenConversation JSON: %w", err)
+	}
+	{
+		out = &SeenConversation{
+			Source:     *body.Source,
+			Peer:       body.Peer,
+			Generation: *body.Generation,
+		}
+		out.Messages = make([]*DashboardMessage, len(body.Messages))
+		for i, val := range body.Messages {
+			if val == nil {
+				out.Messages[i] = nil
+				continue
+			}
+			out.Messages[i] = decodeDashboardMessageTransportToDashboardMessage(val)
+		}
+	}
+	return out, nil
+}
+
 // EncodeSeenPosition turns a service value into JSON using the field names in the Goa design.
 func EncodeSeenPosition(in *SeenPosition) ([]byte, error) {
 	if err := checkSeenPositionValue(in); err != nil {
@@ -2942,10 +3309,7 @@ func EncodeSeenPosition(in *SeenPosition) ([]byte, error) {
 			Source:     &in.Source,
 			Peer:       in.Peer,
 			Generation: &in.Generation,
-			Anchor:     &in.Anchor,
 		}
-		through := conversationAttentionIntTransport(in.Through)
-		body.Through = &through
 	}
 	if err := validatejsonSeenPositionTransport(body); err != nil {
 		return nil, fmt.Errorf("validate SeenPosition JSON: %w", err)
@@ -2978,10 +3342,7 @@ func ValidateSeenPositionValue(in *SeenPosition) error {
 			Source:     &in.Source,
 			Peer:       in.Peer,
 			Generation: &in.Generation,
-			Anchor:     &in.Anchor,
 		}
-		through := conversationAttentionIntTransport(in.Through)
-		body.Through = &through
 	}
 	if err := validatejsonSeenPositionTransport(body); err != nil {
 		return fmt.Errorf("validate SeenPosition value: %w", err)
@@ -3018,8 +3379,6 @@ func DecodeSeenPosition(data []byte) (out *SeenPosition, err error) {
 			Source:     *body.Source,
 			Peer:       body.Peer,
 			Generation: *body.Generation,
-			Through:    int(*body.Through),
-			Anchor:     *body.Anchor,
 		}
 	}
 	return out, nil
@@ -3590,6 +3949,14 @@ func decodeConversationAttentionTransportToConversationAttention(v *jsonConversa
 		Count:     int(*v.Count),
 	}
 	res.Position = decodeSeenPositionTransportToSeenPosition(v.Position)
+	res.Unseen = make([]*DashboardMessage, len(v.Unseen))
+	for i, val := range v.Unseen {
+		if val == nil {
+			res.Unseen[i] = nil
+			continue
+		}
+		res.Unseen[i] = decodeDashboardMessageTransportToDashboardMessage(val)
+	}
 
 	return res
 }
@@ -3605,6 +3972,15 @@ func decodeDashboardAttentionTransportToDashboardAttention(v *jsonDashboardAtten
 			continue
 		}
 		res.Conversations[i] = decodeConversationAttentionTransportToConversationAttention(val)
+	}
+
+	return res
+}
+
+func decodeDashboardMessageTransportToDashboardMessage(v *jsonDashboardMessageTransport) *DashboardMessage {
+	res := &DashboardMessage{
+		Seq:    int(*v.Seq),
+		Anchor: *v.Anchor,
 	}
 
 	return res
@@ -3697,8 +4073,6 @@ func decodeSeenPositionTransportToSeenPosition(v *jsonSeenPositionTransport) *Se
 		Source:     *v.Source,
 		Peer:       v.Peer,
 		Generation: *v.Generation,
-		Through:    int(*v.Through),
-		Anchor:     *v.Anchor,
 	}
 
 	return res
@@ -3777,6 +4151,14 @@ func encodeConversationAttentionToConversationAttentionTransport(v *Conversation
 	count := conversationAttentionIntTransport(v.Count)
 	res.Count = &count
 	res.Position = encodeSeenPositionToSeenPositionTransport(v.Position)
+	res.Unseen = make([]*jsonDashboardMessageTransport, len(v.Unseen))
+	for i, val := range v.Unseen {
+		if val == nil {
+			res.Unseen[i] = nil
+			continue
+		}
+		res.Unseen[i] = encodeDashboardMessageToDashboardMessageTransport(val)
+	}
 
 	return res
 }
@@ -3793,6 +4175,16 @@ func encodeDashboardAttentionToDashboardAttentionTransport(v *DashboardAttention
 		}
 		res.Conversations[i] = encodeConversationAttentionToConversationAttentionTransport(val)
 	}
+
+	return res
+}
+
+func encodeDashboardMessageToDashboardMessageTransport(v *DashboardMessage) *jsonDashboardMessageTransport {
+	res := &jsonDashboardMessageTransport{
+		Anchor: &v.Anchor,
+	}
+	seq := conversationAttentionIntTransport(v.Seq)
+	res.Seq = &seq
 
 	return res
 }
@@ -3919,10 +4311,7 @@ func encodeSeenPositionToSeenPositionTransport(v *SeenPosition) *jsonSeenPositio
 		Source:     &v.Source,
 		Peer:       v.Peer,
 		Generation: &v.Generation,
-		Anchor:     &v.Anchor,
 	}
-	through := conversationAttentionIntTransport(v.Through)
-	res.Through = &through
 
 	return res
 }
@@ -4544,7 +4933,14 @@ func validateConversationAttentionJSONValue(path string, value any, description 
 		case "position":
 			if err := validateConversationAttentionJSONValue2(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Position to send back when the person sees this conversation.",
+				typed[key], "Conversation and stream generation that own the unseen entries.",
+			); err != nil {
+				return err
+			}
+		case "unseen":
+			if err := validateConversationAttentionJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Exact unseen addressed entries in ascending message order.",
 			); err != nil {
 				return err
 			}
@@ -4553,6 +4949,7 @@ func validateConversationAttentionJSONValue(path string, value any, description 
 				"count",
 				"oldest_seq",
 				"position",
+				"unseen",
 			})
 		}
 	}
@@ -4579,13 +4976,6 @@ func validateConversationAttentionJSONValue2(path string, value any, description
 	sort.Strings(keys)
 	for _, key := range keys {
 		switch key {
-		case "anchor":
-			if err := validateAgentJSONValue3(
-				generatedJSONChildPath(path, key, false),
-				typed[key], "Exact stored entry ID of the displayed message at through. Return it unchanged.",
-			); err != nil {
-				return err
-			}
 		case "generation":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
@@ -4607,20 +4997,82 @@ func validateConversationAttentionJSONValue2(path string, value any, description
 			); err != nil {
 				return err
 			}
-		case "through":
+		default:
+			return unknownJSONFieldError(path, key, []string{
+				"generation",
+				"peer",
+				"source",
+			})
+		}
+	}
+	return nil
+}
+
+// validateConversationAttentionJSONValue3 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateConversationAttentionJSONValue3(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "array", "null", description)
+	}
+	typed, ok := value.([]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "array", decodedJSONType(value), description)
+	}
+	for index, item := range typed {
+		if item == nil {
+			continue
+		}
+		if err := validateConversationAttentionJSONValue4(
+			generatedJSONChildPath(path, strconv.Itoa(index), true),
+			item, description,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateConversationAttentionJSONValue4 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateConversationAttentionJSONValue4(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "object", "null", description)
+	}
+	typed, ok := value.(map[string]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "object", decodedJSONType(value), description)
+	}
+	keys := make([]string, 0, len(typed))
+	for key := range typed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		switch key {
+		case "anchor":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Exact stored entry identifier supplied by the dashboard view.",
+			); err != nil {
+				return err
+			}
+		case "seq":
 			if err := validateAgentJSONValue6(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Latest published message number shown for this conversation.",
+				typed[key], "Published number of the message displayed.",
 			); err != nil {
 				return err
 			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
 				"anchor",
-				"generation",
-				"peer",
-				"source",
-				"through",
+				"seq",
 			})
 		}
 	}
@@ -4916,6 +5368,93 @@ func validatePostMessageResultJSONValue(path string, value any, description stri
 				"message",
 				"target",
 			})
+		}
+	}
+	return nil
+}
+
+// validateSeenConversationJSONValue checks one value whose JSON shape is fixed by the generated Goa type.
+func validateSeenConversationJSONValue(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "object", "null", description)
+	}
+	typed, ok := value.(map[string]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "object", decodedJSONType(value), description)
+	}
+	keys := make([]string, 0, len(typed))
+	for key := range typed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		switch key {
+		case "generation":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Stream incarnation that owns these message numbers.",
+			); err != nil {
+				return err
+			}
+		case "messages":
+			if err := validateSeenConversationJSONValue2(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Only the unseen messages whose full contents were displayed.",
+			); err != nil {
+				return err
+			}
+		case "peer":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Exact sender handle without '@'. Required for an inbox and omitted for a channel.",
+			); err != nil {
+				return err
+			}
+		case "source":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Exact channel name or incoming inbox address.",
+			); err != nil {
+				return err
+			}
+		default:
+			return unknownJSONFieldError(path, key, []string{
+				"generation",
+				"messages",
+				"peer",
+				"source",
+			})
+		}
+	}
+	return nil
+}
+
+// validateSeenConversationJSONValue2 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateSeenConversationJSONValue2(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "array", "null", description)
+	}
+	typed, ok := value.([]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "array", decodedJSONType(value), description)
+	}
+	for index, item := range typed {
+		if item == nil {
+			continue
+		}
+		if err := validateConversationAttentionJSONValue4(
+			generatedJSONChildPath(path, strconv.Itoa(index), true),
+			item, description,
+		); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -5664,6 +6203,13 @@ func checkConversationAttentionConversationAttentionValue(in *ConversationAttent
 		if suffix, err := checkConversationAttentionSeenPositionValue(in.Position, active); err != nil {
 			return generatedJSONChildPath("", "position", false) + suffix, err
 		}
+		for index1, item1 := range in.Unseen {
+			_ = index1
+			_ = item1
+			if suffix, err := checkConversationAttentionDashboardMessageValue(item1, active); err != nil {
+				return generatedJSONChildPath(generatedJSONChildPath("", "unseen", false), strconv.Itoa(index1), true) + suffix, err
+			}
+		}
 	}
 	return "", nil
 }
@@ -5690,6 +6236,21 @@ func checkConversationAttentionSeenPositionValue(in *SeenPosition, active map[an
 		if !utf8.ValidString(string(in.Generation)) {
 			return generatedJSONChildPath("", "generation", false), fmt.Errorf("invalid UTF-8")
 		}
+	}
+	return "", nil
+}
+
+// checkConversationAttentionDashboardMessageValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkConversationAttentionDashboardMessageValue(in *DashboardMessage, active map[any]bool) (string, error) {
+	if in == nil {
+		return "", nil
+	}
+	if active[in] {
+		return "", fmt.Errorf("cyclic Go value")
+	}
+	active[in] = true
+	defer delete(active, in)
+	if in != nil {
 		if !utf8.ValidString(string(in.Anchor)) {
 			return generatedJSONChildPath("", "anchor", false), fmt.Errorf("invalid UTF-8")
 		}
@@ -5732,6 +6293,18 @@ func checkDashboardAttentionDashboardAttentionValue(in *DashboardAttention, acti
 		}
 	}
 	return "", nil
+}
+
+// checkDashboardMessageValue checks text and cycles before conversion.
+func checkDashboardMessageValue(in *DashboardMessage) error {
+	if in == nil {
+		return fmt.Errorf("missing root value")
+	}
+	active := make(map[any]bool)
+	if suffix, err := checkConversationAttentionDashboardMessageValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
+	}
+	return nil
 }
 
 // checkDepartedValue checks text and cycles before conversion.
@@ -5878,6 +6451,51 @@ func checkPostMessageResultPostMessageResultValue(in *PostMessageResult, active 
 		}
 		if suffix, err := checkChannelMessageValue(in.Message, active); err != nil {
 			return generatedJSONChildPath("", "message", false) + suffix, err
+		}
+	}
+	return "", nil
+}
+
+// checkSeenConversationValue checks text and cycles before conversion.
+func checkSeenConversationValue(in *SeenConversation) error {
+	if in == nil {
+		return fmt.Errorf("missing root value")
+	}
+	active := make(map[any]bool)
+	if suffix, err := checkSeenConversationSeenConversationValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
+	}
+	return nil
+}
+
+// checkSeenConversationSeenConversationValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkSeenConversationSeenConversationValue(in *SeenConversation, active map[any]bool) (string, error) {
+	if in == nil {
+		return "", nil
+	}
+	if active[in] {
+		return "", fmt.Errorf("cyclic Go value")
+	}
+	active[in] = true
+	defer delete(active, in)
+	if in != nil {
+		if !utf8.ValidString(string(in.Source)) {
+			return generatedJSONChildPath("", "source", false), fmt.Errorf("invalid UTF-8")
+		}
+		if in.Peer != nil {
+			if !utf8.ValidString(string(*in.Peer)) {
+				return generatedJSONChildPath("", "peer", false), fmt.Errorf("invalid UTF-8")
+			}
+		}
+		if !utf8.ValidString(string(in.Generation)) {
+			return generatedJSONChildPath("", "generation", false), fmt.Errorf("invalid UTF-8")
+		}
+		for index1, item1 := range in.Messages {
+			_ = index1
+			_ = item1
+			if suffix, err := checkConversationAttentionDashboardMessageValue(item1, active); err != nil {
+				return generatedJSONChildPath(generatedJSONChildPath("", "messages", false), strconv.Itoa(index1), true) + suffix, err
+			}
 		}
 	}
 	return "", nil

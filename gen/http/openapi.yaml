@@ -133,7 +133,7 @@ paths:
             tags:
                 - view
             summary: seen view
-            description: Save the latest position the local dashboard displayed for the named person and conversation. Repeated or superseded positions succeed without moving the saved position backward.
+            description: Acknowledge only the exact messages the local dashboard displayed for the named person. Repeated, trimmed or replaced entries succeed without changing other messages.
             operationId: view#seen
             parameters:
                 - name: swarm
@@ -154,12 +154,12 @@ paths:
                   schema:
                     $ref: '#/definitions/ViewSeenRequestBody'
                     required:
-                        - position
+                        - conversations
             responses:
                 "204":
                     description: No Content response.
                 "400":
-                    description: 'invalid_position: The displayed entry must match the message number and conversation. An inbox position must name this viewer''s inbox and the other sender. A channel position does not have a sender.'
+                    description: 'invalid_position: An entry must match the published message number, viewer and conversation. An inbox must name this viewer and the other sender. A channel does not have a sender.'
                     schema:
                         $ref: '#/definitions/ViewSeenInvalidPositionResponseBody'
                     examples:
@@ -566,19 +566,34 @@ definitions:
                 minimum: 1
             position:
                 $ref: '#/definitions/SeenPosition'
+            unseen:
+                type: array
+                items:
+                    $ref: '#/definitions/DashboardMessage'
+                description: Exact unseen addressed entries in ascending message order.
+                example:
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                minItems: 1
         example:
             count: 2
             oldest_seq: 12
             position:
-                anchor: 1793659200000-0
                 generation: "1"
                 peer: api
                 source: '#review'
-                through: 14
+            unseen:
+                - anchor: 5-0
+                  seq: 521182886835644119
+                - anchor: 5-0
+                  seq: 521182886835644119
         required:
             - position
             - oldest_seq
             - count
+            - unseen
     DashboardAttention:
         title: DashboardAttention
         type: object
@@ -592,27 +607,36 @@ definitions:
                     - count: 2
                       oldest_seq: 12
                       position:
-                        anchor: 1793659200000-0
                         generation: "1"
                         peer: api
                         source: '#review'
-                        through: 14
+                      unseen:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
                     - count: 2
                       oldest_seq: 12
                       position:
-                        anchor: 1793659200000-0
                         generation: "1"
                         peer: api
                         source: '#review'
-                        through: 14
+                      unseen:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
                     - count: 2
                       oldest_seq: 12
                       position:
-                        anchor: 1793659200000-0
                         generation: "1"
                         peer: api
                         source: '#review'
-                        through: 14
+                      unseen:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
             viewer:
                 type: string
                 description: Handle of the person who requested these counts.
@@ -622,31 +646,61 @@ definitions:
                 - count: 2
                   oldest_seq: 12
                   position:
-                    anchor: 1793659200000-0
                     generation: "1"
                     peer: api
                     source: '#review'
-                    through: 14
+                  unseen:
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                    - anchor: 5-0
+                      seq: 521182886835644119
                 - count: 2
                   oldest_seq: 12
                   position:
-                    anchor: 1793659200000-0
                     generation: "1"
                     peer: api
                     source: '#review'
-                    through: 14
+                  unseen:
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                    - anchor: 5-0
+                      seq: 521182886835644119
                 - count: 2
                   oldest_seq: 12
                   position:
-                    anchor: 1793659200000-0
                     generation: "1"
                     peer: api
                     source: '#review'
-                    through: 14
+                  unseen:
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                    - anchor: 5-0
+                      seq: 521182886835644119
             viewer: you
         required:
             - viewer
             - conversations
+    DashboardMessage:
+        title: DashboardMessage
+        type: object
+        properties:
+            anchor:
+                type: string
+                description: Exact stored entry identifier supplied by the dashboard view.
+                example: 5-0
+                pattern: ^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$
+            seq:
+                type: integer
+                description: Published number of the message displayed.
+                example: 521182886835644119
+                format: int64
+                minimum: 1
+        example:
+            anchor: 5-0
+            seq: 521182886835644119
+        required:
+            - seq
+            - anchor
     Departed:
         title: Departed
         type: object
@@ -964,15 +1018,54 @@ definitions:
         required:
             - target
             - message
+    SeenConversation:
+        title: SeenConversation
+        type: object
+        properties:
+            generation:
+                type: string
+                description: Stream incarnation that owns these message numbers.
+                example: "1"
+                minLength: 1
+                maxLength: 128
+            messages:
+                type: array
+                items:
+                    $ref: '#/definitions/DashboardMessage'
+                description: Only the unseen messages whose full contents were displayed.
+                example:
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                minItems: 1
+            peer:
+                type: string
+                description: Exact sender handle without '@'. Required for an inbox and omitted for a channel.
+                example: api
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            source:
+                type: string
+                description: Exact channel name or incoming inbox address.
+                example: '#review'
+                pattern: ^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+        example:
+            generation: "1"
+            messages:
+                - anchor: 5-0
+                  seq: 521182886835644119
+                - anchor: 5-0
+                  seq: 521182886835644119
+            peer: api
+            source: '#review'
+        required:
+            - source
+            - generation
+            - messages
     SeenPosition:
         title: SeenPosition
         type: object
         properties:
-            anchor:
-                type: string
-                description: Exact stored entry ID of the displayed message at through. Return it unchanged.
-                example: 1793659200000-0
-                pattern: ^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$
             generation:
                 type: string
                 description: Stream incarnation that owns these message numbers.
@@ -989,23 +1082,13 @@ definitions:
                 description: Exact channel name or incoming inbox address.
                 example: '#review'
                 pattern: ^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
-            through:
-                type: integer
-                description: Latest published message number shown for this conversation.
-                example: 14
-                format: int64
-                minimum: 1
         example:
-            anchor: 1793659200000-0
             generation: "1"
             peer: api
             source: '#review'
-            through: 14
         required:
             - source
             - generation
-            - through
-            - anchor
     SwarmView:
         title: SwarmView
         type: object
@@ -1404,27 +1487,36 @@ definitions:
                     - count: 2
                       oldest_seq: 12
                       position:
-                        anchor: 1793659200000-0
                         generation: "1"
                         peer: api
                         source: '#review'
-                        through: 14
+                      unseen:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
                     - count: 2
                       oldest_seq: 12
                       position:
-                        anchor: 1793659200000-0
                         generation: "1"
                         peer: api
                         source: '#review'
-                        through: 14
+                      unseen:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
                     - count: 2
                       oldest_seq: 12
                       position:
-                        anchor: 1793659200000-0
                         generation: "1"
                         peer: api
                         source: '#review'
-                        through: 14
+                      unseen:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
                 viewer: you
             channels:
                 - head_seq: 14
@@ -2066,17 +2158,65 @@ definitions:
         title: ViewSeenRequestBody
         type: object
         properties:
-            position:
-                $ref: '#/definitions/SeenPosition'
+            conversations:
+                type: array
+                items:
+                    $ref: '#/definitions/SeenConversation'
+                description: Displayed messages grouped by conversation.
+                example:
+                    - generation: "1"
+                      messages:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                      peer: api
+                      source: '#review'
+                    - generation: "1"
+                      messages:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                      peer: api
+                      source: '#review'
+                    - generation: "1"
+                      messages:
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                        - anchor: 5-0
+                          seq: 521182886835644119
+                      peer: api
+                      source: '#review'
+                minItems: 1
         example:
-            position:
-                anchor: 1793659200000-0
-                generation: "1"
-                peer: api
-                source: '#review'
-                through: 14
+            conversations:
+                - generation: "1"
+                  messages:
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                  peer: api
+                  source: '#review'
+                - generation: "1"
+                  messages:
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                  peer: api
+                  source: '#review'
+                - generation: "1"
+                  messages:
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                    - anchor: 5-0
+                      seq: 521182886835644119
+                  peer: api
+                  source: '#review'
         required:
-            - position
+            - conversations
     ViewSwarmsResponseBody:
         title: ViewSwarmsResponseBody
         type: object

@@ -35,11 +35,11 @@ var _ = Design("Chorus Architecture", "Token-minimal multi-agent coordination MC
 
 		Container(
 			"Chorus MCP Server",
-			"Serves MCP tools, watch requests, and the dashboard. Signals CLI watchers and reminds agents whose watch stays missing.",
+			"Serves MCP tools, watch requests, and the dashboard. Signals CLI watchers and reports their reachability.",
 			"Go, Goa-AI & Pulse",
 			func() {
 				URL("https://github.com/goadesign/chorus")
-				Uses("Herdr Core", "Verifies terminal ownership, delivers guarded watch reminders, and streams terminal output to the dashboard", "Local hc connect", Asynchronous)
+				Uses("Herdr Core", "Verifies terminal ownership and streams terminal output to the dashboard", "Local hc connect", Asynchronous)
 				Uses("Chorus/Swarm Control Plane", "Replicates swarm state and shares CLI watch leases", "Redis Lua + Pub/Sub", Asynchronous)
 				Uses("Chorus/Message Streams", "Appends messages and snapshots unread deltas when head > watermark", "Redis XADD / XRANGE", Synchronous)
 				Uses("Chorus/Publication Lock", "Serializes publication, watch confirmations, and dashboard acknowledgements per target", "Pulse Semaphore", Synchronous)
@@ -48,7 +48,7 @@ var _ = Design("Chorus Architecture", "Token-minimal multi-agent coordination MC
 
 		Container(
 			"Swarm Control Plane",
-			"Replicates presence, channel state, subscriptions, read positions, watch signals, and dashboard seen positions. Leases CLI watches and coordinates reminders.",
+			"Replicates presence, channel state, subscriptions, read positions, watch signals, and dashboard seen positions. Leases CLI watches.",
 			"Redis & Pulse rmap",
 			func() {
 				Tag("Database")

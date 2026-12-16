@@ -73,7 +73,7 @@ func (c *Client) PostMessage(ctx context.Context, p *PostMessagePayload) (res *P
 // Seen calls the "seen" endpoint of the "view" service.
 // Seen may return the following errors:
 //   - "invalid_viewer" (type *goa.ServiceError): The viewer handle is reserved or belongs to an active agent or local service.
-//   - "invalid_position" (type *goa.ServiceError): The displayed entry must match the message number and conversation. An inbox position must name this viewer's inbox and the other sender. A channel position does not have a sender.
+//   - "invalid_position" (type *goa.ServiceError): An entry must match the published message number, viewer and conversation. An inbox must name this viewer and the other sender. A channel does not have a sender.
 //   - error: internal error
 func (c *Client) Seen(ctx context.Context, p *SeenPayload) (err error) {
 	_, err = c.SeenEndpoint(ctx, p)

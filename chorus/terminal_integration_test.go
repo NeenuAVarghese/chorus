@@ -40,11 +40,9 @@ type terminalInventory struct {
 }
 
 // presenceTerminals observes the same records used by the real watch handler.
-// It captures any reminder the driver would have submitted.
 type presenceTerminals struct {
 	*terminalInventory
-	pastes chan string
-	lists  atomic.Int64
+	lists atomic.Int64
 }
 
 // pausedTerminalLookup holds a claimed read after it resolved its registration.
@@ -81,101 +79,6 @@ func (f pausedRegistrationRefresh) RefreshTerminalRegistration(
 	}
 }
 
-// TestIdleTerminalReadsSignalAfterWatchEnds leaves a printed signal unread
-// and verifies Chorus only types the reminder once no watch is running.
-func TestIdleTerminalReadsSignalAfterWatchEnds(t *testing.T) {
-	const swarm, agent = "idle-signal", "builder"
-	ctx := t.Context()
-	term := testAgentTerminal("t1", 73)
-	term.Status = &hcdriver.Status{State: "idle"}
-	hc := &presenceTerminals{
-		terminalInventory: &terminalInventory{records: map[string]hcdriver.Terminal{term.Address: term}},
-		pastes:            make(chan string, 2),
-	}
-	bindings := hcdriver.NewBindings(hc, "zsh", func(int) bool { return true }, unverifiedProcessIdentity)
-	c := newTestCluster(t, 2, []chorus.Option{chorus.WithTerminalBindings(bindings)})
-	primary, secondary := c.replicas[0], c.replicas[1]
-	server := primary.httpServer
-	server.Client().Transport = claimedTerminalTransport{
-		RoundTripper: server.Client().Transport,
-		address:      term.Address,
-	}
-	worker, writer := c.newAgent(0, swarm, agent), c.newAgent(1, swarm, "lead")
-	join := map[string]any{"channels": []string{"#work", "#other"}}
-	worker.call("join", join)
-	writer.call("join", join)
-	writer.send("#work", "@builder Start the work.", 0)
-
-	base, err := url.Parse(server.URL)
-	require.NoError(t, err)
-	watch := genwatchclient.NewClient(
-		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
-	)
-	raw, err := watch.Collect()(ctx, &genwatch.CollectPayload{
-		Agent: agent, MentionsOnly: true, Limit: 20, WaitSec: 1,
-	})
-	require.NoError(t, err)
-	delivery, ok := raw.(*genwatch.CollectResult).Outcome.AsDelivery()
-	require.True(t, ok)
-	_, err = watch.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: agent, Confirmation: delivery.Confirmation})
-	require.NoError(t, err)
-
-	// A new watch on another channel owns the live lease, while the first
-	// signal still points to a message in #work that the client has not read.
-	watchCtx, stopWatch := context.WithCancel(ctx)
-	watchDone := make(chan error, 1)
-	other := "#other"
-	go func() {
-		defer close(watchDone)
-		_, err := watch.Collect()(watchCtx, &genwatch.CollectPayload{
-			Agent: agent, From: &other, MentionsOnly: true, Limit: 20, WaitSec: 10,
-		})
-		watchDone <- err
-	}()
-	t.Cleanup(func() { stopWatch(); <-watchDone })
-	key := "chorus:" + swarm + ":watch:" + agent
-	require.Eventually(t, func() bool {
-		until, err := c.rdb.HGet(ctx, key, "until").Int64()
-		return err == nil && until > time.Now().UnixMilli()
-	}, time.Second, 10*time.Millisecond)
-	c.advanceClock(119 * time.Second)
-	claim, err := secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
-	require.NoError(t, err)
-	assert.Empty(t, claim, "the unread signal is inside the two-minute window")
-	c.advanceClock(time.Second)
-	claim, err = secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
-	require.NoError(t, err)
-	assert.Empty(t, claim, "an active watch prevents claiming an old unread signal")
-	state, err := secondary.svc.WatchReminder(ctx, swarm, agent, true)
-	require.NoError(t, err)
-	assert.True(t, state.Due.IsZero() || state.Due.After(time.Now()), "an active watch cannot be due for a reminder")
-
-	driverCtx, stopDriver := context.WithCancel(ctx)
-	driverDone := make(chan struct{})
-	go func() {
-		defer close(driverDone)
-		hcdriver.Run(driverCtx, hc, primary.svc, bindings, 5*time.Minute)
-	}()
-	t.Cleanup(func() { stopDriver(); <-driverDone })
-	require.Eventually(t, func() bool { return hc.lists.Load() >= 2 }, time.Second, 10*time.Millisecond)
-	assert.Empty(t, hc.pastes, "Herdr received no input during the running watch")
-	stopWatch()
-	<-watchDone
-	select {
-	case prompt := <-hc.pastes:
-		assert.Contains(t, prompt, "[Chorus] 1 new message: call read")
-	case <-time.After(2 * time.Second):
-		t.Fatal("the idle terminal did not receive a reminder for its unread signal")
-	}
-	claim, err = secondary.svc.ClaimWatchReminder(ctx, swarm, agent, true)
-	require.NoError(t, err)
-	assert.Empty(t, claim, "the other server cannot claim the same unread signal")
-	assert.Contains(t, worker.call("read", nil), "Start the work.")
-	state, err = secondary.svc.WatchReminder(ctx, swarm, agent, true)
-	require.NoError(t, err)
-	assert.True(t, state.Due.IsZero(), "reading satisfies the reminder")
-}
-
 // unverifiedProcessIdentity models a system that can check a PID but cannot
 // verify its process start time.
 func unverifiedProcessIdentity(int) string { return "" }
@@ -190,7 +93,6 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	term.PID = &shellPID
 	hc := &presenceTerminals{
 		terminalInventory: &terminalInventory{records: map[string]hcdriver.Terminal{term.Address: term}},
-		pastes:            make(chan string, 2),
 	}
 	var live atomic.Bool
 	live.Store(true)
@@ -230,7 +132,6 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, "73", current.Labels["chorus.bound"])
 	require.Equal(t, "73:agent-start", current.Labels["chorus.process-start"])
-	require.Nil(t, current.Status)
 
 	initialSeen := c.currentTime().Unix()
 	c.advanceClock(time.Second)
@@ -283,7 +184,6 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	}
 	cancel()
 	<-stopped
-	assert.Empty(t, hc.pastes, "the closed watch already signalled the addressed publication")
 
 	// Try refreshing at the service boundary when the bound child exits and
 	// when it comes back too late. The driver can skip these attempts.
@@ -1073,16 +973,6 @@ func (f *presenceTerminals) Subscribe(ctx context.Context, emit func(hcdriver.Up
 	emit(hcdriver.Update{Snapshot: true, Terminals: terms})
 	<-ctx.Done()
 	return ctx.Err()
-}
-
-// Send records the requested terminal input.
-func (f *presenceTerminals) Send(ctx context.Context, _, _, text string) error {
-	select {
-	case f.pastes <- text:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 // Terminals counts inventory reads from the subscription and later scans.
