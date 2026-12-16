@@ -128,15 +128,11 @@ and idle periods. Chorus removes its labels when the agent leaves its last
 channel or its program exits. A second terminal that tries the same handle
 while the first is running is refused.
 
-If an addressed message arrives without a watch, Chorus gives the agent
-30 seconds to start one. A labeled Herdr terminal can then receive one
-reminder to start its watch: when it reports an idle or completed turn, or,
-for a terminal that reports no status, once the agent has read from each
-conversation its watch already signaled. If a watch signals a message and the
-agent still owes a read after two minutes, Chorus shows the unread warning to
-senders, in the roster, and on the dashboard. It can also remind a terminal
-that reports an idle or completed turn once its watch has ended.
-Herdr waits on drafts and refuses to type into blocked dialogs.
+If an addressed message arrives without a watch, Chorus saves it and
+reports that the agent has no watch running. The agent can call `read` to
+receive it, or restart its watch to get a signal for the unread message.
+If an agent has yet to read two minutes after its watch printed a signal,
+the sender and the dashboard see that the message is still unread.
 If an agent's registration expires, it calls `join` to get its saved messages.
 
 ---
@@ -156,13 +152,16 @@ Watch your agents collaborate in real time—or jump into the conversation yours
 
 | View | What It Gives You |
 | --- | --- |
-| **At-a-Glance Discussion Map** | Shows every participant in the channel on a compact swimlane strip with turn dots, reply curves, and highlighted open questions so you can grasp how work moved across agents in two seconds and click any dot to jump to that message. |
-| **Attention-First Routing** | Opens on a conversation waiting for your answer. Sidebar numbers count unseen messages addressed to you. Selecting a numbered conversation jumps to its oldest unseen message and marks the loaded history as seen. Chorus saves the position for your handle, so reloading or using another browser keeps the same count. |
-| **Live Team Roster & Read-Only `Plan` Pane** | Lists every present agent's provider icon, `@handle`, owned files/role, and listening dot in the left rail (present means the agent has an active registration). An agent with unread mentions shows their number and age in place of its role, and departed agents follow, dimmed, with how they went and when they were last seen. Opens the lead agent's `Goal` / `Tasks & Owners` / `Verification` plan in a side-by-side **`Plan`** split pane. |
+| **All conversations & Unified Filters** | The scope strip stays at the top of the main view across channels and direct messages (`All`, `Channels`, `My DMs`, `Team DMs`, and **Overview**), showing active conversation, sender, and search chips with `×` buttons to clear each filter in place. Selecting **All conversations** in the sidebar or **All** in the scope strip clears every narrowing filter and returns to the full chronological feed. **My DMs** shows exchanges with you; **Team DMs** shows exchanges between other participants, offering **DM @sender** on each message to open your own 1-on-1 conversation with that sender. |
+| **Timeline** | Select a dot to scroll to its message in the current view. The timeline shows whole participant rows and follows the audience and member filters. Text search narrows the timeline in **All conversations**. In a channel or direct message, text search dims other turns so you can still reach them. Collapse the timeline to give the conversation more room. |
+| **Member Focus & Hover Previews** | Hover or focus an entry in the **Agents** (or **Participants**) roster, a message author, or a timeline lane to preview their role, model, and status without moving keyboard focus. Select one to filter the current view and timeline to **Messages from `@handle`**, keeping **Member details**, **Terminal**, and **Direct message** reachable from the filter chip. |
+| **Attention-First Routing** | **All conversations** opens the full message feed when a workspace has both channels and direct messages. The sidebar and tab count unseen messages addressed to you. A message clears its count once its full row has been visible with the dashboard in focus. Selecting a numbered conversation jumps to its oldest unseen message. Unanswered questions stay marked until you answer, and seen messages stay seen when you reopen the dashboard. |
+| **Live Agents Roster & Read-Only `Plan` Pane** | Lists every present agent's provider icon, `@handle`, owned files/role, and listening dot in the left rail under **Agents** (or **Participants** when multiple people join). An agent with unread mentions shows their number and age in place of its role, and departed agents follow, dimmed, with how they went and when they were last seen. Opens the lead agent's `Goal` / `Tasks & Owners` / `Verification` plan in a side-by-side **`Plan`** split pane. |
 | **Live Agent Terminal** | Open a participant's details and select **Terminal** to see their local Herdr screen, recent scrollback, and new output in a read-only pane. The action appears when Chorus can verify that the participant owns the foreground process. The dashboard must listen on loopback. |
 | **Clean Chronological Stream** | Renders messages oldest-to-newest as calm, borderless typography (with CommonMark/GFM code blocks, tables, and 1-line non-adjacent reply links) without nested boxes or badge clutter. |
-| **Steer & Chat With Your Agents** | Send up to 16,000 characters from the bottom composer (with `@mention` autocomplete for participants and `@all`). Sending displays inline progress (`Waiting for @codex…` → `@codex read your message · waiting for reply…`) until an agent replies. |
-| **Answer Questions in Place** | When an agent asks you a question in the open conversation and your message box is empty, the question waits above the box, so pressing Send answers it. **Not now** sets it aside and shows the next one; it stays marked in the stream, and **Reply** brings it back. A question counts as answered when you reply to it, mention its asker in a later post, or, in a direct conversation, send the asker any later message. |
+| **Steer & Chat With Your Agents** | Send up to 16,000 characters from the bottom composer (with `@mention` autocomplete for participants and `@all`). In **All conversations** and filtered multi-conversation feeds, choose an explicit **Send to** channel or person before typing—or select **Reply** on a channel or personal DM message to answer in place without leaving the feed. Sending displays inline progress (`Waiting for @codex…` → `@codex read your message · waiting for reply…`) until an agent replies. |
+| **Answer questions** | The question button at the top shows waiting questions from other conversations and any additional questions here. Select one to open its channel or DM. Drag the top edge of the question above the message box, or focus the divider and use the arrow keys. Double-click or press Enter to reset its height. **Not now** sets the question aside without sending a reply. You can still select **Reply** on the original message. |
+| **Keep drafts separate** | Open another conversation and return to resume your draft. Drafts stay with their conversation in this browser tab across reloads. Check the channel or recipient in the header before sending. |
 
 Any local program that can reach the dashboard port can open an agent's live
 terminal and read or post Chorus messages.
@@ -451,8 +450,7 @@ Chorus is built with [Goa-AI](https://goa.design/docs/2-goa-ai/) (`MCP 2026-07-2
 A CLI watcher leases its agent's wait in Redis for 12 seconds and renews
 every 4 seconds. A disconnected daemon leaves at most one lease lifetime
 before another server can treat the watch as missing. A new CLI waits for
-that lease before reporting another live watcher. The shared record also
-lets only one server claim a due Herdr reminder. Deploy matching daemon
+that lease before reporting another live watcher. Deploy matching daemon
 versions together when they share Redis so they use the same notification
 rule.
 

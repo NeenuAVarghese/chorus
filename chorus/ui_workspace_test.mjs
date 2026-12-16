@@ -97,17 +97,20 @@ function nodeText(node) {
   return (node.childNodes || []).map(nodeText).join('');
 }
 
-// unseenCounter supplies a private conversation count and the position
-// returned by the server for the current decoded history.
-function unseenCounter(source, oldest, through, count, peer) {
-  const position = { source, generation: `generation-${source}`, anchor: `${1000 * through}-0`, through };
+// unseenCounter supplies a private conversation count and its exact entries.
+function unseenCounter(source, oldest, count, peer) {
+  const position = { source, generation: `generation-${source}` };
   if (peer) position.peer = peer;
-  return { position, oldest_seq: oldest, count };
+  const unseen = Array.from({ length: count }, (_, i) => {
+    const seq = oldest + i;
+    return { seq, anchor: `${1000 * seq}-0` };
+  });
+  return { position, oldest_seq: oldest, count, unseen };
 }
 
 // createWorkspaceHarness boots marked.umd.js, stream.js, and app.js inside an
 // isolated vm context with deterministic fetch/long-poll control.
-function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], handle = '', hash = '', conflictSender = '', reducedMotion = false, initialStorage = [], now = null } = {}) {
+function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], viewsBySwarm = null, handle = '', hash = '', conflictSender = '', reducedMotion = false, initialStorage = [], draftStorage = new Map(), now = null, paintFrames = false } = {}) {
   let currentView = initialView;
   let currentEtag = '"v1"';
   const posted = [];
@@ -233,7 +236,9 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
         buttons: init.buttons,
         pointerId: init.pointerId,
         pointerType: init.pointerType,
+        relatedTarget: init.relatedTarget ?? null,
         clientX: Number(init.clientX) || 0,
+        clientY: Number(init.clientY) || 0,
         cancelable: init.cancelable ?? true,
         deltaMode: init.deltaMode ?? 0,
         deltaX: Number(init.deltaX) || 0,
@@ -253,6 +258,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
       for (const cb of [...(this._listeners.get(type) || [])]) {
         await cb(ev);
       }
+      await this[`on${type}`]?.(ev);
       if (type === 'pointerup' && init.pointerId !== undefined) {
         this._capturedPointers.delete(init.pointerId);
         this._activePointers.delete(init.pointerId);
@@ -264,8 +270,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
     }
     append(...items) {
       for (const item of items) {
-        if (item === null || item === undefined || item === false) continue;
-        if (typeof item === 'string' || typeof item === 'number') {
+        if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean' || item === null || item === undefined) {
           this.childNodes.push({ nodeType: 3, nodeValue: String(item), parentElement: this });
         } else if (item.nodeType === 11) {
           for (const ch of item.childNodes.splice(0)) {
@@ -333,7 +338,39 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
     }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     getBoundingClientRect() { return { top: 0, bottom: 32, left: 0, right: 200, width: 200, height: 32 }; }
-    focus() { document.activeElement = this; }
+    dispatchSync(type, init = {}) {
+      let stopped = false;
+      const ev = {
+        type,
+        target: init.target || this,
+        currentTarget: this,
+        relatedTarget: init.relatedTarget ?? null,
+        stopPropagation() { stopped = true; },
+      };
+      let cur = this;
+      while (cur && !stopped) {
+        ev.currentTarget = cur;
+        for (const cb of [...(cur._listeners?.get(type) || [])]) cb(ev);
+        cur = init.bubbles ? cur.parentElement : null;
+      }
+      if (init.bubbles && !stopped) {
+        for (const cb of [...(documentListeners.get(type) || [])]) cb(ev);
+      }
+    }
+    focus() {
+      const prev = document.activeElement;
+      if (prev === this) return;
+      document.activeElement = this;
+      if (prev && typeof prev.dispatchSync === 'function') {
+        prev.dispatchSync('focusout', { target: prev, relatedTarget: this, bubbles: true });
+      }
+      this.dispatchSync('focusin', { target: this, relatedTarget: prev, bubbles: true });
+    }
+    blur() {
+      if (document.activeElement !== this) return;
+      document.activeElement = null;
+      this.dispatchSync('focusout', { target: this, relatedTarget: null, bubbles: true });
+    }
     select() {}
     scrollIntoView(options = {}) {
       scrolledIntoView.push({ key: this.dataset?.messageKey || '', behavior: options.behavior || '' });
@@ -372,27 +409,55 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
   dmSection.append(makeId('nav', 'dm-nav'));
   sidebar.append(
     sidebarSearch,
+    makeId('button', 'nav-conversations', { hidden: true }),
+    makeId('div', 'channel-section', { hidden: true }),
     makeId('nav', 'primary-nav'),
     dmSection,
+    makeId('h2', 'team-heading'),
     makeId('ul', 'team-list'),
     makeId('button', 'theme-toggle'),
   );
   const stageColumn = makeId('div', 'stage-column');
   const composerDock = makeId('footer', 'composer-dock');
+  const composerCard = makeId('div', 'composer-card');
   const composerForm = makeId('form', 'composer-form');
-  composerDock.append(composerForm);
+  const links = makeId('div', 'question-links', { hidden: true });
+  links.append(makeId('button', 'question-link'), makeId('nav', 'question-list', { hidden: true }));
+  stageColumn.append(links);
+  composerDock.append(composerCard);
   stageColumn.append(
     makeId('button', 'btn-open-sidebar'),
     makeId('span', 'mobile-attention-dot', { hidden: true }),
+    makeId('span', 'conversation-kind', { hidden: true }),
+    makeId('button', 'open-conversations', { hidden: true }),
+    makeId('section', 'conversations', { hidden: true }),
+    makeId('div', 'conversation-filters', { hidden: true }),
+    makeId('div', 'conversation-chip', { hidden: true }),
+    makeId('div', 'search-chip', { hidden: true }),
+    makeId('div', 'conversation-list'),
     makeId('h1', 'active-title'),
     makeId('span', 'active-subtitle'),
+    makeId('div', 'member-filter', { hidden: true }),
     makeId('button', 'btn-toggle-map', { hidden: true }),
     makeId('button', 'btn-toggle-plan', { hidden: true }),
     makeId('section', 'discussion-map', { hidden: true }),
     makeId('div', 'message-stream'),
     makeId('button', 'btn-jump-latest', { hidden: true }),
+    makeId('div', 'send-failures'),
     composerDock,
   );
+  const sendtoPopover = makeId('div', 'sendto-popover', { hidden: true });
+  sendtoPopover.append(
+    makeId('input', 'sendto-filter'),
+    makeId('ul', 'sendto-list'),
+  );
+  const composerSendto = makeId('div', 'composer-sendto', { hidden: true });
+  composerSendto.append(
+    makeId('button', 'btn-sendto-trigger'),
+    makeId('button', 'btn-sendto-clear', { hidden: true }),
+    sendtoPopover,
+  );
+  composerCard.append(composerSendto, composerForm);
   composerForm.append(
     makeId('div', 'composer-context-bar', { hidden: true }),
     makeId('span', 'question-dock-status'),
@@ -434,6 +499,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
 
   const windowListeners = new Map();
   const location = { hash };
+  const mediaQueries = new Set();
   const window = {
     innerWidth: 1280,
     innerHeight: 820,
@@ -447,16 +513,36 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
       }, { once: true });
     },
     async dispatch(type, ev = { type }) {
+      if (type === 'resize') {
+        for (const mq of mediaQueries) {
+          const next = mq.eval();
+          if (next !== mq.matches) {
+            mq.matches = next;
+            for (const fn of mq.listeners) await fn({ matches: next });
+          }
+        }
+      }
       for (const cb of windowListeners.get(type) || []) {
         await cb(ev);
       }
     },
     matchMedia(query = '') {
       const q = String(query);
-      const matches = q.includes('prefers-reduced-motion')
+      const evalQuery = () => (q.includes('prefers-reduced-motion')
         ? Boolean(reducedMotion)
-        : q.includes('dark');
-      return { matches, addEventListener() {} };
+        : q.includes('max-width: 767px')
+          ? window.innerWidth <= 767
+          : q.includes('dark'));
+      const mq = {
+        matches: evalQuery(),
+        eval: evalQuery,
+        listeners: [],
+        addEventListener(type, fn) {
+          if (type === 'change') mq.listeners.push(fn);
+        },
+      };
+      mediaQueries.add(mq);
+      return mq;
     },
   };
 
@@ -473,8 +559,11 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
 
   // viewReply exposes a private payload only when it matches the request's
   // viewer, using a fresh response snapshot as fetch would.
-  function viewReply(headers) {
-    const view = structuredClone(currentView);
+  function viewReply(headers, url = '') {
+    const match = /\/swarms\/([^/?]+)\/view/.exec(url);
+    const requestedSwarm = match ? decodeURIComponent(match[1]) : '';
+    const sourceView = (requestedSwarm && viewsBySwarm?.[requestedSwarm]) || currentView;
+    const view = structuredClone(sourceView);
     if (view.attention?.viewer !== headers?.["Chorus-Viewer"]) delete view.attention;
     const etag = currentEtag;
     return {
@@ -487,8 +576,8 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
 
   // deliverViewUpdate completes the current long polls with the saved view.
   function deliverViewUpdate() {
-    for (const { resolve, headers } of pendingLongPolls.splice(0)) {
-      resolve(viewReply(headers));
+    for (const { resolve, headers, url } of pendingLongPolls.splice(0)) {
+      resolve(viewReply(headers, url));
     }
   }
 
@@ -498,8 +587,8 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
     }
     if (url.endsWith('/seen') && opts.method === 'POST') {
       const viewer = opts.headers["Chorus-Viewer"];
-      const { position } = JSON.parse(opts.body);
-      acknowledged.push({ viewer, position });
+      const { conversations } = JSON.parse(opts.body);
+      acknowledged.push({ viewer, conversations });
       if (heldAcknowledgement) await heldAcknowledgement;
       if (rejectAcknowledgement) {
         rejectAcknowledgement = false;
@@ -507,11 +596,17 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
       }
       if (currentView.attention?.viewer === viewer) {
         const before = currentView.attention.conversations;
-        const after = before.filter(({ position: current }) =>
-          current.source !== position.source || current.peer !== position.peer ||
-          current.generation !== position.generation || current.anchor !== position.anchor ||
-          current.through > position.through);
-        if (after.length !== before.length) {
+        let dropped = 0;
+        const after = before.flatMap((current) => {
+          const group = conversations.find(({ source, peer, generation }) =>
+            source === current.position.source && peer === current.position.peer && generation === current.position.generation);
+          if (!group) return [current];
+          const unseen = current.unseen.filter(({ seq, anchor }) =>
+            !group.messages.some((item) => item.seq === seq && item.anchor === anchor));
+          dropped += current.unseen.length - unseen.length;
+          return unseen.length ? [{ ...current, unseen, oldest_seq: unseen[0].seq, count: unseen.length }] : [];
+        });
+        if (dropped > 0) {
           currentView.attention.conversations = after;
           currentEtag = `"seen-${acknowledged.length}"`;
           deliverViewUpdate();
@@ -563,7 +658,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
     }
     viewRequests.push(url);
     if (heldView) await heldView;
-    if (opts.headers["If-None-Match"] !== currentEtag) return viewReply(opts.headers);
+    if (opts.headers["If-None-Match"] !== currentEtag) return viewReply(opts.headers, url);
     if (url.endsWith('/view?wait=0')) return unchangedView;
     // Hold long-polls until explicitly settled or aborted so tests stay deterministic.
     return new Promise((resolve, reject) => {
@@ -572,7 +667,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
         return;
       }
       opts.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
-      pendingLongPolls.push({ resolve, headers: opts.headers });
+      pendingLongPolls.push({ resolve, headers: opts.headers, url });
     });
   }
 
@@ -590,7 +685,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
     CSS: { supports: () => false },
     getComputedStyle: (el) => ({
       direction: el?.attributes?.dir || root.attributes?.dir || 'ltr',
-      getPropertyValue: () => '',
+      getPropertyValue: (name) => name === '--stream-fade-height' ? '18px' : '',
     }),
     history: {
       replaceState(_, __, nextHash) { location.hash = nextHash; },
@@ -600,11 +695,24 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
       setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k),
     },
+    sessionStorage: {
+      getItem: (k) => draftStorage.get(k) ?? null,
+      setItem: (k, v) => draftStorage.set(k, String(v)),
+      removeItem: (k) => draftStorage.delete(k),
+    },
     navigator: { clipboard: { async writeText() {} } },
     fetch,
     setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
     clearTimeout,
   };
+  const frames = [];
+  let nextFrame = 0;
+  if (paintFrames) {
+    context.requestAnimationFrame = (run) => {
+      frames.push(run);
+      return ++nextFrame;
+    };
+  }
   context.globalThis = context;
   // A test that moves time forward passes now: the dashboard's Date.now()
   // then follows it. Without it the scripts read the real clock.
@@ -617,7 +725,14 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
   vm.runInNewContext(streamSource, context);
   vm.runInNewContext(appSource, context);
 
-  const flush = () => new Promise((r) => setTimeout(r, 15));
+  const flush = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    for (let i = 0; i < 12 && frames.length; i++) {
+      for (const run of frames.splice(0)) run(Date.now());
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(frames.length, 0, 'the visibility check settles without a recurring frame loop');
+  };
 
   return {
     window,
@@ -633,8 +748,10 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], han
     // called.
     holdPosts() {
       let release;
-      heldPost = new Promise((resolve) => { release = resolve; });
-      return () => { heldPost = null; release(); };
+      heldPost = new Promise((resolve, reject) => {
+        release = (error) => error ? reject(error) : resolve();
+      });
+      return (error) => { heldPost = null; release(error); };
     },
     // holdViews makes every view request wait until the returned function is
     // called.
@@ -779,14 +896,17 @@ test('participant cards show the terminal action only for available agents and d
   const card = h.byId.get('agent-details');
   const pane = h.byId.get('plan-pane');
   await team.querySelector('[data-focus-key="team:db"]').click();
+  await h.byId.get('member-filter').querySelector('.member-filter-details').click();
   assert.equal(card.querySelector('[data-focus-key="terminal:db"]'), null);
   await team.querySelector('[data-focus-key="team:api"]').click();
+  await h.byId.get('member-filter').querySelector('.member-filter-details').click();
   await card.querySelector('[data-focus-key="terminal:api"]').click();
   assert.equal(card.hidden, true);
   assert.equal(pane.hidden, false);
   assert.equal(h.document.activeElement, pane);
   assert.equal(pane.querySelector('h2').textContent, '@api terminal');
   await team.querySelector('[data-focus-key="team:qa"]').click();
+  await h.byId.get('member-filter').querySelector('.member-filter-details').click();
   await card.querySelector('[data-focus-key="terminal:qa"]').click();
   assert.equal(pane.querySelector('h2').textContent, '@qa terminal');
   const screen = pane.querySelector('.xterm-helper-textarea');
@@ -800,7 +920,7 @@ test('participant cards show the terminal action only for available agents and d
 test('attention-first landing picks #passkeys with human blocker, folds goal into #active-subtitle, and renders compact SVG discussion map', async () => {
   const initialView = {
     swarm: 'passkey-rollout',
-    attention: { viewer: 'raphael', conversations: [unseenCounter('#passkeys', 3, 3, 1)] },
+    attention: { viewer: 'raphael', conversations: [unseenCounter('#passkeys', 3, 1)] },
     agents: [
       { handle: 'claude', model: 'claude-sonnet-4-6', role: 'Lead', channels: ['#passkeys'], last_seen_unix: Math.floor(Date.now() / 1000), watching_on_this_server: true },
       { handle: 'codex', model: 'gpt-5.4', role: 'Verifier', channels: ['#passkeys', '#benchmarks'], last_seen_unix: Math.floor(Date.now() / 1000), watching_on_this_server: true },
@@ -835,9 +955,14 @@ test('attention-first landing picks #passkeys with human blocker, folds goal int
   await h.flush();
 
   // Lands on #passkeys (not alphabetical #benchmarks) because @raphael has an unanswered question there,
-  // folding the goal headline directly into #active-subtitle with zero separate #goal-bar.
+  // folding the goal headline directly into #active-subtitle with zero separate #goal-bar and keeping
+  // #passkeys in the persistent scope chip without repeating #passkeys in #active-title.
   assert.equal(h.window.ChorusUI.state.selectedTarget.name, '#passkeys');
-  assert.equal(h.byId.get('active-title').textContent, '#passkeys');
+  assert.equal(h.byId.get('active-title').textContent, 'Channel');
+  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), 'Channel #passkeys');
+  assert.equal(h.byId.get('conversation-kind').hidden, true);
+  assert.equal(h.byId.get('conversation-filters').hidden, false);
+  assert.match(h.byId.get('conversation-chip').textContent, /#passkeys/);
   assert.equal(h.document.title, '(1) passkey-rollout · Chorus');
   assert.equal(h.byId.get('active-subtitle').textContent, 'Ship WebAuthn passkeys');
   assert.equal(h.byId.get('active-subtitle').classList.contains('is-plan-summary'), true);
@@ -878,6 +1003,7 @@ test('channel replies count toward the exact parent author even after that post 
   const name = '#review';
   const h = createWorkspaceHarness({ initialView: {
     swarm: 'reply-addressing',
+    attention: { viewer: 'sam', conversations: [unseenCounter(name, 4, 4)] },
     agents: [],
     channels: [{
       name,
@@ -896,7 +1022,7 @@ test('channel replies count toward the exact parent author even after that post 
   }, swarms: ['reply-addressing'], handle: 'sam' });
   await h.flush();
 
-  assert.equal(h.document.title, '(3) reply-addressing · Chorus');
+  assert.equal(h.document.title, '(4) reply-addressing · Chorus');
   const streamEl = h.byId.get('message-stream');
   const rows = streamEl.querySelectorAll('article.is-unanswered');
   assert.equal(rows.length, 3);
@@ -1005,7 +1131,7 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   const h = createWorkspaceHarness({ handle: 'dana', swarms: ['release'], initialView: view(structuredClone(asked)) });
   await h.flush();
   const bar = h.byId.get('composer-context-bar');
-  const form = h.byId.get('composer-form');
+  const cardSlot = h.byId.get('composer-card');
   const textarea = h.byId.get('send-text');
   const dockedText = () => bar.querySelector('.question-dock-text')?.textContent;
 
@@ -1019,12 +1145,19 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   assert.equal(bar.attributes['aria-label'], 'Question from @codex');
   assert.equal(dockedText(), 'Should we cut the release now?');
   assert.equal(textarea.placeholder, 'Answer @codex…');
-  assert.equal(form.classList.contains('has-more-questions'), true);
+  assert.equal(cardSlot.classList.contains('has-more-questions'), true);
   assert.equal(h.byId.get('question-dock-status').textContent, '@codex asks you: Should we cut the release now?');
   assert.notEqual(h.document.activeElement, textarea);
 
   // A view update that changes nothing about the question keeps its card.
   const card = bar.querySelector('.question-dock-text');
+  const divider = bar.querySelector('.question-divider');
+  await divider.dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(card.style.maxBlockSize, '37dvh');
+  await divider.dispatch('pointerdown', { pointerId: 1, button: 0, clientY: 500 });
+  await divider.dispatch('pointermove', { pointerId: 1, clientY: 250 });
+  await divider.dispatch('pointerup', { pointerId: 1 });
+  assert.equal(card.style.maxBlockSize, '60dvh');
   h.pushLiveView(view([...structuredClone(asked), { seq: 3, sender: 'claude', sent_at_ms: 2500, text: 'Tests are running.' }]), '"progress"');
   await h.flush();
   assert.equal(bar.querySelector('.question-dock-text'), card);
@@ -1033,7 +1166,10 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   // next one docks.
   await bar.querySelector('.question-later-btn').click();
   assert.equal(dockedText(), 'Which region goes first?');
-  assert.equal(form.classList.contains('has-more-questions'), false);
+  assert.equal(bar.querySelector('.question-dock-text').style.maxBlockSize, '60dvh');
+  await bar.querySelector('.question-divider').dispatch('dblclick');
+  assert.equal(bar.querySelector('.question-dock-text').style.maxBlockSize, '32dvh');
+  assert.equal(cardSlot.classList.contains('has-more-questions'), false);
   const unansweredRows = () => h.byId.get('message-stream').querySelectorAll('article.is-unanswered').length;
   assert.equal(unansweredRows(), 2);
 
@@ -1052,7 +1188,7 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   await h.flush();
   assert.deepEqual(h.posted.map(({ to, text, reply_to }) => ({ to, text, reply_to })), [{ to: '#ops', text: 'EU first.', reply_to: 2 }]);
   assert.equal(bar.hidden, true);
-  assert.equal(textarea.placeholder, 'Message #ops… (@ to mention)');
+  assert.equal(textarea.placeholder, 'Message #ops…');
   assert.equal(unansweredRows(), 1);
 
   // A question that arrives while the person types waits, and docks as soon
@@ -1102,6 +1238,13 @@ test('a direct question docks in its conversation and the answer goes to the ask
   await h.flush();
   const bar = h.byId.get('composer-context-bar');
   const textarea = h.byId.get('send-text');
+  assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
+  assert.equal(h.byId.get('nav-conversations').getAttribute('aria-current'), 'page');
+  assert.equal(h.byId.get('composer-dock').hidden, false);
+  assert.equal(bar.hidden, true, 'questions never auto-dock an implicit recipient in All conversations');
+  assert.equal(textarea.disabled, true);
+  assert.deepEqual(h.acknowledged, []);
+  await h.byId.get('question-link').click();
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'dm');
   assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I merge?');
   assert.equal(textarea.placeholder, 'Answer @codex…');
@@ -1111,9 +1254,19 @@ test('a direct question docks in its conversation and the answer goes to the ask
   await h.window.ChorusUI.actions.revealMessage('#ops', 1);
   await h.flush();
   assert.equal(bar.hidden, true);
-  assert.equal(textarea.placeholder, 'Message #ops… (@ to mention)');
-  await h.window.ChorusUI.actions.revealMessage('@dana', 4);
+  assert.equal(textarea.placeholder, 'Message #ops…');
+  const link = h.byId.get('question-link');
+  assert.equal(h.byId.get('question-links').hidden, false);
+  assert.equal(link.getAttribute('aria-label'), 'Question from @codex · DM');
+  assert.equal(h.byId.get('send-target').value, '#ops');
+  await link.click();
   await h.flush();
+  assert.equal(h.byId.get('question-links').hidden, true);
+  assert.equal(h.byId.get('send-target').value, '@codex');
+  assert.equal(h.byId.get('active-title').textContent, 'Direct message');
+  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), 'Direct message @codex');
+  assert.equal(h.byId.get('conversation-kind').hidden, true);
+  assert.equal(h.posted.length, 0);
   assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I merge?');
 
   // Codex, whose handle differs only by case, is someone else: its
@@ -1121,7 +1274,7 @@ test('a direct question docks in its conversation and the answer goes to the ask
   await h.window.ChorusUI.actions.composeDM('Codex');
   await h.flush();
   assert.equal(bar.hidden, true);
-  assert.equal(textarea.placeholder, 'Message @Codex… (@ to mention)');
+  assert.equal(textarea.placeholder, 'Message @Codex…');
   await h.window.ChorusUI.actions.composeDM('codex');
   await h.flush();
   assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I merge?');
@@ -1144,6 +1297,95 @@ test('a direct question docks in its conversation and the answer goes to the ask
   h.window.ChorusUI.state.pollAbort?.abort();
 });
 
+test('channel and direct-message drafts keep their own text and reply across navigation and tab reload', async () => {
+  const initialView = {
+    swarm: 'release',
+    agents: [{ handle: 'bot', model: 'test', channels: ['#ops'], watching_on_this_server: true }],
+    channels: [{
+      name: '#ops', head_seq: 1, positions: [], pin: null,
+      messages: [{ seq: 1, sender: 'bot', sent_at_ms: 1000, text: 'The release is ready.' }],
+    }],
+    inboxes: [{
+      recipient: 'dana', head_seq: 1, read_seq: 0,
+      messages: [{ seq: 1, sender: 'bot', sent_at_ms: 2000, text: 'Should I merge?' }],
+    }],
+  };
+  const draftStorage = new Map();
+  const options = { initialView, handle: 'dana', swarms: ['release', 'staging'], draftStorage };
+  const h = createWorkspaceHarness({ ...options, hash: '#swarm=release&target=%23ops' });
+  await h.flush();
+  const { actions } = h.window.ChorusUI;
+  const textarea = h.byId.get('send-text');
+  const destination = () => h.byId.get('send-target').value;
+  const setDraft = async (text) => {
+    textarea.value = text;
+    await textarea.dispatch('input');
+  };
+  await h.byId.get('message-stream').querySelector('[data-focus-key="reply:#ops:1"]').click();
+  await setDraft('Thanks for preparing the release.\n\nI have one more check.');
+
+  actions.revealMessage('@dana', 1);
+  assert.equal(destination(), '@bot');
+  assert.equal(textarea.value, '');
+  assert.equal(textarea.placeholder, 'Answer @bot…');
+  await setDraft('Please hold the merge.');
+  actions.revealMessage('#ops', 1);
+  assert.equal(destination(), '#ops');
+  assert.match(h.byId.get('composer-context-bar').textContent, /Replying to/);
+  assert.equal(textarea.value, 'Thanks for preparing the release.\n\nI have one more check.');
+
+  const liveView = structuredClone(initialView);
+  liveView.channels[0].messages.push({ seq: 2, sender: 'bot', sent_at_ms: 3000, text: 'I ran one more check.' });
+  h.pushLiveView(liveView, '"progress"');
+  await h.flush();
+  assert.match(h.byId.get('composer-context-bar').textContent, /Replying to/);
+  assert.equal(textarea.value, 'Thanks for preparing the release.\n\nI have one more check.');
+
+  const switchWorkspace = async (view) => {
+    h.pushLiveView(view, `"${view.swarm}"`);
+    const picker = h.byId.get('swarm-select');
+    picker.value = view.swarm;
+    await picker.dispatch('change');
+    await h.flush();
+  };
+  await switchWorkspace({ ...structuredClone(initialView), swarm: 'staging' });
+  actions.revealMessage('#ops', 1);
+  assert.equal(destination(), '#ops');
+  assert.equal(textarea.value, '');
+  assert.equal(h.byId.get('composer-context-bar').hidden, true);
+  await setDraft('Only staging has this note.');
+  await switchWorkspace(liveView);
+  actions.composeDM('bot');
+  assert.equal(destination(), '@bot');
+  assert.equal(textarea.placeholder, 'Answer @bot…');
+  assert.equal(textarea.value, 'Please hold the merge.');
+
+  await h.window.dispatch('pagehide');
+  h.window.ChorusUI.state.pollAbort?.abort();
+  const reloaded = createWorkspaceHarness({ ...options, initialView: liveView, hash: h.window.location.hash });
+  await reloaded.flush();
+  const restored = reloaded.byId.get('send-text');
+  assert.equal(restored.value, 'Please hold the merge.');
+  assert.equal(restored.placeholder, 'Answer @bot…');
+  reloaded.window.ChorusUI.actions.revealMessage('#ops', 1);
+  assert.equal(restored.value, 'Thanks for preparing the release.\n\nI have one more check.');
+  await restored.dispatch('keydown', { key: 'Enter' });
+  await reloaded.flush();
+  assert.deepEqual(reloaded.posted.map(({ to, reply_to }) => ({ to, reply_to })), [{ to: '#ops', reply_to: 1 }]);
+
+  await reloaded.byId.get('message-stream').querySelector('[data-focus-key="reply:#ops:1"]').click();
+  restored.value = 'Here is my follow-up.';
+  await restored.dispatch('input');
+  const recreated = structuredClone(initialView);
+  recreated.channels[0].messages[0].sent_at_ms = 4000;
+  recreated.channels[0].messages[0].text = 'The replacement channel is ready.';
+  reloaded.pushLiveView(recreated, '"recreated"');
+  await reloaded.flush();
+  assert.equal(restored.value, 'Here is my follow-up.');
+  assert.equal(reloaded.byId.get('composer-context-bar').hidden, true, 'the replacement message is not the reply parent');
+  reloaded.window.ChorusUI.state.pollAbort?.abort();
+});
+
 test('opening an unseen message keeps focus and a late send leaves newer navigation and drafts alone', async () => {
   const agents = ['claude', 'codex'].map((handle) => ({
     handle, model: 'gpt-5.4', channels: ['#benchmarks', '#notes', '#passkeys'], last_seen_unix: 100, watching_on_this_server: true,
@@ -1154,9 +1396,9 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
     attention: {
       viewer: 'raphael',
       conversations: [
-        unseenCounter('#benchmarks', 1, 1, 1),
-        unseenCounter('#passkeys', 2, 5, 3),
-        unseenCounter('@raphael', 1, 1, 1, 'codex'),
+        unseenCounter('#benchmarks', 1, 1),
+        unseenCounter('#passkeys', 2, 3),
+        unseenCounter('@raphael', 1, 1, 'codex'),
       ],
     },
     agents,
@@ -1195,6 +1437,15 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   const lastScroll = () => h.scrolledIntoView[h.scrolledIntoView.length - 1];
 
   assert.equal(state.selectedTarget.name, '#notes');
+  const questions = h.byId.get('question-list');
+  assert.equal(h.byId.get('question-link').getAttribute('aria-label'), '4 questions');
+  await h.byId.get('question-link').click();
+  assert.equal(questions.hidden, false);
+  assert.equal(questions.querySelectorAll('button').length, 4);
+  await h.dispatchDocument('keydown', { key: 'Escape' });
+  assert.equal(questions.hidden, true);
+  assert.equal(state.selectedTarget.name, '#notes');
+  assert.equal(h.posted.length, 0);
   assert.equal(channelRow('#passkeys').querySelector('.attention-pill').textContent, '3');
   assert.equal(channelRow('#benchmarks').querySelector('.attention-pill').textContent, '1');
   assert.equal(channelRow('#notes').querySelector('.attention-pill'), null);
@@ -1225,10 +1476,7 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   assert.equal(h.document.activeElement, channelRow('#passkeys'));
   assert.notEqual(h.document.activeElement, focusedRow, 'the sidebar was redrawn');
 
-  assert.deepEqual(h.acknowledged, [{
-    viewer: 'raphael',
-    position: initialView.attention.conversations[1].position,
-  }]);
+  assert.deepEqual(h.acknowledged, [], 'revealing a row does not acknowledge offscreen history');
 
   // Another conversation with a number opens at its own oldest waiting
   // message, whatever was highlighted before.
@@ -1299,6 +1547,7 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   assert.equal(h.posted.length, 1, 'the send to #notes is still under way');
   await channelRow('#benchmarks').click();
   assert.equal(shown(), '#benchmarks:1');
+  assert.equal(textarea.value, '', 'the unfinished send is visible only in #notes');
   // In a browser a message above the last screen holds the stream there. The
   // test page has no height, so the test gives the stream one and sets what
   // the page would.
@@ -1306,8 +1555,8 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   streamEl.clientHeight = 400;
   streamEl.scrollTop = 100;
   state.pinnedToBottom = false;
-  const reply = { target: '#benchmarks', seq: 1 };
-  state.replyTo = reply;
+  await streamEl.querySelector('[data-focus-key="reply:#benchmarks:1"]').click();
+  const reply = state.replyTo;
   textarea.value = 'the p95 is';
   await textarea.dispatch('input');
   release();
@@ -1321,11 +1570,15 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   assert.equal(textarea.value, 'the p95 is');
   assert.equal(state.replyTo, reply, 'a reply started since the send is kept');
   assert.equal(channelRow('#benchmarks').querySelector('.attention-pill').textContent, '1');
+  await channelRow('#notes').click();
+  assert.equal(textarea.value, '', 'returning to #notes shows that its submitted draft was cleared');
+  await channelRow('#benchmarks').click();
+  assert.equal(textarea.value, 'the p95 is');
 
   // The same holds when the conversation opened since has no highlighted
   // message: the person scrolled up there, and the late answer leaves them
   // where they are.
-  state.replyTo = null;
+  h.window.ChorusUI.actions.clearReply();
   textarea.value = 'see the benchmark above';
   await textarea.dispatch('input');
   const releaseSecond = h.holdPosts();
@@ -1340,7 +1593,7 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   assert.equal(h.posted[2].to, '#benchmarks');
   assert.equal(state.selectedTarget.name, '#notes');
   assert.equal(state.pinnedToBottom, false);
-  assert.equal(textarea.value, '', 'the text that was sent is cleared wherever the person is');
+  assert.equal(textarea.value, '', 'the destination has no draft of its own');
 
   // Text typed since the send stays even when it equals what was sent.
   textarea.value = 'Thanks, proceed.';
@@ -1348,28 +1601,29 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   const releaseSame = h.holdPosts();
   await textarea.dispatch('keydown', { key: 'Enter' });
   await h.flush();
-  await channelRow('#benchmarks').click();
   textarea.value = '';
   await textarea.dispatch('input');
   textarea.value = 'Thanks, proceed.';
   await textarea.dispatch('input');
+  await channelRow('#benchmarks').click();
+  assert.equal(textarea.value, '');
   releaseSame();
   await h.flush();
   assert.equal(h.posted.length, 4);
   assert.equal(h.posted[3].to, '#notes');
+  assert.equal(textarea.value, '');
+  await channelRow('#notes').click();
   assert.equal(textarea.value, 'Thanks, proceed.');
   textarea.value = '';
   await textarea.dispatch('input');
-  await channelRow('#notes').click();
 
-  // The mention picker completes a name without an edit event. What it put
-  // in the box since the send stays too.
+  // The mention picker completes a name without an edit event. While still in
+  // the sending conversation, what it put in the box since the send stays too.
   textarea.value = '@cod';
   await textarea.dispatch('input');
   const releasePicked = h.holdPosts();
   await textarea.dispatch('keydown', { key: 'Enter' });
   await h.flush();
-  await channelRow('#benchmarks').click();
   textarea.value = '@codex ';
   releasePicked();
   await h.flush();
@@ -1378,7 +1632,6 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   assert.equal(textarea.value, '@codex ');
   textarea.value = '';
   await textarea.dispatch('input');
-  await channelRow('#notes').click();
 
   // In the conversation the send came from, a message the person picked
   // while the send was under way keeps its highlight and keeps the stream.
@@ -1395,79 +1648,209 @@ test('opening an unseen message keeps focus and a late send leaves newer navigat
   assert.equal(h.posted.length, 6);
   assert.equal(shown(), '#notes:101');
   assert.equal(state.pinnedToBottom, false);
+
+  // A failed send follows its draft, even across a switch to the overview.
+  textarea.value = 'hold the release';
+  await textarea.dispatch('input');
+  const failSend = h.holdPosts();
+  await textarea.dispatch('keydown', { key: 'Enter' });
+  await h.byId.get('open-conversations').click();
+  failSend(new Error('Connection lost'));
+  await h.flush();
+  const failures = h.byId.get('send-failures');
+  assert.match(failures.textContent, /#notes/);
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  await failures.querySelector('button').click();
+  assert.equal(state.selectedTarget.name, '#notes');
+  assert.equal(textarea.value, 'hold the release');
+  assert.equal(h.byId.get('composer-feedback').textContent, 'Connection lost');
+  assert.equal(failures.textContent, '');
+  await channelRow('#benchmarks').click();
+  assert.equal(h.byId.get('composer-feedback').hidden, true);
+  await channelRow('#notes').click();
+  assert.equal(h.byId.get('composer-feedback').textContent, 'Connection lost');
+  assert.equal(h.posted.length, 6);
+
+  // Sending from a dedicated DM, then switching to All and explicitly picking
+  // that same DM while the POST is in flight, must keep the reader in All when
+  // the POST completes instead of navigating back to the dedicated DM view.
+  h.window.ChorusUI.actions.composeDM('claude');
+  textarea.value = 'checking claude status';
+  await textarea.dispatch('input');
+  const releaseCrossViewDM = h.holdPosts();
+  await textarea.dispatch('keydown', { key: 'Enter' });
+  await h.flush();
+  await h.byId.get('open-conversations').click();
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  await h.byId.get('btn-sendto-trigger').click();
+  await h.byId.get('sendto-list').querySelector('[data-sendto-target="@claude"]').click();
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(h.byId.get('send-target').value, '@claude');
+  releaseCrossViewDM();
+  await h.flush();
+  assert.equal(h.posted.length, 7);
+  assert.equal(state.selectedTarget.kind, 'conversations', 'completed DM send never pulls reader out of All');
+  assert.equal(textarea.value, '', 'completed DM send clears its shared draft once confirmed');
+
   acceptAcknowledgements();
   await h.flush();
 });
 
-test('an unseen count stays until the acknowledgement succeeds and is clear in another browser', async () => {
+test('only full focused rows clear exact unseen counts after server acceptance', async () => {
   const channel = '#notes';
   const initialView = {
     swarm: 'passkey-rollout',
-    attention: { viewer: 'sam', conversations: [unseenCounter(channel, 1, 2, 2)] },
+    attention: { viewer: 'sam', conversations: [unseenCounter(channel, 1, 3)] },
     agents: [],
     channels: [{
-      name: channel,
-      head_seq: 2,
-      positions: [],
-      pin: null,
+      name: channel, head_seq: 3, positions: [], pin: null,
       messages: [
         { seq: 1, sender: 'api', sent_at_ms: 1000, text: '@sam the change is ready.' },
-        { seq: 2, sender: 'qa', sent_at_ms: 2000, text: '@sam could you review it?' },
+        { seq: 2, sender: 'qa', sent_at_ms: 2000, text: '@sam could you review it? ' + 'A long diagnostic. '.repeat(140) },
+        { seq: 3, sender: 'api', sent_at_ms: 3000, text: '@sam one more update.' },
       ],
     }],
     inboxes: [],
   };
-  const h = createWorkspaceHarness({ initialView, handle: 'sam' });
-  const row = () => h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#notes"]');
-  const pill = () => row().querySelector('.attention-pill');
+  const h = createWorkspaceHarness({ initialView, handle: 'sam', paintFrames: true, reducedMotion: true });
+  const sidebarRow = () => h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#notes"]');
+  const pill = () => sidebarRow().querySelector('.attention-pill');
   await h.flush();
-  const fullViewRequests = () => h.viewRequests.filter((url) => url.endsWith('wait=0')).length;
-  const initialFullViews = fullViewRequests();
-  assert.equal(pill().textContent, '2');
-  assert.deepEqual(h.acknowledged, [], 'loading an open conversation alone does not mark it seen');
+  const stream = h.byId.get('message-stream');
+  const question = () => stream.querySelector('.message-row.is-unanswered');
+  const box = (top, bottom, left = 0, right = 800) => ({ top, bottom, left, right, width: right - left, height: bottom - top });
+  Object.assign(stream, { clientWidth: 800, clientHeight: 80, clientTop: 0, clientLeft: 0 });
+  stream.getBoundingClientRect = () => box(30, 110);
+  let rowOffset = -60;
+  for (const row of stream.querySelectorAll('.message-row')) {
+    const seq = Number(row.dataset.messageKey.split(':')[1]);
+    row.getBoundingClientRect = () => box(rowOffset + seq * 40, rowOffset + seq * 40 + 36);
+  }
+  assert.equal(pill().textContent, '3');
+  assert.deepEqual(h.acknowledged, [], 'the unfocused document changes nothing');
 
-  h.rejectNextAcknowledgement();
-  row().focus();
-  await row().click();
+  h.document.hasFocus = () => true;
+  const covering = h.byId.get('agent-details');
+  covering.hidden = false;
+  covering.getBoundingClientRect = () => box(40, 115, 300, 600);
+  await h.window.dispatch('focus');
   await h.flush();
-  assert.equal(h.window.ChorusUI.state.selectedMessage?.seq, 1, 'an informational mention is the oldest unseen message');
-  assert.deepEqual(h.scrolledIntoView.at(-1), { key: '#notes:1', behavior: 'auto' },
-    'the already-open conversation reaches the message before a count update can redraw it');
-  assert.equal(pill().textContent, '2');
-  assert.equal(h.document.activeElement, row());
+  assert.deepEqual(h.acknowledged, [], 'covered and clipped rows do not count');
+
+  covering.hidden = true;
+  h.rejectNextAcknowledgement();
+  await stream.dispatch('scroll');
+  await h.flush();
+  assert.equal(h.acknowledged.length, 1);
+  assert.equal(h.acknowledged[0].conversations[0].messages[0].seq, 3);
+  assert.equal(pill().textContent, '3', 'a failed write leaves the saved count');
 
   const accept = h.holdAcknowledgements();
-  await row().click();
-  const revealCount = h.scrolledIntoView.length;
-  assert.equal(pill().textContent, '2', 'a pending write does not clear the count');
-  assert.deepEqual(h.acknowledged.at(-1), { viewer: 'sam', position: initialView.attention.conversations[0].position });
+  await stream.dispatch('scroll');
+  await h.flush();
+  assert.equal(pill().textContent, '3', 'an in-flight write leaves the saved count');
+  assert.deepEqual(h.acknowledged.at(-1).conversations[0].messages.map((ref) => ref.seq), [3]);
   const composer = h.byId.get('send-text');
   composer.focus();
   accept();
   await h.flush();
-  assert.equal(pill(), null);
-  assert.equal(fullViewRequests(), initialFullViews, 'the existing subscription delivers the change');
-  assert.equal(h.document.activeElement, composer, 'acceptance does not move a focus that left the row');
-  assert.equal(h.window.ChorusUI.state.selectedMessage?.seq, 1);
-  assert.equal(h.scrolledIntoView.length, revealCount, 'a count update does not jump back to the selected message');
+  assert.equal(pill().textContent, '2');
+  assert.equal(h.document.title, '(2) passkey-rollout · Chorus');
+  assert.equal(h.document.activeElement, composer);
+  assert.ok(question(), 'seeing a message does not answer the question');
 
   const otherBrowser = createWorkspaceHarness({ initialView, handle: 'sam' });
   await otherBrowser.flush();
-  assert.equal(otherBrowser.byId.get('primary-nav').querySelector('.attention-pill'), null);
-  assert.deepEqual(otherBrowser.acknowledged, []);
-
-  const nextView = structuredClone(initialView);
-  nextView.channels[0].head_seq = 3;
-  nextView.channels[0].messages.push({ seq: 3, sender: 'api', sent_at_ms: 3000, text: '@sam one more update.' });
-  nextView.attention.conversations = [unseenCounter(channel, 3, 3, 1)];
-  h.pushLiveView(nextView, '"another-mention"');
+  assert.equal(otherBrowser.byId.get('primary-nav').querySelector('.attention-pill').textContent, '2');
+  rowOffset = 12;
+  await stream.dispatch('scroll');
   await h.flush();
   assert.equal(pill().textContent, '1');
-  row().focus();
-  await row().click();
+  assert.deepEqual(h.acknowledged.at(-1).conversations[0].messages.map((ref) => ref.seq), [1]);
+
+  // A long row cannot be acknowledged while collapsed. After opening it,
+  // jumping from its start to its end still leaves the unseen gap.
+  let tallTop = 48;
+  const tall = question();
+  for (const row of stream.querySelectorAll('.message-row')) {
+    if (row === tall) row.getBoundingClientRect = () => box(tallTop, tallTop + 200);
+    else if (row.dataset.messageKey.endsWith(':1')) row.getBoundingClientRect = () => box(-240, -200);
+    else row.getBoundingClientRect = () => box(350, 390);
+  }
+  const scrollTall = async (top) => {
+    tallTop = top;
+    stream.scrollTop = 10;
+    await stream.dispatch('scroll');
+    await h.flush();
+  };
+  await scrollTall(48);
+  assert.equal(pill().textContent, '1');
+  await tall.querySelector('.clamp-toggle-btn').click();
+  await scrollTall(48);
+  await scrollTall(-80);
+  await scrollTall(-90);
+  assert.equal(pill().textContent, '1', 'seeing the start and end leaves a gap in the middle');
+  await scrollTall(-14);
+  await scrollTall(-48);
+  assert.equal(pill(), null, 'the whole expanded row has now been visible');
+  assert.deepEqual(h.acknowledged.at(-1).conversations[0].messages.map((ref) => ref.seq), [2]);
+  assert.ok(question(), 'the seen long question still waits for an answer');
+});
+
+test('All with a member filter, a channel, and a DM acknowledge only the rows each shows', async () => {
+  const message = (seq, sender) => ({ seq, sender, sent_at_ms: 1000 * seq, text: '@sam an update' });
+  const h = createWorkspaceHarness({
+    handle: 'sam', paintFrames: true, reducedMotion: true,
+    initialView: {
+      swarm: 'passkey-rollout',
+      attention: { viewer: 'sam', conversations: [
+        unseenCounter('#notes', 1, 2),
+        unseenCounter('@sam', 1, 1, 'api'),
+        unseenCounter('@sam', 2, 1, 'qa'),
+      ] },
+      agents: [{ handle: 'api', channels: ['#notes'] }, { handle: 'qa', channels: ['#notes'] }],
+      channels: [{ name: '#notes', head_seq: 2, messages: [message(1, 'qa'), message(2, 'api')] }],
+      inboxes: [{ recipient: 'sam', head_seq: 2, messages: [message(1, 'api'), message(2, 'qa')] }],
+    },
+  });
   await h.flush();
-  assert.equal(pill(), null);
-  assert.equal(h.document.activeElement, row(), 'the row keeps focus when its count clears');
+  const { actions, state } = h.window.ChorusUI;
+  const stream = h.byId.get('message-stream');
+  const box = (top, bottom) => ({ top, bottom, left: 0, right: 800, width: 800, height: bottom - top });
+  Object.assign(stream, { clientWidth: 800, clientHeight: 400, clientTop: 0, clientLeft: 0 });
+  stream.getBoundingClientRect = () => box(0, 400);
+  const readVisible = async () => {
+    stream.querySelectorAll('.message-row').forEach((row, i) => {
+      row.getBoundingClientRect = () => box(30 + i * 40, 66 + i * 40);
+    });
+    await stream.dispatch('scroll');
+    await h.flush();
+  };
+
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  actions.selectMember('api');
+  h.document.hasFocus = () => true;
+  await readVisible();
+  const firstBatch = h.acknowledged[0].conversations;
+  assert.deepEqual(firstBatch.map(({ source, peer, messages }) => [source, peer, messages.map((ref) => ref.seq)]),
+    [['@sam', 'api', [1]], ['#notes', undefined, [2]]]);
+  assert.equal(h.document.title, '(2) passkey-rollout · Chorus');
+
+  h.document.hasFocus = () => false;
+  actions.selectMember('api');
+  actions.selectTarget({ kind: 'channel', name: '#notes' });
+  h.document.hasFocus = () => true;
+  await readVisible();
+  assert.deepEqual(h.acknowledged.at(-1).conversations.map(({ source, messages }) => [source, messages[0].seq]), [['#notes', 1]]);
+  assert.equal(h.document.title, '(1) passkey-rollout · Chorus');
+
+  h.document.hasFocus = () => false;
+  actions.selectTarget({ kind: 'dm', a: 'qa', b: 'sam', pairKey: 'qa↔sam' });
+  h.document.hasFocus = () => true;
+  await readVisible();
+  assert.deepEqual(h.acknowledged.at(-1).conversations.map(({ source, peer, messages }) => [source, peer, messages[0].seq]),
+    [['@sam', 'qa', 2]]);
+  assert.equal(h.document.title, 'passkey-rollout · Chorus');
 });
 
 test('a row rendered for another handle opens the conversation without acknowledging it', async () => {
@@ -1476,7 +1859,7 @@ test('a row rendered for another handle opens the conversation without acknowled
     hash: '#swarm=passkey-rollout&target=%23notes',
     initialView: {
       swarm: 'passkey-rollout',
-      attention: { viewer: 'sam', conversations: [unseenCounter('#release', 1, 1, 1)] },
+      attention: { viewer: 'sam', conversations: [unseenCounter('#release', 1, 1)] },
       agents: [],
       channels: [
         { name: '#notes', head_seq: 0, positions: [], pin: null, messages: [] },
@@ -1500,7 +1883,7 @@ test('a row rendered for another handle opens the conversation without acknowled
   assert.equal(h.window.ChorusUI.state.selectedMessage, null);
 });
 
-test('a successful send marks only the incoming history displayed when it was started', async () => {
+test('a successful send does not acknowledge offscreen history', async () => {
   const initialView = {
     swarm: 'passkey-rollout',
     attention: { viewer: 'sam', conversations: [] },
@@ -1519,7 +1902,7 @@ test('a successful send marks only the incoming history displayed when it was st
   const withMention = structuredClone(initialView);
   withMention.channels[0].head_seq = 2;
   withMention.channels[0].messages.push({ seq: 2, sender: 'api', sent_at_ms: 2000, text: '@sam ready for review.' });
-  withMention.attention.conversations = [unseenCounter('#notes', 2, 2, 1)];
+  withMention.attention.conversations = [unseenCounter('#notes', 2, 1)];
   h.pushLiveView(withMention, '"mention"');
   await h.flush();
   assert.equal(row().querySelector('.attention-pill').textContent, '1');
@@ -1536,17 +1919,17 @@ test('a successful send marks only the incoming history displayed when it was st
   const withNewerMessage = structuredClone(withMention);
   withNewerMessage.channels[0].head_seq = 3;
   withNewerMessage.channels[0].messages.push({ seq: 3, sender: 'qa', sent_at_ms: 3000, text: '@sam another finding.' });
-  withNewerMessage.attention.conversations = [unseenCounter('#notes', 2, 3, 2)];
+  withNewerMessage.attention.conversations = [unseenCounter('#notes', 2, 2)];
   h.pushLiveView(withNewerMessage, '"newer-mention"');
   await h.flush();
   finishSend();
   await h.flush();
-  assert.deepEqual(h.acknowledged, [{ viewer: 'sam', position: withMention.attention.conversations[0].position }]);
-  assert.ok(row().querySelector('.attention-pill'), 'the older acknowledgement does not clear newer messages');
+  assert.deepEqual(h.acknowledged, []);
+  assert.equal(row().querySelector('.attention-pill').textContent, '2');
 });
 
 test('sending in a DM uses the peer spelling when the handles differ only by case', async () => {
-  const counter = unseenCounter('@sam', 1, 1, 1, 'Sam');
+  const counter = unseenCounter('@sam', 1, 1, 'Sam');
   const h = createWorkspaceHarness({
     handle: 'sam',
     hash: '#swarm=passkey-rollout&target=dm%3ASam%E2%86%94sam',
@@ -1573,7 +1956,7 @@ test('sending in a DM uses the peer spelling when the handles differ only by cas
   await textarea.dispatch('keydown', { key: 'Enter' });
   await h.flush();
   assert.equal(h.posted[0].to, '@Sam');
-  assert.deepEqual(h.acknowledged, [{ viewer: 'sam', position: counter.position }]);
+  assert.deepEqual(h.acknowledged, []);
 });
 
 test('read-only Plan split pane opens for pinned channels, closes on Escape, and clamps >28-line messages cleanly', async () => {
@@ -1629,8 +2012,9 @@ test('read-only Plan split pane opens for pinned channels, closes on Escape, and
   h.pushLiveView(updatedView, '"v2"');
   await h.flush();
 
-  const refreshedRowBody = h.byId.get('message-stream').querySelectorAll('article.message-row')[1].querySelector('.message-body');
-  assert.equal(refreshedRowBody.classList.contains('is-clamped'), false);
+  const refreshedRow = h.byId.get('message-stream').querySelectorAll('article.message-row')[1];
+  assert.equal(refreshedRow.querySelector('.message-body').classList.contains('is-clamped'), false);
+  assert.equal(refreshedRow, rows[1], 'the expanded row is kept, not rebuilt, by the next live update');
 
   // Escape closes the read-only Plan pane directly.
   await h.dispatchDocument('keydown', { key: 'Escape' });
@@ -1718,7 +2102,7 @@ test('composer guards IME Enter, shows >=12k char counter, enforces 16k limit, a
 test('flat typographic stream distinguishes unanswered questions from FYI @mentions, suppresses adjacent parent quotes, and renders workspace-aware cold start', async () => {
   const initialView = {
     swarm: 'passkey-rollout',
-    attention: { viewer: 'raphael', conversations: [unseenCounter('#passkeys', 3, 5, 2)] },
+    attention: { viewer: 'raphael', conversations: [unseenCounter('#passkeys', 3, 2)] },
     agents: [
       { handle: 'claude', model: 'claude-sonnet-4-6', channels: ['#passkeys'], last_seen_unix: 100, watching_on_this_server: true },
       { handle: 'codex', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: 100, watching_on_this_server: true },
@@ -1763,15 +2147,6 @@ test('flat typographic stream distinguishes unanswered questions from FYI @menti
   assert.equal(channelRows[3].querySelector('.parent-quote-sender')?.textContent, '@raphael');
   assert.equal(channelRows[4].querySelector('.message-parent-quote'), null, 'replying to pinned plan omits raw wire pin quote');
 
-  // A successful send also acknowledges the history displayed when it began.
-  const textarea = h.byId.get('send-text');
-  textarea.value = 'Keep the existing session cookie.';
-  await textarea.dispatch('input');
-  await textarea.dispatch('keydown', { key: 'Enter' });
-  await h.flush();
-  const updatedPasskeysBtn = h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#passkeys"]');
-  assert.equal(updatedPasskeysBtn.querySelector('.attention-pill'), null);
-
   // Empty 0-agent workspace hides search toggle/box, channel nav, and competing composer dock, leaving only the connect card.
   const emptyH = createWorkspaceHarness({
     initialView: { swarm: 'fresh-project', agents: [], channels: [], inboxes: [] },
@@ -1798,6 +2173,25 @@ test('flat typographic stream distinguishes unanswered questions from FYI @menti
   assert.equal(emptyH.byId.get('composer-dock').hidden, false);
   assert.equal(emptyH.byId.get('send-target').value, '#fresh-project');
 
+  // Another agent can create a different channel before the first post.
+  // Keep the initial draft addressed to its original channel, even on return.
+  const firstDraft = emptyH.byId.get('send-text');
+  firstDraft.value = 'Start a release plan';
+  await firstDraft.dispatch('input');
+  emptyH.pushLiveView({
+    swarm: 'fresh-project', agents: [], inboxes: [],
+    channels: [{ name: '#other', messages: [], head_seq: 0, pin: null, positions: [] }],
+  }, '"v-other"');
+  await emptyH.flush();
+  assert.equal(emptyH.byId.get('send-target').value, '#fresh-project');
+  assert.equal(firstDraft.value, 'Start a release plan');
+  const openChannel = (name) => emptyH.byId.get('primary-nav').querySelector(`[data-nav-key="channel:${name}"]`).click();
+  await openChannel('#other');
+  assert.equal(firstDraft.value, '');
+  await openChannel('#fresh-project');
+  assert.equal(firstDraft.value, 'Start a release plan');
+  assert.deepEqual(emptyH.posted, []);
+
   // Bare http://localhost:9440/ with zero workspaces (GET /swarms -> []) also hides workspace bar,
   // search controls, channel nav, and composer dock while rendering the copyable /chorus cold-start card.
   const zeroSwarmsH = createWorkspaceHarness({
@@ -1820,6 +2214,59 @@ test('flat typographic stream distinguishes unanswered questions from FYI @menti
   await zeroSwarmsH.dispatchDocument('keydown', { key: '/' });
   assert.notEqual(zeroSwarmsH.document.activeElement, zeroSwarmsH.byId.get('search-input'));
   zeroSwarmsH.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('a first post keeps its new channel after the box is cleared, until the person opens another conversation', async () => {
+  const codex = { handle: 'codex', model: 'gpt-5.4', channels: [], last_seen_unix: 100, watching_on_this_server: true };
+  const dm = {
+    recipient: 'dana', head_seq: 1, read_seq: 0,
+    messages: [{ seq: 1, sender: 'codex', sent_at_ms: 1000, text: 'The test run passed.' }],
+  };
+  const start = async () => {
+    const h = createWorkspaceHarness({
+      initialView: { swarm: 'fresh-project', agents: [codex], channels: [], inboxes: [] },
+      swarms: ['fresh-project'], handle: 'dana', hash: '#swarm=fresh-project',
+    });
+    await h.flush();
+    assert.equal(h.byId.get('send-target').value, '#fresh-project');
+    return h;
+  };
+  const arriveDM = async (h) => {
+    h.pushLiveView({ swarm: 'fresh-project', agents: [codex], channels: [], inboxes: [dm] }, '"v-dm"');
+    await h.flush();
+  };
+  const firstPostEntry = (h) => h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#fresh-project"]');
+
+  // Typing and clearing with no view update in between still chose the channel.
+  const h = await start();
+  const box = h.byId.get('send-text');
+  box.value = 'Start a release plan';
+  await box.dispatch('input');
+  assert.equal(firstPostEntry(h).textContent.includes('Draft'), true, 'non-empty box marks uncreated channel as draft');
+  box.value = '';
+  await box.dispatch('input');
+  assert.equal(firstPostEntry(h).textContent.includes('Draft'), false, 'clearing the box removes Draft before any poll');
+  await arriveDM(h);
+  assert.equal(h.byId.get('send-target').value, '#fresh-project');
+  assert.equal(firstPostEntry(h).textContent.includes('Draft'), false, 'an empty box is not a draft');
+  box.value = 'Revised release plan';
+  await box.dispatch('input');
+  assert.equal(firstPostEntry(h).textContent.includes('Draft'), true, 'typing again restores Draft immediately');
+  box.value = '';
+  await box.dispatch('input');
+  assert.equal(firstPostEntry(h).textContent.includes('Draft'), false);
+
+  // Opening the direct message is the person's choice; the empty channel goes.
+  await h.byId.get('dm-nav').querySelector('[data-nav-key="dm:codex↔dana"]').click();
+  assert.equal(h.byId.get('send-target').value, '@codex');
+  assert.equal(firstPostEntry(h), null);
+  assert.deepEqual(h.posted, []);
+
+  // A workspace where nothing was typed still opens the arriving message.
+  const untouched = await start();
+  await arriveDM(untouched);
+  assert.equal(untouched.byId.get('send-target').value, '@codex');
+  assert.equal(firstPostEntry(untouched), null);
 });
 
 test('popover omits redundant filter action and light-dismisses, tucked search opens via "/" and closes on Escape, peer-only DMs stay read-only, and DM reply clears awaiting via server timestamps', async () => {
@@ -1859,7 +2306,9 @@ test('popover omits redundant filter action and light-dismisses, tucked search o
   const h = createWorkspaceHarness({ initialView, handle: 'raphael' });
   await h.flush();
 
-  // 1. Replying to another human (@alice)'s DM targets @alice, NOT self (@raphael).
+  // 1. Mixed channels and DMs land on All conversations; opening @alice's DM via its clickable source badge and replying targets @alice, NOT self (@raphael).
+  assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
+  await h.byId.get('message-stream').querySelector('[data-nav-key="dm:alice↔raphael"]').click();
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'dm');
   assert.equal(h.window.ChorusUI.state.selectedTarget.pairKey, 'alice↔raphael');
   const dmRow = h.byId.get('message-stream').querySelector('article.message-row');
@@ -1867,26 +2316,27 @@ test('popover omits redundant filter action and light-dismisses, tucked search o
   await replyAliceBtn.click();
   assert.equal(h.byId.get('send-target').value, '@alice');
 
-  // 2. Open #agent-details popover: offers Direct message without Filter by @codex, and light-dismisses on action buttons.
+  // 2. The member filter opens profile details with Direct message and supports light-dismiss.
   await h.byId.get('team-list').querySelector('[data-focus-key="team:codex"]').click();
+  await h.byId.get('member-filter').querySelector('.member-filter-details').click();
   assert.equal(h.byId.get('agent-details').hidden, false);
   assert.ok(h.byId.get('agent-details').querySelector('[data-focus-key="dm:codex"]'));
   assert.equal(h.byId.get('agent-details').querySelector('[data-focus-key^="filter-agent:"]'), null);
-  await h.dispatchDocument('pointerdown', { target: replyAliceBtn });
+  await h.dispatchDocument('pointerdown', { target: h.byId.get('active-title') });
   assert.equal(h.byId.get('agent-details').hidden, true);
+  await h.byId.get('member-filter').querySelector('.member-filter-clear').click();
 
   // 3. Tucked search box stays hidden until "/", filters @codex, closes detached message popovers when their
   // anchor row is filtered out, and restores focus to #btn-toggle-search on Escape.
   await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#passkeys"]').click();
   const row2SenderBtn = h.byId.get('message-stream').querySelectorAll('article.message-row')[1].querySelector('.message-sender-btn');
-  await row2SenderBtn.click();
+  h.window.ChorusUI.actions.inspectAgent('claude', row2SenderBtn);
   assert.equal(h.byId.get('agent-details').hidden, false);
 
   assert.equal(h.byId.get('btn-toggle-search').hidden, false);
   assert.equal(h.byId.get('sidebar-search').hidden, true);
 
   await h.dispatchDocument('keydown', { key: '/' });
-  await h.flush();
   assert.equal(h.byId.get('sidebar-search').hidden, false);
   assert.equal(h.byId.get('btn-toggle-search').getAttribute('aria-expanded'), 'true');
   const searchInput = h.byId.get('search-input');
@@ -1896,6 +2346,7 @@ test('popover omits redundant filter action and light-dismisses, tucked search o
   await searchInput.dispatch('input');
   assert.equal(searchInput.value, '');
   await h.dispatchDocument('keyup', { key: '/' });
+  await h.flush();
   searchInput.value = '@codex';
   await searchInput.dispatch('input');
   assert.equal(h.byId.get('message-stream').querySelectorAll('article.message-row').length, 1);
@@ -1924,13 +2375,18 @@ test('popover omits redundant filter action and light-dismisses, tucked search o
 
   // 4. Viewing agent-to-agent DM (@claude ↔ @codex) is read-only (no recipient-picker composer),
   // while clicking Reply on @codex's message opens @codex ↔ @raphael and clears waiting-row via server sent_at_ms.
+  assert.equal(h.byId.get('dm-nav').querySelector('[data-nav-key="dm:claude↔codex"]'), null);
+  await h.byId.get('dm-nav').querySelector('.dm-disclosure').click();
   await h.byId.get('dm-nav').querySelector('[data-nav-key="dm:claude↔codex"]').click();
   assert.equal(h.byId.get('composer-row').hidden, true);
   assert.equal(h.byId.get('composer-readonly-hint').hidden, false);
+  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose DM @sender on a message/);
   assert.equal(h.byId.get('composer-context-bar').hidden, true);
 
   const peerDmRow = h.byId.get('message-stream').querySelector('article.message-row');
-  await peerDmRow.querySelector('[data-focus-key="reply:@claude:1"]').click();
+  const peerDmAction = peerDmRow.querySelector('[data-focus-key="reply:@claude:1"]');
+  assert.equal(peerDmAction.textContent.trim(), 'DM @codex');
+  await peerDmAction.click();
   assert.equal(h.window.ChorusUI.state.selectedTarget.pairKey, 'codex↔raphael');
   assert.equal(h.byId.get('composer-row').hidden, false);
   assert.equal(h.byId.get('send-target').value, '@codex');
@@ -2313,16 +2769,22 @@ test('SVG discussion map renders 120+ turns without truncation, scrolls horizont
   assert.equal(mapEl.hidden, false);
   assert.equal(mapEl.classList.contains('is-scrollable'), true);
 
-  // Sticky left rail keeps participant @handles separate from the horizontally scrolling plot.
+  // One scroller holds the sticky participant rail, the plot and the sticky time axis,
+  // so the labels and the axis move with the lanes without waiting for scroll events.
   const railEl = mapEl.querySelector('.map-rail');
   const scrollerEl = mapEl.querySelector('.map-scroller');
-  assert.ok(railEl && scrollerEl);
+  const plotEl = mapEl.querySelector('.map-plot');
+  const axisEl = mapEl.querySelector('.map-axis');
+  assert.ok(railEl && scrollerEl && plotEl && axisEl);
+  assert.deepEqual([railEl, plotEl, axisEl].map((el) => el.parentElement), [scrollerEl, scrollerEl, scrollerEl]);
   const visibleParticipants = () => railEl.querySelectorAll('.map-lane-actor')
     .filter((row) => row.getAttribute('hidden') === null)
     .map((row) => row.dataset.focusKey.slice('map-lane:'.length)).sort();
   assert.deepEqual(visibleParticipants(), ['claude', 'codex', 'late-only', 'raphael']);
   assert.equal(railEl.querySelector('[data-focus-key="map-lane:silent"]'), null);
-  assert.equal(scrollerEl.querySelectorAll('.map-lane-actor').length, 0);
+  assert.equal(plotEl.querySelectorAll('.map-lane-actor').length, 0);
+  assert.equal(plotEl.querySelectorAll('.map-time-label').length, 0, 'the time axis is drawn apart from the lanes');
+  assert.ok(axisEl.querySelectorAll('.map-time-label').length > 0);
 
   // All 120 messages render as clickable dots (no 26-message truncation) at >= 28px spacing,
   // using deterministic plotWidth = 1000 - 132 - 3 = 865px on initial mount.
@@ -2413,6 +2875,24 @@ test('SVG discussion map renders 120+ turns without truncation, scrolls horizont
   assert.equal(scrollerEl.scrollLeft, maxLeft, 'End reveals the newest dot after panning it offscreen');
   const atEnd = await frameEl.dispatch('wheel', { target: dots[119], deltaY: 135 });
   assert.equal(atEnd.defaultPrevented, false, 'let wheel events through at the scroll boundary');
+
+  // Once the lanes overflow the capped height, a vertical wheel scrolls them natively
+  // and the keyboard brings a focused dot's lane above the time axis.
+  scrollerEl.scrollHeight = 400;
+  scrollerEl.clientHeight = 120;
+  axisEl.offsetHeight = 19;
+  const laneWheel = await frameEl.dispatch('wheel', { target: dots[119], deltaY: -135 });
+  assert.equal(laneWheel.defaultPrevented, false, 'a vertical wheel scrolls overflowing lanes');
+  assert.equal(scrollerEl.scrollLeft, maxLeft, 'and leaves the time position alone');
+  scrollerEl.scrollTop = 300;
+  await dots[119].dispatch('keydown', { key: 'ArrowLeft' });
+  const laneY = Number(dots[118].getAttribute('transform').match(/translate\(0 ([\d.]+)\)/)[1]);
+  assert.ok(scrollerEl.scrollTop <= laneY - 12 && laneY + 12 <= scrollerEl.scrollTop + 120 - 19,
+    `the focused dot's lane (y ${laneY}) shows above the axis (scrollTop ${scrollerEl.scrollTop})`);
+  await dots[118].dispatch('keydown', { key: 'End' });
+  scrollerEl.scrollHeight = 0;
+  scrollerEl.clientHeight = 0;
+  scrollerEl.scrollTop = 0;
 
   scrollerEl.scrollWidth = 0;
   scrollerEl.clientWidth = 0;
@@ -2518,7 +2998,7 @@ test('SVG discussion map renders 120+ turns without truncation, scrolls horizont
   assert.equal(compactTicks.length, 1, '203px multi-day axis omits second 16-char date+time label rather than overlapping');
 });
 
-test('Plan split pane supports pointer/keyboard resize with bounds, persists width, preserves resizer across polls, and animates exit cleanly', async () => {
+test('Plan split pane supports pointer/keyboard resize with bounds, persists width, preserves resizer across polls, and closes at once', async () => {
   const initialView = {
     swarm: 'passkey-rollout',
     agents: [{ handle: 'claude', model: 'claude-sonnet-4-6', channels: ['#passkeys', '#general'], last_seen_unix: 100, watching_on_this_server: true }],
@@ -2683,7 +3163,7 @@ test('Plan split pane supports pointer/keyboard resize with bounds, persists wid
   await mapToggle.click();
   assert.equal(h.byId.get('discussion-map').hidden, false);
   assert.equal(mapToggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(h.storage.has('chorus_map_collapsed'), false);
+  assert.equal(h.storage.get('chorus_map_collapsed'), '0', 'explicitly opening the timeline overrides the phone default');
 
   // cleanPinHeadline strips leading routing @mentions (including hyphenated handles and @mention-only opening lines).
   assert.equal(
@@ -2711,34 +3191,23 @@ test('Plan split pane supports pointer/keyboard resize with bounds, persists wid
     'Channel plan'
   );
 
-  // Discrete exit keeps .plan-surface content mounted until animations finish, and cancels if re-opened mid-close.
-  let resolveAnim;
-  planPane.getAnimations = () => [{ finished: new Promise((r) => { resolveAnim = r; }) }];
+  // Closing frees the pane at once, even while its entry animation still runs, and keeps the
+  // rendered plan for the next open, which shows the same nodes at once.
+  planPane.getAnimations = () => [{ finished: new Promise(() => {}) }];
+  const planHeader = surface.querySelector('.plan-header');
+  assert.ok(planHeader);
   await h.byId.get('btn-toggle-plan').click(); // close
-  assert.equal(planPane.hidden, false, 'stays visible while exit animation runs');
-  assert.equal(planPane.getAttribute('data-closing'), '');
-  assert.ok(surface.querySelector('.plan-header'), 'keeps Channel Plan content mounted during slide-out');
-
-  // Re-opening mid-animation cancels pending hide.
+  assert.equal(planPane.hidden, true, 'closing does not wait for animations');
+  assert.ok(surface.querySelector('.plan-header') === planHeader, 'keeps the plan while the channel has one');
   await h.byId.get('btn-toggle-plan').click(); // re-open
   assert.equal(planPane.hidden, false);
-  assert.equal(planPane.getAttribute('data-closing'), null);
-  resolveAnim();
-  await h.flush();
-  assert.equal(planPane.hidden, false, 'stale close promise must not hide re-opened pane');
+  assert.ok(surface.querySelector('.plan-header') === planHeader, 're-opening reuses the rendered plan');
 
-  // Switching to an unpinned channel (#general) keeps .plan-surface mounted during slide-out, then clears it once hidden.
-  planPane.getAnimations = () => [{ finished: new Promise((r) => { resolveAnim = r; }) }];
+  // Switching to a channel without a plan (#general) hides the pane and drops its plan at once.
   const generalNav = [...h.byId.get('primary-nav').querySelectorAll('button')].find((b) => b.dataset.navKey === 'channel:#general');
   await generalNav.click();
-  assert.equal(planPane.hidden, false, 'slides closed smoothly when switching to unpinned channel');
-  assert.equal(planPane.getAttribute('data-closing'), '');
-  assert.ok(surface.querySelector('.plan-header'), 'does not wipe .plan-surface to blank shell on frame 0');
-  resolveAnim();
-  await h.flush();
   assert.equal(planPane.hidden, true);
-  assert.equal(planPane.getAttribute('data-closing'), null);
-  assert.equal(surface.querySelector('.plan-header'), null, 'clears stale pin content once unpinned exit completes');
+  assert.equal(surface.querySelector('.plan-header'), null, 'clears the plan of a channel that has none');
 
   // Ultrawide saved widths (> 1800px) and 960px split-floor widths (302px) restore cleanly while sub-minimum (<= 300px) values are ignored.
   const ultra = createWorkspaceHarness({ initialView, initialStorage: [['chorus_plan_width', '1872']] });
@@ -2855,7 +3324,7 @@ test('Timeline and Plan toggles execute in O(1) without rebuilding stream rows, 
   const msgSenderBtn = rowsBefore[2].querySelector('.message-sender-btn');
   let senderLeft = 900;
   msgSenderBtn.getBoundingClientRect = () => ({ top: 240, bottom: 264, left: senderLeft, right: senderLeft + 80, width: 80, height: 24 });
-  await msgSenderBtn.click();
+  h.window.ChorusUI.actions.inspectAgent(msgSenderBtn.textContent, msgSenderBtn);
   assert.equal(detailsEl.hidden, false);
   assert.equal(detailsEl.style.left, '900px');
   senderLeft = 520;
@@ -2865,10 +3334,20 @@ test('Timeline and Plan toggles execute in O(1) without rebuilding stream rows, 
   await h.dispatchDocument('keydown', { key: 'Escape' });
   assert.equal(detailsEl.hidden, true);
 
+  // Hovering a sender near the bottom of #message-stream flips #agent-details above the trigger so it never blocks clicking the sender.
+  msgSenderBtn.getBoundingClientRect = () => ({ top: 720, bottom: 744, left: 520, right: 600, width: 80, height: 24 });
+  detailsEl.getBoundingClientRect = () => ({ top: 0, bottom: 200, left: 0, right: 340, width: 340, height: 200 });
+  await msgSenderBtn.dispatch('pointerenter', { pointerType: 'mouse' });
+  assert.equal(detailsEl.hidden, false);
+  assert.equal(detailsEl.style.top, '514px', 'bottom-edge sender preview flips above trigger instead of covering it');
+  await h.dispatchDocument('keydown', { key: 'Escape' });
+  assert.equal(detailsEl.hidden, true);
+
   // On < 960px sheet viewports, opening modal Plan sheet dismisses #agent-details anchored in inert #sidebar.
   h.window.innerWidth = 820;
   await h.window.dispatch('resize');
-  await h.byId.get('team-list').querySelector('.team-row-btn').click();
+  const teamAnchor = h.byId.get('team-list').querySelector('.team-row-btn');
+  h.window.ChorusUI.actions.inspectAgent(teamAnchor.querySelector('.team-handle').textContent, teamAnchor);
   assert.equal(detailsEl.hidden, false);
   await h.byId.get('btn-toggle-plan').dispatch('click', { detail: 0 });
   assert.equal(detailsEl.hidden, true, 'modal Plan sheet must dismiss #agent-details anchored behind inert backdrop');
@@ -2876,37 +3355,51 @@ test('Timeline and Plan toggles execute in O(1) without rebuilding stream rows, 
   h.window.innerWidth = 2560;
   await h.window.dispatch('resize');
 
-  // 2. Timeline collapse supports discrete [data-closing] exit animation, mid-close cancellation, popover dismissal, and horizontal scrollLeft + SVG reuse.
-  await mapEl.querySelector('[data-focus-key="map-lane:codex"]').click();
+  // 2. Closing the Timeline frees its space at once, even while its entry animation still runs,
+  // and dismisses #agent-details anchored inside it. A reader scrolled back in the stream keeps
+  // the same message at the bottom of the view while the stream grows and shrinks, and opening
+  // the Timeline again restores its horizontal position.
+  const laneAnchor = mapEl.querySelector('[data-focus-key="map-lane:codex"]');
+  h.window.ChorusUI.actions.inspectAgent('codex', laneAnchor);
   assert.equal(detailsEl.hidden, false);
   mapScroller.scrollLeft = 420;
   await mapScroller.dispatch('scroll');
 
-  let resolveMapAnim;
-  mapEl.getAnimations = () => [{ finished: new Promise((r) => { resolveMapAnim = r; }) }];
-  await h.byId.get('btn-toggle-map').click(); // start collapse
-  assert.equal(detailsEl.hidden, true, 'collapsing Timeline must dismiss #agent-details anchored inside #discussion-map');
-  assert.equal(mapEl.hidden, false, 'stays visible while collapse animation runs');
-  assert.equal(mapEl.getAttribute('data-closing'), '');
-  assert.equal(mapEl.inert, true);
+  mapEl.getAnimations = () => [{ finished: new Promise(() => {}) }];
+  streamEl.scrollHeight = 9000;
+  Object.defineProperty(streamEl, 'clientHeight', { configurable: true, get: () => (mapEl.hidden ? 600 : 400) });
+  streamEl.scrollTop = 8600;
+  await streamEl.dispatch('scroll');
+  streamEl.scrollTop = 5000;
+  await streamEl.dispatch('scroll');
+  assert.equal(h.window.ChorusUI.state.pinnedToBottom, false);
 
-  await h.byId.get('btn-toggle-map').click(); // re-expand mid-collapse
+  await h.byId.get('btn-toggle-map').click(); // collapse
+  assert.equal(detailsEl.hidden, true, 'collapsing Timeline must dismiss #agent-details anchored inside #discussion-map');
+  assert.equal(mapEl.hidden, true, 'closing does not wait for animations');
+  assert.equal(mapEl.inert, true);
+  assert.equal(streamEl.scrollTop + streamEl.clientHeight, 5400, 'the bottom of the view stays on the same message');
+
+  await h.byId.get('btn-toggle-map').click(); // expand
   assert.equal(mapEl.hidden, false);
-  assert.equal(mapEl.getAttribute('data-closing'), null);
   assert.equal(mapEl.inert, false);
-  resolveMapAnim();
-  await h.flush();
-  assert.equal(mapEl.hidden, false, 'cancelled collapse promise must not hide re-expanded timeline');
+  assert.equal(streamEl.scrollTop + streamEl.clientHeight, 5400, 'and stays there when the Timeline opens');
   assert.equal(mapScroller.scrollLeft, 420, 'preserves manual horizontal scrollLeft across Timeline collapse/expand');
+  delete streamEl.clientHeight;
+  streamEl.scrollHeight = 0;
+  streamEl.scrollTop = 0;
 
   const mapSvgSteady = mapEl.querySelector('.map-svg');
   assert.ok(mapSvgSteady);
   mapEl.getAnimations = () => [];
+  mapScroller.scrollTop = 60; // the reader scrolled the lanes down
   await h.byId.get('btn-toggle-map').click(); // synchronous collapse
   assert.equal(mapEl.hidden, true);
   mapScroller.scrollLeft = 0; // simulate browser resetting scrollLeft while display: none
+  mapScroller.scrollTop = 0;
   await h.byId.get('btn-toggle-map').click(); // cached expand
   assert.equal(mapEl.hidden, false);
+  assert.equal(mapScroller.scrollTop, 60, 'restores the lanes\' vertical position after display: none reset');
   assert.ok(mapEl.querySelector('.map-svg') === mapSvgSteady, 'Timeline collapse+expand must keep exact .map-svg node');
   assert.equal(mapScroller.scrollLeft, 420, 'restores saved horizontal scrollLeft after display: none reset');
   assert.ok(streamEl.querySelectorAll('article.message-row')[239] === rowsBefore[239], 'Timeline toggle must not recreate message rows');
@@ -3014,9 +3507,12 @@ test('handles that differ only by case are different people everywhere the dashb
 
   // The roster lists Sam, another person, whose details offer a direct message.
   await h.byId.get('team-list').querySelector('[data-focus-key="team:Sam"]').click();
+  await h.byId.get('member-filter').querySelector('.member-filter-details').click();
   assert.ok(h.byId.get('agent-details').querySelector('[data-focus-key="dm:Sam"]'));
+  await h.byId.get('member-filter').querySelector('.member-filter-clear').click();
 
   // Sam's conversation with codex is not sam's: it is read-only.
+  await h.byId.get('dm-nav').querySelector('.dm-disclosure').click();
   await h.byId.get('dm-nav').querySelector('[data-nav-key="dm:Sam↔codex"]').click();
   await h.flush();
   assert.match(nodeText(h.byId.get('dm-nav').querySelector('[data-nav-key="dm:Sam↔codex"]')), /@Sam ↔ @codex/);
@@ -3143,7 +3639,7 @@ test('the roster keeps unread mentions visible and folds other departed agents',
         wake_problem: 'no_wake_route',
       },
       {
-        handle: 'db', role: 'Database Specialist', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: nowUnix,
+        handle: 'db', role: 'Database Specialist', model: 'Muse Ember 1.1', channels: ['#passkeys'], last_seen_unix: nowUnix,
         watching_on_this_server: true, unread_mentions: 3, oldest_unread_mention_ms: now - 2 * 3600000,
         wake_problem: 'signalled_not_reading',
       },
@@ -3181,6 +3677,13 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   const lines = (row) => [...row.querySelectorAll('.team-role')].map((node) => node.textContent);
   const status = (row) => row.querySelector('.team-status').getAttribute('title');
   assert.deepEqual(handles(), ['@api', '@db', '@lead', '@aux']);
+  const mark = rows[1].querySelector('.team-avatar').querySelector('img');
+  assert.equal(mark?.className, 'agent-brand-logo provider-muse');
+  assert.equal(mark.src, '/ui/brands/muse.svg');
+  const { resolveIdentity } = h.window.ChorusUI;
+  assert.equal(resolveIdentity('worker', 'Muse').provider, 'muse');
+  assert.equal(resolveIdentity('ember', 'unrelated').provider, null);
+  assert.equal(resolveIdentity('ember', 'human').provider, 'human');
   assert.deepEqual(rows.map((row) => row.classList.contains('is-departed')), [false, false, false, true]);
   // The wake diagnosis stays visible beside the unread count's own line.
   assert.deepEqual(lines(rows[0]), ['1 unread mention · 14m', 'no Chorus watch running']);
@@ -3211,24 +3714,29 @@ test('the roster keeps unread mentions visible and folds other departed agents',
     const values = [...details.querySelectorAll('dd')].map((node) => node.textContent);
     return Object.fromEntries(terms.map((term, i) => [term, values[i]]));
   };
-  await h.byId.get('team-list').querySelector('[data-focus-key="team:api"]').click();
+  h.window.ChorusUI.actions.inspectAgent('api',
+    h.byId.get('team-list').querySelector('[data-focus-key="team:api"]'));
   assert.equal(facts().Status, 'Present · registered · last seen 3m ago · no Chorus watch running');
   assert.equal(facts()['Not read'], '1 unread mention · 14m ago');
   assert.equal(details.querySelector('.agent-wake-help code')?.textContent, 'chorus watch api');
-  await h.byId.get('team-list').querySelector('[data-focus-key="team:db"]').click();
+  h.window.ChorusUI.actions.inspectAgent('db',
+    h.byId.get('team-list').querySelector('[data-focus-key="team:db"]'));
   assert.equal(facts().Status, 'Present · listening for messages · notified, messages unread');
   assert.equal(details.querySelector('.agent-wake-help'), null);
-  await h.byId.get('team-list').querySelector('[data-focus-key="team:lead"]').click();
+  h.window.ChorusUI.actions.inspectAgent('lead',
+    h.byId.get('team-list').querySelector('[data-focus-key="team:lead"]'));
   assert.equal(facts().Status, 'Present · listening for messages');
   assert.equal('Not read' in facts(), false);
 
   // The card of a departed agent keeps its role and model.
-  await h.byId.get('team-list').querySelector('[data-focus-key="team:aux"]').click();
+  h.window.ChorusUI.actions.inspectAgent('aux',
+    h.byId.get('team-list').querySelector('[data-focus-key="team:aux"]'));
   assert.equal(facts().Status, 'Not present (expired) · last seen 8h ago');
   assert.equal(facts()['Not read'], '6 unread mentions · oldest 7h ago');
   assert.equal(facts().Model, 'gpt-5.4');
   assert.equal(details.querySelector('.agent-role')?.textContent, 'QA Engineer');
-  await h.byId.get('team-list').querySelector('[data-focus-key="team:ops"]').click();
+  h.window.ChorusUI.actions.inspectAgent('ops',
+    h.byId.get('team-list').querySelector('[data-focus-key="team:ops"]'));
   assert.equal(facts().Status, 'Not present (left) · last seen 22m ago');
 
   // A quiet swarm sends nothing new, and the ages still move on: each poll
@@ -3332,6 +3840,289 @@ test('a channel whose history holds stored messages that could not be decoded sa
   assert.equal(streamEl.children[0].textContent, '3 messages could not be shown');
   assert.equal(h.byId.get('composer-dock').hidden, false);
   assert.equal(h.byId.get('send-target').value, '#passkeys');
+});
+
+test('the conversations timeline filters exact message sources and opens the selected turn without acknowledging it', async () => {
+  const message = (seq, sender, sent_at_ms, text, fields = {}) => ({ seq, sender, sent_at_ms, text, ...fields });
+  const initialView = {
+    swarm: 'release',
+    attention: { viewer: 'dana', conversations: [unseenCounter('@dana', 1, 1, 'bot')] },
+    agents: [
+      ...['bot', 'editor'].map((handle) => ({ handle, model: 'test', channels: ['#ops', '#news'] })),
+      { handle: 'Dana', model: 'human', channels: [] },
+    ],
+    channels: [
+      { name: '#ops', head_seq: 8, positions: [], pin: null, messages: [
+        message(1, 'bot', 1000, 'Test the merge.'),
+        message(2, 'editor', 4000, 'The tests are green.', { reply_to: 1 }),
+        message(3, 'bot', 6000, '', { gone: 'left' }),
+        message(4, 'editor', 7000, '@bot @Dana check the handoff.'),
+        message(5, 'bot', 8000, 'Handoff received.'),
+        message(6, 'editor', 9000, '@bot filtered handoff'),
+        message(7, 'Dana', 10000, 'An intervening note'),
+        message(8, 'bot', 11000, 'Another filtered handoff'),
+      ] },
+      { name: '#news', head_seq: 5, positions: [], pin: null, messages: [
+        message(2, 'bot', 2000, 'An earlier post was trimmed.', { reply_to: 1 }),
+        message(3, 'Dana', 7500, '@bot this is a different channel.'),
+        message(5, 'bot', 8400, 'A missing entry separates these turns.'),
+      ] },
+    ],
+    inboxes: [
+      { recipient: 'dana', head_seq: 1, read_seq: 0, messages: [message(1, 'bot', 1500, 'Approve the merge?')] },
+      { recipient: 'bot', head_seq: 1, read_seq: 0, messages: [message(1, 'dana', 3000, 'Wait for verification.', { human: true })] },
+      { recipient: 'editor', head_seq: 2, read_seq: 0, messages: [message(2, 'Dana', 2500, 'Check the guide.', { human: true, reply_to: 1 })] },
+    ],
+  };
+  const h = createWorkspaceHarness({ initialView, swarms: ['release'], handle: 'dana', hash: '#swarm=release&target=%23ops' });
+  await h.flush();
+  const map = h.byId.get('discussion-map');
+  const toggle = h.byId.get('btn-toggle-map');
+  const openOverview = () => h.byId.get('open-conversations').click();
+  const filter = (group) => h.byId.get('conversation-filters').querySelector(`[data-filter="${group}"]`).click();
+  const dots = () => map.querySelectorAll('.map-dot').map((node) => node.dataset.focusKey.slice('map-dot:'.length));
+  const dot = (key) => map.querySelector(`[data-focus-key="map-dot:${key}"]`);
+  const arcs = () => map.querySelectorAll('.map-arc').length;
+  const mentionArcs = () => map.querySelectorAll('.map-arc[stroke-dasharray]');
+  const deliveries = () => map.querySelectorAll('.map-dm-delivery');
+  const lane = (handle) => map.querySelector(`[data-focus-key="map-lane:${handle}"]`);
+  const search = h.byId.get('search-input');
+  const group = h.byId.get('conversation-filters').querySelector('[data-overview="grouped"]');
+
+  assert.equal(arcs(), 2, 'the dedicated channel plots its reply and addressed handoff');
+  assert.equal(deliveries().length, 0);
+  await openOverview();
+  assert.deepEqual(dots(), ['#ops:1', '@dana:1', '#news:2', '@editor:2', '@bot:1', '#ops:2',
+    '#ops:4', '#news:3', '#ops:5', '#news:5', '#ops:6', '#ops:7', '#ops:8']);
+  assert.equal(arcs(), 2, 'All plots the reply and the same-channel mention, without cross-source links');
+  assert.equal(deliveries().length, 3, 'each plotted DM has one delivery arrow and one sender dot');
+  assert.equal(mentionArcs().length, 1);
+  const originX = Number(mentionArcs()[0].getAttribute('d').match(/^M([\d.]+) /)[1]);
+  const dotX = Number(dot('#ops:4').querySelector('.map-dot-core').getAttribute('cx'));
+  assert.ok(Math.abs(originX - dotX) < 0.1, 'the handoff starts in #ops, even when another channel speaks between the turns');
+  assert.match(dot('#ops:2').getAttribute('aria-label'), /Solid line: reply to @bot\./);
+  assert.match(dot('#ops:5').getAttribute('aria-label'), /Dashed line: @editor mentioned @bot/);
+  assert.match(dot('#ops:5').querySelector('title').textContent, /Dashed line: @editor mentioned @bot/);
+  await dot('#ops:5').dispatch('focus');
+  const hint = map.querySelector('.map-connection-hint');
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /Dashed line: @editor mentioned @bot/);
+  await dot('#ops:2').dispatch('focus');
+  assert.equal(hint.hidden, false);
+  assert.match(hint.textContent, /Solid line: reply to @bot\./);
+  await dot('#ops:2').dispatch('keydown', { key: 'Escape' });
+  assert.equal(hint.hidden, true);
+  assert.match(dot('@editor:2').getAttribute('aria-label'), /Arrow: @Dana sent a direct message to @editor\./);
+  assert.match(dot('@editor:2').querySelector('title').textContent, /Arrow: @Dana sent a direct message to @editor\./);
+  await dot('@editor:2').dispatch('focus');
+  assert.match(hint.textContent, /Arrow: @Dana sent a direct message to @editor\./);
+  assert.ok(map.querySelector('[data-focus-key="map-lane:dana"]'));
+  assert.ok(map.querySelector('[data-focus-key="map-lane:Dana"]'));
+
+  await group.click();
+  assert.equal(arcs(), 2, 'grouped Overview uses the same channel relationships');
+  assert.equal(mentionArcs().length, 1);
+  assert.equal(deliveries().length, 3);
+  await group.click();
+  search.value = 'filtered handoff';
+  await search.dispatch('input');
+  assert.deepEqual(dots(), ['#ops:6', '#ops:8']);
+  assert.equal(arcs(), 0, 'filtering an intervening message cannot create a handoff');
+  search.value = '';
+  await search.dispatch('input');
+
+  await filter('channels');
+  assert.deepEqual(dots(), ['#ops:1', '#news:2', '#ops:2', '#ops:4', '#news:3',
+    '#ops:5', '#news:5', '#ops:6', '#ops:7', '#ops:8']);
+  assert.equal(deliveries().length, 0);
+  await filter('team');
+  assert.deepEqual(dots(), ['@editor:2']);
+  assert.equal(map.hidden, false);
+  assert.equal(toggle.hidden, false);
+  assert.equal(arcs(), 0);
+  assert.equal(deliveries().length, 1);
+  assert.equal(lane('editor').getAttribute('hidden'), null, 'the recipient has a visible row without a sender dot');
+  const yOf = (node) => Number(node.getAttribute('transform').match(/translate\(0 ([\d.]+)\)/)[1]);
+  const [x, senderY, recipientY] = deliveries()[0].getAttribute('d').match(/^M([\d.]+) ([\d.]+) V([\d.]+)/).slice(1).map(Number);
+  assert.equal(x, Number(dot('@editor:2').querySelector('.map-dot-core').getAttribute('cx')));
+  assert.equal(senderY, yOf(lane('Dana')));
+  assert.equal(recipientY, yOf(lane('editor')));
+  await toggle.click();
+  await filter('mine');
+  assert.equal(map.hidden, true, 'changing filter respects a collapsed timeline');
+  await toggle.click();
+  assert.deepEqual(dots(), ['@dana:1', '@bot:1']);
+  assert.equal(deliveries().length, 2);
+
+  search.value = 'merge';
+  await search.dispatch('input');
+  assert.deepEqual(dots(), ['@dana:1']);
+  assert.equal(deliveries().length, 1);
+  search.value = 'missing';
+  await search.dispatch('input');
+  assert.equal(map.hidden, true);
+  assert.equal(toggle.hidden, true);
+  search.value = '';
+  await search.dispatch('input');
+
+  dot('@bot:1').focus();
+  await dot('@bot:1').dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(h.document.activeElement, dot('@dana:1'));
+  await dot('@dana:1').dispatch('keydown', { key: 'Enter' });
+  const { state } = h.window.ChorusUI;
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(state.selectedMessage.target, '@dana');
+  assert.equal(state.selectedMessage.seq, 1);
+  assert.equal(h.byId.get('message-stream').querySelector('.message-row.is-selected').dataset.messageKey, '@dana:1');
+  assert.deepEqual(dots(), ['@dana:1', '@bot:1']);
+  await dot('@bot:1').click();
+  assert.equal(state.selectedMessage.target, '@bot');
+  assert.equal(state.selectedMessage.seq, 1);
+  assert.equal(h.byId.get('message-stream').querySelector('.message-row.is-selected').dataset.messageKey, '@bot:1');
+  assert.deepEqual(h.acknowledged, []);
+  assert.deepEqual(h.posted, []);
+  await h.byId.get('message-stream').querySelector('[data-focus-key="source:@bot:1"]').click();
+  assert.equal(state.selectedTarget.pairKey, 'bot↔dana');
+  assert.equal(deliveries().length, 2, 'delivery also applies to the dedicated DM timeline');
+  state.pollAbort?.abort();
+});
+
+test('a visible channel reply keeps its connection when the original message scrolls out of Overview', async () => {
+  const original = { seq: 1, sender: 'original-author', sent_at_ms: 1000, text: 'Check the plan.' };
+  const reply = { seq: 2, sender: 'reader', sent_at_ms: 91000, text: 'The plan works.', reply_to: 1 };
+  const traffic = Array.from({ length: 88 }, (_, i) => ({
+    seq: i + 1, sender: i % 2 ? 'editor' : 'builder', sent_at_ms: 2000 + i * 1000, text: `Progress ${i + 1}`,
+  }));
+  const initialView = {
+    swarm: 'review', agents: [], inboxes: [], channels: [
+      { name: '#plan', head_seq: 2, pin: null, positions: [], messages: [original, reply] },
+      { name: '#updates', head_seq: 88, pin: null, positions: [], messages: traffic },
+    ],
+  };
+  const h = createWorkspaceHarness({ initialView, swarms: ['review'], hash: '#swarm=review&target=conversations' });
+  const map = h.byId.get('discussion-map');
+  map.clientWidth = 1000;
+  await h.flush();
+  const group = h.byId.get('conversation-filters').querySelector('[data-overview="grouped"]');
+  const scroller = map.querySelector('.map-scroller');
+  const arc = () => map.querySelector('.map-arc');
+  const dot = (seq) => map.querySelector(`[data-focus-key="map-dot:#plan:${seq}"]`);
+  const originalLane = () => map.querySelector('[data-focus-key="map-lane:original-author"]');
+  const hint = map.querySelector('.map-connection-hint');
+  const selectTime = async (left) => {
+    scroller.scrollLeft = left;
+    await scroller.dispatch('scroll');
+  };
+  const assertContinuation = async () => {
+    assert.equal(originalLane().getAttribute('hidden'), '');
+    assert.equal(dot(2).getAttribute('hidden'), null);
+    assert.equal(arc().getAttribute('hidden'), null, 'the retained reply keeps a visible connection');
+    const x = Number(dot(2).querySelector('.map-dot-core').getAttribute('cx'));
+    const y = Number(dot(2).getAttribute('transform').match(/translate\(0 ([\d.]+)\)/)[1]);
+    assert.ok(arc().getAttribute('d').endsWith(` ${x} ${y}`), 'the line ends at the reply dot');
+    assert.match(dot(2).getAttribute('aria-label'), /reply to @original-author\. The original message is outside the time window\./);
+    assert.match(dot(2).querySelector('title').textContent, /outside the time window/);
+    await dot(2).dispatch('focus');
+    assert.match(hint.textContent, /outside the time window/);
+  };
+  for (const grouped of [false, true]) {
+    if (grouped) await group.click();
+    const latestLeft = Number(scroller.dataset.svgWidth) - Number(scroller.dataset.plotWidth);
+    await selectTime(latestLeft);
+    await assertContinuation();
+    await selectTime(0);
+    assert.equal(dot(2).getAttribute('hidden'), '');
+    assert.equal(arc().getAttribute('hidden'), '', 'the continuation disappears with its reply');
+    await selectTime(latestLeft);
+    await assertContinuation();
+  }
+
+  map.clientWidth = 3500;
+  h.pushLiveView(initialView, '"wide-reply-map"');
+  await h.flush();
+  assert.equal(originalLane().getAttribute('hidden'), null);
+  assert.equal(arc().getAttribute('hidden'), null);
+  assert.match(arc().getAttribute('d'), /^M18 [\d.]+ C/, 'the full curve starts at the original dot');
+  assert.match(dot(2).getAttribute('aria-label'), /reply to @original-author\.$/);
+  await dot(2).dispatch('focus');
+  assert.match(hint.textContent, /reply to @original-author\.$/);
+  h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('member controls share one exact sender filter across the stream, timeline, and conversation previews', async () => {
+  const initialView = {
+    swarm: 'release',
+    agents: ['bot', 'Bot', 'quiet'].map((handle) => ({ handle, model: 'test', channels: ['#ops', '#news'] })),
+    channels: [
+      { name: '#ops', head_seq: 3, positions: [], messages: [
+        { seq: 1, sender: 'bot', sent_at_ms: 1000, text: 'Testing the merge.' },
+        { seq: 2, sender: 'Bot', sent_at_ms: 2000, text: 'The review has started.' },
+        { seq: 3, sender: 'bot', sent_at_ms: 3000, text: '', gone: 'left' },
+      ] },
+      { name: '#news', head_seq: 1, positions: [], messages: [
+        { seq: 1, sender: 'Bot', sent_at_ms: 3000, text: 'Release notes are ready.' },
+      ] },
+    ],
+    inboxes: [],
+  };
+  const h = createWorkspaceHarness({ initialView, swarms: ['release'], handle: 'dana', hash: '#swarm=release&target=%23ops' });
+  await h.flush();
+  const team = (handle) => h.byId.get('team-list').querySelector(`[data-focus-key="team:${handle}"]`);
+  const map = h.byId.get('discussion-map');
+  const stream = h.byId.get('message-stream');
+  const chip = h.byId.get('member-filter');
+  const details = h.byId.get('agent-details');
+  const draft = h.byId.get('send-text');
+  const rows = () => stream.querySelectorAll('article.message-row').map((row) => row.dataset.messageKey);
+  const dots = () => map.querySelectorAll('.map-dot').map((dot) => dot.dataset.focusKey);
+  const clear = () => chip.querySelector('.member-filter-clear').click();
+
+  draft.value = 'An unsent reply';
+  await draft.dispatch('input');
+  const recipient = h.byId.get('send-target').value;
+  await team('bot').dispatch('pointerenter', { pointerType: 'mouse' });
+  assert.equal(details.getAttribute('role'), 'tooltip');
+  assert.match(details.textContent, /@bot/);
+  assert.equal(details.querySelector('button'), null);
+  assert.notEqual(h.document.activeElement, details);
+  await h.dispatchDocument('keydown', { key: 'Escape' });
+  assert.equal(details.hidden, true);
+
+  await team('bot').click();
+  assert.deepEqual(rows(), ['#ops:1']);
+  assert.deepEqual(dots(), ['map-dot:#ops:1']);
+  assert.equal(team('bot').getAttribute('aria-pressed'), 'true');
+  assert.match(chip.textContent, /Messages from @bot/);
+  await chip.querySelector('.member-filter-details').click();
+  assert.equal(details.getAttribute('role'), 'dialog');
+  assert.ok(details.querySelector('[data-focus-key="dm:bot"]'));
+  await h.dispatchDocument('keydown', { key: 'Escape' });
+
+  await team('bot').click();
+  assert.equal(chip.hidden, true);
+  assert.deepEqual(rows(), ['#ops:1', '#ops:2', '#ops:3']);
+  await map.querySelector('[data-focus-key="map-lane:Bot"]').dispatch('keydown', { key: 'Enter' });
+  assert.deepEqual(rows(), ['#ops:2']);
+  assert.deepEqual(dots(), ['map-dot:#ops:2']);
+
+  await team('quiet').click();
+  assert.match(stream.textContent, /No matching messages from @quiet/);
+  assert.equal(map.hidden, true);
+  await clear();
+  assert.equal(draft.value, 'An unsent reply');
+  assert.equal(h.byId.get('send-target').value, recipient);
+
+  await h.byId.get('open-conversations').click();
+  await team('bot').click();
+  assert.deepEqual(rows(), ['#ops:1']);
+  assert.deepEqual(dots(), ['map-dot:#ops:1']);
+  await h.byId.get('conversation-filters').querySelector('[data-overview="grouped"]').click();
+  const previews = h.byId.get('conversation-list').querySelectorAll('.conversation-preview');
+  assert.deepEqual(previews.map((preview) => preview.textContent), ['@bot: Testing the merge.']);
+  assert.deepEqual(dots(), ['map-dot:#ops:1']);
+  assert.deepEqual(h.acknowledged, []);
+  assert.deepEqual(h.posted, []);
+  h.window.ChorusUI.state.pollAbort?.abort();
 });
 
 test('the timeline tells long names apart, follows the messages on screen, and its toggles match', async () => {
@@ -3445,4 +4236,1185 @@ test('the timeline tells long names apart, follows the messages on screen, and i
   await planBtn.click();
   assert.equal(planBtn.getAttribute('aria-expanded'), 'true');
   assert.equal(planBtn.title, 'Hide plan');
+});
+
+test('a timeline lane that comes or goes keeps a reader scrolled back on the same messages, and leaves a reader following the newest message alone', async () => {
+  // Four agents talk throughout; a fifth sender appears only in the newest
+  // messages, so its lane shows only while the timeline's window reaches them.
+  const senders = ['alder', 'catalog', 'editor', 'finch'];
+  const baseMs = Date.UTC(2026, 11, 15, 16, 0, 0);
+  const messages = Array.from({ length: 60 }, (_, i) => ({
+    seq: i + 1,
+    sender: i >= 56 ? 'newlane' : senders[i % senders.length],
+    sent_at_ms: baseMs + i * 30_000,
+    text: `Turn ${i + 1}`,
+  }));
+  const initialView = {
+    swarm: 'passkey-rollout',
+    agents: [...senders, 'newlane'].map((handle) => ({
+      handle, model: 'gpt-5.4', channels: ['#build'], last_seen_unix: 100, watching_on_this_server: true,
+    })),
+    channels: [{ name: '#build', head_seq: 60, positions: [], pin: null, messages }],
+    inboxes: [],
+  };
+  const h = createWorkspaceHarness({ initialView, hash: '#target=%23build' });
+  const mapEl = h.byId.get('discussion-map');
+  mapEl.clientWidth = 1000;
+  await h.flush();
+  const scroller = mapEl.querySelector('.map-scroller');
+  const newestEnd = scroller.scrollLeft;
+  assert.ok(newestEnd > 0, 'the timeline overflows and opens at its newest end');
+
+  // As in the page, the timeline sits above the stream in one column: each
+  // pixel the lanes gain is a pixel the stream loses at its top edge.
+  const streamEl = h.byId.get('message-stream');
+  const lanesHeight = () => Number(mapEl.querySelector('.map-rail svg').getAttribute('height'));
+  const assertWholeRows = () => {
+    const actors = mapEl.querySelectorAll('.map-lane-actor').filter((actor) => !actor.hidden);
+    const targets = mapEl.querySelectorAll('.map-row-targets span');
+    const pitch = Number(scroller.dataset.laneHeight);
+    assert.deepEqual(targets.map((target) => target.dataset.handle),
+      actors.map((actor) => actor.dataset.focusKey.slice('map-lane:'.length)));
+    assert.equal(lanesHeight(), targets.length * pitch, 'lane SVG has a whole number of rows');
+    assert.equal(Number(mapEl.querySelector('.map-svg').getAttribute('height')), lanesHeight());
+  };
+  assertWholeRows();
+  Object.defineProperty(streamEl, 'clientHeight', { configurable: true, get: () => 700 - lanesHeight() });
+  streamEl.scrollHeight = 3000;
+  // Where the stream's content starts on screen, give or take a constant.
+  const contentTop = () => lanesHeight() - streamEl.scrollTop;
+  const showWindow = async (left) => {
+    scroller.scrollLeft = left;
+    await scroller.dispatch('scroll');
+  };
+
+  // The reader scrolls back. The timeline's window leaves the newest
+  // messages, then returns to them, as it does when an update brings a new
+  // sender's message: the lane goes, then comes back. The messages on screen
+  // stay where they were.
+  streamEl.scrollTop = streamEl.scrollHeight - streamEl.clientHeight;
+  await streamEl.dispatch('scroll');
+  streamEl.scrollTop = 1200;
+  await streamEl.dispatch('scroll');
+  assert.equal(h.window.ChorusUI.state.pinnedToBottom, false);
+  const withLane = lanesHeight();
+  const before = contentTop();
+  await showWindow(0);
+  assert.ok(lanesHeight() < withLane, 'the newest sender has no lane at the start of the timeline');
+  assertWholeRows();
+  assert.equal(contentTop(), before, 'the messages stay put when a lane goes');
+  await showWindow(newestEnd);
+  assert.equal(lanesHeight(), withLane);
+  assert.equal(contentTop(), before, 'the messages stay put when a lane comes');
+
+  // A reader following the newest message, here partway through the glide
+  // to it, stays with it: the timeline does not move the stream.
+  streamEl.scrollTop = streamEl.scrollHeight - streamEl.clientHeight;
+  await streamEl.dispatch('scroll');
+  assert.equal(h.window.ChorusUI.state.pinnedToBottom, true);
+  streamEl.scrollTop -= 100;
+  const gliding = streamEl.scrollTop;
+  await showWindow(0);
+  assert.ok(lanesHeight() < withLane);
+  assert.equal(streamEl.scrollTop, gliding, 'the glide to the newest message goes on undisturbed');
+});
+
+test('seen unanswered questions stay visible outside top-5 DMs, question focus respects touch vs mouse/keyboard and drafts, title tooltips populate, and timeline adapts to 1-turn overview vs detail and phone resize', async () => {
+  const peers = ['nina', 'omar', 'priya', 'quinn', 'rosa', 'stefan', 'zinnia'];
+  const initialView = {
+    swarm: 'library',
+    attention: { viewer: 'sam', conversations: [] },
+    agents: peers.map((handle) => ({
+      handle, model: 'Muse', channels: ['#library-catalog-import-plan'], last_seen_unix: 100, watching_on_this_server: true,
+    })),
+    channels: [{
+      name: '#library-catalog-import-plan',
+      head_seq: 1,
+      positions: [],
+      pin: null,
+      messages: [{ seq: 1, sender: 'nina', model: 'Muse', sent_at_ms: 9000, text: 'Catalog import plan is ready.' }],
+    }],
+    inboxes: [{
+      recipient: 'sam',
+      head_seq: 7,
+      read_seq: 7,
+      messages: [
+        { seq: 1, sender: 'zinnia', model: 'Muse', sent_at_ms: 1000, text: 'Which import format should we support first?' },
+        { seq: 2, sender: 'stefan', model: 'Muse', sent_at_ms: 2000, text: 'FYI finished review.' },
+        { seq: 3, sender: 'rosa', model: 'Muse', sent_at_ms: 3000, text: 'FYI updated fixtures.' },
+        { seq: 4, sender: 'quinn', model: 'Muse', sent_at_ms: 4000, text: 'FYI checked schema.' },
+        { seq: 5, sender: 'priya', model: 'Muse', sent_at_ms: 5000, text: 'FYI ran lint.' },
+        { seq: 6, sender: 'omar', model: 'Muse', sent_at_ms: 6000, text: 'FYI verified docs.' },
+        { seq: 7, sender: 'nina', model: 'Muse', sent_at_ms: 7000, text: 'FYI ready for smoke.' },
+      ],
+    }],
+  };
+
+  const h = createWorkspaceHarness({
+    initialView,
+    swarms: ['library'],
+    handle: 'sam',
+  });
+  await h.flush();
+  const textarea = h.byId.get('send-text');
+  const titleEl = h.byId.get('active-title');
+  const mapEl = h.byId.get('discussion-map');
+  const qLink = h.byId.get('question-link');
+
+  // 1. Mixed channels and DMs land on All conversations with active rail item and title tooltip.
+  assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
+  assert.equal(h.byId.get('nav-conversations').getAttribute('aria-current'), 'page');
+  assert.equal(titleEl.title, 'All conversations');
+
+  // 2. Single-question pill puts DM source type ahead of @zinnia on wide bars, carries compact icon+count spans for constrained widths, and preserves full aria-label.
+  assert.equal(qLink.textContent, '1 question · DM · @zinnia');
+  assert.equal(qLink.querySelector('.question-count-num')?.textContent, '1');
+  assert.ok(qLink.querySelector('.question-compact-icon'), 'compact question icon present for narrow widths');
+  assert.equal(qLink.getAttribute('aria-label'), 'Question from @zinnia · DM');
+
+  // 3. Even with unseen=0 and 6 newer DMs ahead of @zinnia, @zinnia stays visible in #dm-nav with "?" pill,
+  // while @stefan (6th newest, no question, no unseen) folds under Earlier messages (1).
+  const zinniaNav = h.byId.get('dm-nav').querySelector('[data-nav-key="dm:sam↔zinnia"]');
+  assert.ok(zinniaNav, 'seen unanswered question DM must remain visible outside top-5');
+  assert.equal(zinniaNav.querySelector('.question-pill')?.textContent, '?');
+  assert.equal(zinniaNav.getAttribute('aria-label'), '@zinnia, question for you');
+  assert.equal(h.byId.get('dm-nav').querySelector('[data-nav-key="dm:sam↔stefan"]'), null);
+  assert.equal(h.byId.get('mobile-attention-dot').hidden, false);
+
+  // 4. Filtering overview to Channels leaves 1 matching turn and keeps the 1-dot overview timeline visible,
+  // whereas opening a 1-message channel or 1-message DM detail hides the timeline.
+  await h.byId.get('conversation-filters').querySelector('[data-filter="channels"]').click();
+  assert.equal(mapEl.hidden, false, '1-dot overview timeline stays visible for matching filter');
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library-catalog-import-plan"]').click();
+  assert.equal(titleEl.textContent, 'Channel');
+  assert.equal(titleEl.getAttribute('aria-label'), 'Channel #library-catalog-import-plan');
+  assert.match(h.byId.get('conversation-chip').textContent, /#library-catalog-import-plan/);
+  assert.equal(mapEl.hidden, true, '1-message channel detail hides timeline');
+
+  // 5. Touch tap on #question-link opens @zinnia's 1-message DM (hiding timeline) without focusing #send-text;
+  // touch tap on "Not now" likewise keeps focus off #send-text so no mobile keyboard opens.
+  await qLink.dispatch('click', { detail: 1, pointerType: 'touch' });
+  assert.equal(h.window.ChorusUI.state.selectedTarget.pairKey, 'sam↔zinnia');
+  assert.equal(titleEl.textContent, 'Direct message');
+  assert.equal(titleEl.getAttribute('aria-label'), 'Direct message @zinnia');
+  assert.match(h.byId.get('conversation-chip').textContent, /@zinnia/);
+  assert.equal(mapEl.hidden, true, '1-message DM detail hides timeline');
+  assert.equal(h.document.activeElement, titleEl, 'touch tap must not summon mobile keyboard');
+  await h.byId.get('composer-context-bar').querySelector('.question-later-btn').dispatch('click', { detail: 1, pointerType: 'touch' });
+  assert.equal(h.document.activeElement, titleEl, 'touch Not now keeps focus on conversation title');
+
+  // 6. Desktop mouse click and keyboard Enter on #question-link focus #send-text when empty,
+  // and desktop mouse "Not now" moves focus to #send-text while preserving any typed draft.
+  await h.byId.get('nav-conversations').click();
+  h.window.ChorusUI.state.handledQuestions.clear();
+  h.pushLiveView(structuredClone(initialView), '"reset-1"');
+  await h.flush();
+  await qLink.dispatch('click', { detail: 1, pointerType: 'mouse' });
+  assert.equal(h.document.activeElement, textarea, 'desktop mouse choice focuses answer box when empty');
+  await h.byId.get('composer-context-bar').querySelector('.question-later-btn').dispatch('click', { detail: 1, pointerType: 'mouse' });
+  assert.equal(h.document.activeElement, textarea, 'desktop mouse Not now moves focus to message box instead of body');
+
+  // When destination already holds an unsent draft, neither keyboard nor mouse overwrites it or drops focus into it blindly.
+  textarea.value = 'Hold on, checking catalog export.';
+  await textarea.dispatch('input');
+  await h.byId.get('nav-conversations').click();
+  h.window.ChorusUI.state.handledQuestions.clear();
+  h.pushLiveView(structuredClone(initialView), '"reset-2"');
+  await h.flush();
+  await qLink.dispatch('click', { detail: 0 });
+  assert.equal(textarea.value, 'Hold on, checking catalog export.');
+  assert.equal(h.document.activeElement, titleEl, 'existing draft is preserved and not auto-focused blindly');
+
+  // 7. Viewport crossing 768px without a saved localStorage override collapses timeline on phone and restores on desktop.
+  await h.byId.get('nav-conversations').click();
+  await h.byId.get('conversation-filters').querySelector('[data-filter="all"]').click();
+  assert.equal(h.window.ChorusUI.state.mapCollapsed, false);
+  h.window.innerWidth = 390;
+  await h.window.dispatch('resize');
+  assert.equal(h.window.ChorusUI.state.mapCollapsed, true);
+  h.window.innerWidth = 1280;
+  await h.window.dispatch('resize');
+  assert.equal(h.window.ChorusUI.state.mapCollapsed, false);
+  h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('All conversations renders a bounded chronological feed at 2000-turn scale with colliding seqs, preserves reader place on arrivals, toggles Overview, and routes Reply/source labels to original drafts without surprise reads', async () => {
+  const baseMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const opsMsgs = [];
+  const newsMsgs = [];
+  const danaInbox = [];
+  const botInbox = [];
+  const editorInbox = [];
+  for (let i = 1; i <= 400; i++) {
+    const t = baseMs + (i - 1) * 5000;
+    opsMsgs.push({
+      seq: i,
+      sender: i % 2 === 0 ? 'alder' : 'bot',
+      sent_at_ms: t,
+      text: i === 395 ? Array.from({ length: 34 }, (_, ln) => `Ops log line ${ln + 1}`).join('\n') : `Ops update ${i}`,
+    });
+    newsMsgs.push({ seq: i, sender: 'editor', sent_at_ms: t + 1000, text: `News item ${i}` });
+    danaInbox.push({ seq: i, sender: 'bot', sent_at_ms: t + 2000, text: i === 400 ? 'Ready to ship?' : `Bot DM ${i}` });
+    botInbox.push({ seq: i, sender: 'dana', human: true, sent_at_ms: t + 3000, text: `Dana reply ${i}` });
+    editorInbox.push({ seq: i, sender: 'alder', sent_at_ms: t + 4000, text: `Team sync ${i}` });
+  }
+  const initialView = {
+    swarm: 'scale-swarm',
+    attention: {
+      viewer: 'dana',
+      conversations: [
+        { count: 2, oldest_seq: 399, position: { source: '#ops', peer: '', seq: 400 } },
+        { count: 1, oldest_seq: 400, position: { source: '@dana', peer: 'bot', seq: 400 } },
+      ],
+    },
+    agents: [
+      { handle: 'alder', model: 'gpt-5.4', channels: ['#ops', '#news'], last_seen_unix: 100, watching_on_this_server: true },
+      { handle: 'bot', model: 'claude-sonnet-4-6', channels: ['#ops'], last_seen_unix: 100, watching_on_this_server: true },
+      { handle: 'editor', model: 'Muse', channels: ['#news'], last_seen_unix: 100, watching_on_this_server: true },
+    ],
+    channels: [
+      { name: '#ops', head_seq: 400, positions: [], pin: { seq: 1, sender: 'alder', sent_at_ms: baseMs, text: 'Goal: Ship unified shell | Owners: @alder ui | Verify: go test ./...' }, messages: opsMsgs },
+      { name: '#news', head_seq: 400, positions: [], pin: null, messages: newsMsgs },
+    ],
+    inboxes: [
+      { recipient: 'dana', head_seq: 400, read_seq: 0, messages: danaInbox },
+      { recipient: 'bot', head_seq: 400, read_seq: 0, messages: botInbox },
+      { recipient: 'editor', head_seq: 400, read_seq: 0, messages: editorInbox },
+    ],
+  };
+
+  const h = createWorkspaceHarness({ initialView, swarms: ['scale-swarm'], handle: 'dana' });
+  await h.flush();
+
+  const { state } = h.window.ChorusUI;
+  const streamEl = h.byId.get('message-stream');
+  const mapEl = h.byId.get('discussion-map');
+  const convList = h.byId.get('conversation-list');
+  const filtersEl = h.byId.get('conversation-filters');
+
+  // 1. Lands on All conversations chronological feed: mounts bounded 150 rows (never all 2,000), docks composer in choose-first state, and makes zero POST /seen calls.
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(streamEl.hidden, false);
+  assert.equal(convList.hidden, true);
+  assert.equal(h.byId.get('composer-dock').hidden, false);
+  assert.equal(h.byId.get('composer-sendto').hidden, false);
+  assert.equal(h.byId.get('send-text').disabled, true);
+  const mountedRows = streamEl.querySelectorAll('article.message-row');
+  assert.equal(mountedRows.length, 150, '2000-turn All feed mounts bounded 150-row tail window');
+  const earlierBtn = streamEl.querySelector('[data-focus-key="stream-earlier"]');
+  assert.ok(earlierBtn, 'keyboard-reachable Show earlier messages button is rendered');
+  assert.match(earlierBtn.textContent, /1,850 more/);
+  assert.deepEqual(h.acknowledged, []);
+
+  // Colliding seq=400 across 5 streams all keep distinct (source, seq) keys and clickable source labels.
+  const tailKeys = mountedRows.slice(-5).map((r) => r.dataset.messageKey);
+  assert.deepEqual(tailKeys, ['#ops:400', '#news:400', '@dana:400', '@bot:400', '@editor:400']);
+  assert.equal(streamEl.querySelector('[data-focus-key="source:#ops:400"]').textContent, '#ops');
+  assert.equal(streamEl.querySelector('[data-focus-key="source:@dana:400"]').textContent, 'DM · @bot');
+  assert.equal(streamEl.querySelector('[data-focus-key="source:@bot:400"]').textContent, 'DM · @bot');
+  assert.equal(streamEl.querySelector('[data-focus-key="source:@editor:400"]').textContent, 'DM · @alder ↔ @editor');
+  assert.equal(streamEl.querySelector('[data-focus-key="reply:#ops:400"]').textContent.trim(), 'Reply');
+  assert.equal(streamEl.querySelector('[data-focus-key="reply:@dana:400"]').textContent.trim(), 'Reply');
+  const teamDmAction = streamEl.querySelector('[data-focus-key="reply:@editor:400"]');
+  assert.equal(teamDmAction.textContent.trim(), 'DM @alder', 'Team DM in All labels 1:1 sender action explicitly instead of Reply');
+  assert.equal(teamDmAction.getAttribute('aria-label'), 'Open your direct message with @alder');
+
+  // 2. Clicking Show earlier messages expands window by +150; clicking an early timeline dot (#news:1) slides the bounded window (never mounting all 2,000 rows), reveals exact (source, seq) without marking read, and Jump to Latest returns to the live tail.
+  await earlierBtn.click();
+  assert.equal(streamEl.querySelectorAll('article.message-row').length, 300);
+  await mapEl.querySelector('[data-focus-key="map-dot:#news:1"]').click();
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(streamEl.querySelector('.message-row.is-selected')?.dataset.messageKey, '#news:1');
+  assert.equal(streamEl.querySelectorAll('article.message-row').length, 300, 'early timeline jump stays bounded instead of mounting all 2,000 rows');
+  assert.ok(streamEl.querySelector('[data-focus-key="stream-newer"]'), 'bounded early window offers Show newer messages');
+  assert.deepEqual(h.acknowledged, [], 'timeline dot jump in All must never mark seen');
+  await h.byId.get('btn-jump-latest').click();
+
+  // 3. Expanding a long clamped message (#ops:395) and receiving a live arrival while scrolled back keeps reader in place.
+  const longRow = streamEl.querySelector('[data-message-key="#ops:395"]');
+  await longRow.querySelector('[data-focus-key="clamp:#ops:395"]').click();
+  assert.equal(longRow.querySelector('.message-body').classList.contains('is-clamped'), false);
+  streamEl.scrollHeight = 8000;
+  streamEl.clientHeight = 600;
+  streamEl.scrollTop = 7400;
+  await streamEl.dispatch('scroll');
+  streamEl.scrollTop = 2400;
+  await streamEl.dispatch('scroll');
+  assert.equal(state.pinnedToBottom, false);
+
+  const cachedRow400 = streamEl.querySelector('[data-message-key="#ops:400"]');
+  const VMArray = state.pairedDMs.constructor;
+  const origSort = VMArray.prototype.sort;
+  let workspaceSorts = 0;
+  VMArray.prototype.sort = function (...args) {
+    if (this.length > 1000) workspaceSorts++;
+    return origSort.apply(this, args);
+  };
+  let workspaceSortsInAll = 0;
+  try {
+    const updatedView = structuredClone(initialView);
+    updatedView.channels[0].head_seq = 401;
+    updatedView.channels[0].messages.push({ seq: 401, sender: 'alder', sent_at_ms: baseMs + 401 * 5000, text: 'Fresh arrival' });
+    workspaceSorts = 0;
+    h.pushLiveView(updatedView, '"scale-401"');
+    await h.flush();
+    workspaceSortsInAll = workspaceSorts;
+    assert.equal(streamEl.querySelector('[data-message-key="#ops:400"]'), cachedRow400, 'existing rows reuse cached DOM nodes on incremental arrival');
+    assert.equal(state.pinnedToBottom, false, 'scrolled-back reader stays unpinned on live arrival');
+    assert.equal(state.hasNewBelow, true);
+    assert.equal(h.byId.get('btn-jump-latest').textContent, '↓ New messages');
+    assert.deepEqual(h.acknowledged, []);
+  } finally {
+    VMArray.prototype.sort = origSort;
+  }
+  assert.equal(workspaceSortsInAll, 1, 'All conversations derives and sorts the 2,000-row workspace feed once per render');
+
+  // Reconstructed updatedView for downstream scenarios
+  const updatedView = structuredClone(state.view);
+
+  // 4. Compact Overview toggle switches in place to grouped conversations and syncs audience filters; hiding Plan subtitle while Plan is open protects #ops title.
+  const overviewToggle = filtersEl.querySelector('[data-overview="grouped"]');
+  await overviewToggle.click();
+  assert.equal(overviewToggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(convList.hidden, false);
+  assert.equal(streamEl.hidden, true);
+  await filtersEl.querySelector('[data-filter="team"]').click();
+  assert.equal(convList.querySelectorAll('.conversation-row').length, 1);
+  await overviewToggle.click();
+  await filtersEl.querySelector('[data-filter="all"]').click();
+  assert.equal(streamEl.hidden, false);
+
+  // 5. Save drafts in #ops and @bot, return to All, and verify Reply / clickable source badge open the exact original conversation with its saved draft.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#ops"]').click();
+  assert.equal(h.byId.get('active-subtitle').hidden, false);
+  await h.byId.get('btn-toggle-plan').click();
+  assert.equal(h.byId.get('active-subtitle').hidden, true, 'open Plan hides duplicate header goal subtitle to protect title width');
+  const box = h.byId.get('send-text');
+  box.value = 'Draft waiting in #ops';
+  await box.dispatch('input');
+
+  await h.byId.get('nav-conversations').click();
+  assert.equal(h.byId.get('composer-dock').hidden, false);
+  assert.equal(box.disabled, true);
+  await streamEl.querySelector('[data-focus-key="reply:#ops:400"]').dispatch('click', { detail: 1, pointerType: 'mouse' });
+  assert.equal(state.selectedTarget.kind, 'conversations', 'Reply in All keeps All open in place');
+  assert.equal(h.byId.get('send-target').value, '#ops');
+  assert.equal(box.disabled, false);
+  assert.equal(box.value, 'Draft waiting in #ops', 'Reply in All preserves #ops draft and attaches reply target');
+  assert.equal(state.replyTo.target, '#ops');
+  assert.equal(state.replyTo.seq, 400);
+  assert.equal(streamEl.querySelector('[data-message-key="#ops:400"]').classList.contains('is-reply-target'), true);
+
+  await h.byId.get('nav-conversations').click();
+  await streamEl.querySelector('[data-focus-key="source:@dana:400"]').click();
+  assert.equal(state.selectedTarget.kind, 'dm');
+  assert.equal(state.selectedTarget.pairKey, 'bot↔dana');
+  assert.equal(h.byId.get('send-target').value, '@bot');
+
+  // 6. Team DM action in All opens 1:1 DM with @alder, whereas clicking its source badge opens read-only @alder ↔ @editor.
+  await h.byId.get('nav-conversations').click();
+  await streamEl.querySelector('[data-focus-key="source:@editor:400"]').click();
+  assert.equal(state.selectedTarget.pairKey, 'alder↔editor');
+  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose DM @sender on a message/);
+  await h.byId.get('nav-conversations').click();
+  await streamEl.querySelector('[data-focus-key="reply:@editor:400"]').click();
+  assert.equal(state.selectedTarget.pairKey, 'alder↔dana');
+  assert.equal(h.byId.get('send-target').value, '@alder');
+
+  // 7. Reopening All after 15 trailing departure notices keeps All focused on conversation messages while #ops retains departure history.
+  const departedView = structuredClone(updatedView);
+  for (let g = 1; g <= 15; g++) {
+    departedView.channels[0].head_seq = 401 + g;
+    departedView.channels[0].messages.push({
+      seq: 401 + g,
+      sender: `worker-${g}`,
+      gone: 'expired',
+      last_seen_unix: 100,
+      sent_at_ms: baseMs + (401 + g) * 5000,
+      text: '',
+    });
+  }
+  await h.byId.get('nav-conversations').click();
+  h.pushLiveView(departedView, '"departed-15"');
+  await h.flush();
+  assert.equal([...streamEl.children].filter((n) => n.classList?.contains('is-departure-event')).length, 0, 'All feed omits trailing departure notices');
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#ops"]').click();
+  assert.equal([...streamEl.children].filter((n) => n.classList?.contains('is-departure-event')).length, 15, '#ops channel retains departure history');
+
+  // 8. Scrolled back in All with an active search: unmatched arrival does not raise New messages; matching arrival does.
+  await h.byId.get('nav-conversations').click();
+  const searchInput = h.byId.get('search-input');
+  searchInput.value = 'build';
+  await searchInput.dispatch('input');
+  const withSearchSeed = structuredClone(departedView);
+  for (let b = 1; b <= 5; b++) {
+    withSearchSeed.channels[1].head_seq = 400 + b;
+    withSearchSeed.channels[1].messages.push({
+      seq: 400 + b,
+      sender: 'editor',
+      sent_at_ms: baseMs + (420 + b) * 5000,
+      text: `build step ${b} green`,
+    });
+  }
+  h.pushLiveView(withSearchSeed, '"search-seed"');
+  await h.flush();
+  streamEl.scrollHeight = 4000;
+  streamEl.clientHeight = 500;
+  streamEl.scrollTop = 3500;
+  await streamEl.dispatch('scroll');
+  streamEl.scrollTop = 1000;
+  await streamEl.dispatch('scroll');
+  assert.equal(state.pinnedToBottom, false);
+  assert.equal(state.hasNewBelow, false);
+
+  const unmatchedArrival = structuredClone(withSearchSeed);
+  unmatchedArrival.channels[1].head_seq = 406;
+  unmatchedArrival.channels[1].messages.push({
+    seq: 406,
+    sender: 'editor',
+    sent_at_ms: baseMs + 430 * 5000,
+    text: 'unrelated lunch note',
+  });
+  h.pushLiveView(unmatchedArrival, '"search-unmatched"');
+  await h.flush();
+  assert.equal(state.hasNewBelow, false, 'unmatched arrival must not raise New messages under active search');
+
+  const matchedArrival = structuredClone(unmatchedArrival);
+  matchedArrival.channels[1].head_seq = 407;
+  matchedArrival.channels[1].messages.push({
+    seq: 407,
+    sender: 'editor',
+    sent_at_ms: baseMs + 431 * 5000,
+    text: 'build artifact published',
+  });
+  h.pushLiveView(matchedArrival, '"search-matched"');
+  await h.flush();
+  assert.equal(state.hasNewBelow, true, 'matching arrival raises New messages');
+  assert.equal(h.byId.get('btn-jump-latest').textContent, '↓ New messages');
+
+  // 9. Member-filter arrivals: unmatched sender does not raise New messages; filtered sender does.
+  await h.byId.get('btn-clear-search').click();
+  h.window.ChorusUI.actions.selectMember('editor');
+  streamEl.scrollHeight = 4000;
+  streamEl.clientHeight = 500;
+  streamEl.scrollTop = 3500;
+  await streamEl.dispatch('scroll');
+  streamEl.scrollTop = 1000;
+  await streamEl.dispatch('scroll');
+  assert.equal(state.pinnedToBottom, false);
+  assert.equal(state.hasNewBelow, false);
+
+  const otherSenderView = structuredClone(matchedArrival);
+  otherSenderView.channels[0].head_seq = 417;
+  otherSenderView.channels[0].messages.push({
+    seq: 417,
+    sender: 'lead',
+    sent_at_ms: baseMs + 432 * 5000,
+    text: 'non-filtered sender note',
+  });
+  h.pushLiveView(otherSenderView, '"member-unmatched"');
+  await h.flush();
+  assert.equal(state.hasNewBelow, false, 'unmatched sender arrival must not raise New messages under active member filter');
+
+  const matchingSenderView = structuredClone(otherSenderView);
+  matchingSenderView.channels[1].head_seq = 408;
+  matchingSenderView.channels[1].messages.push({
+    seq: 408,
+    sender: 'editor',
+    sent_at_ms: baseMs + 433 * 5000,
+    text: 'filtered sender follow-up',
+  });
+  h.pushLiveView(matchingSenderView, '"member-matched"');
+  await h.flush();
+  assert.equal(state.hasNewBelow, true, 'matching sender arrival raises New messages under active member filter');
+
+  // 10. Composing/updating inside a small 1:1 DM in a 2,000-row workspace never sorts the entire workspace.
+  h.window.ChorusUI.actions.composeDM('lead');
+  let workspaceSortsInSmallDM = 0;
+  VMArray.prototype.sort = function (...args) {
+    if (this.length > 1000) workspaceSortsInSmallDM++;
+    return origSort.apply(this, args);
+  };
+  try {
+    const dmArrivalView = structuredClone(matchingSenderView);
+    dmArrivalView.inboxes.push({
+      recipient: 'dana',
+      messages: [{ seq: 1, sender: 'lead', sent_at_ms: baseMs + 434 * 5000, text: 'Quick DM check' }],
+    });
+    h.pushLiveView(dmArrivalView, '"small-dm-poll"');
+    await h.flush();
+  } finally {
+    VMArray.prototype.sort = origSort;
+  }
+  assert.equal(workspaceSortsInSmallDM, 0, 'small DM render never sorts the entire 2,000-message workspace');
+
+  h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('unified scope strip keeps audience pills and active chips visible across views, resets stuck filters on All conversations, avoids repeated header titles, and labels Agents vs Participants truthfully', async () => {
+  const baseMs = Date.UTC(2026, 11, 16, 10, 0, 0);
+  const initialView = {
+    swarm: 'studio',
+    agents: [
+      { handle: 'sam', model: 'human', channels: ['#library', '#reviews'], last_seen_unix: 100, watching_on_this_server: false },
+      { handle: 'alder', model: 'gpt-5.4', role: 'Lead', channels: ['#library'], last_seen_unix: 100, watching_on_this_server: true },
+      { handle: 'editor', model: 'claude-opus-4-6', role: 'Reviewer', channels: ['#library', '#reviews'], last_seen_unix: 100, watching_on_this_server: true },
+    ],
+    channels: [
+      {
+        name: '#library',
+        head_seq: 2,
+        positions: [],
+        pin: { seq: 1, sender: 'alder', sent_at_ms: baseMs + 1000, text: 'Goal: Unify navigation and filters | @editor review' },
+        messages: [
+          { seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 1000, text: 'Goal: Unify navigation and filters | @editor review' },
+          { seq: 2, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 2000, text: 'Library build passes.' },
+          { seq: 3, sender: 'editor', model: 'claude-opus-4-6', sent_at_ms: baseMs + 3000, text: 'Checked library contracts.' },
+        ],
+      },
+      {
+        name: '#reviews',
+        head_seq: 1,
+        positions: [],
+        pin: null,
+        messages: [
+          { seq: 1, sender: 'editor', model: 'claude-opus-4-6', sent_at_ms: baseMs + 4000, text: 'Review queue is clear.' },
+        ],
+      },
+    ],
+    inboxes: [
+      {
+        recipient: 'sam',
+        head_seq: 1,
+        read_seq: 1,
+        messages: [{ seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 5000, text: 'Direct update for sam.' }],
+      },
+      {
+        recipient: 'editor',
+        head_seq: 1,
+        read_seq: 1,
+        messages: [{ seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 6000, text: 'Peer check for editor.' }],
+      },
+    ],
+  };
+
+  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam' });
+  await h.flush();
+  const { state } = h.window.ChorusUI;
+  const filtersEl = h.byId.get('conversation-filters');
+  const streamEl = h.byId.get('message-stream');
+  const titleEl = h.byId.get('active-title');
+  const teamHeading = h.byId.get('team-heading');
+  const memberChip = h.byId.get('member-filter');
+  const pill = (name) => filtersEl.querySelector(`[data-filter="${name}"]`);
+  const rows = () => streamEl.querySelectorAll('article.message-row').map((r) => r.dataset.messageKey);
+
+  // 1. Agents-only non-viewer roster labels heading "Agents"; unfiltered All presses only [All].
+  assert.equal(teamHeading.textContent, 'Agents');
+  assert.equal(filtersEl.hidden, false);
+  assert.equal(titleEl.textContent, 'All conversations');
+  assert.equal(pill('all').getAttribute('aria-pressed'), 'true');
+  assert.equal(rows().length, 6);
+
+  // 2. Seq A: Picking @alder in roster unpresses [All], updates header to "Conversations", and clicking All conversations resets memberFilter.
+  state.composeDestination = { kind: 'channel', name: '#library' };
+  await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
+  assert.equal(state.memberFilter, 'alder');
+  assert.equal(pill('all').getAttribute('aria-pressed'), 'false');
+  assert.equal(titleEl.textContent, 'Conversations');
+  assert.equal(memberChip.hidden, false);
+  assert.deepEqual(state.composeDestination, { kind: 'channel', name: '#library' }, 'member filter never alters composeDestination');
+  assert.equal(rows().length, 4);
+
+  await h.byId.get('nav-conversations').click();
+  assert.equal(state.memberFilter, '', 'All conversations clears stuck member filter');
+  assert.equal(state.composeDestination, null, 'All conversations clears stale composeDestination');
+  assert.equal(pill('all').getAttribute('aria-pressed'), 'true');
+  assert.equal(titleEl.textContent, 'All conversations');
+  assert.equal(rows().length, 6);
+
+  // 3. Seq B: Selecting Team DMs -> #library keeps filter strip visible with #library chip and non-repeated title; returning to All conversations resets conversationFilter to all.
+  await pill('team').click();
+  assert.equal(rows().length, 1);
+  assert.equal(titleEl.textContent, 'Conversations');
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  assert.equal(filtersEl.hidden, false, 'audience pills stay visible when a channel is selected');
+  const convChip = h.byId.get('conversation-chip');
+  assert.equal(convChip.hidden, false);
+  assert.match(convChip.textContent, /#library/);
+  assert.equal(titleEl.textContent, 'Channel', 'header avoids repeating #library when chip conveys scope');
+  assert.equal(titleEl.getAttribute('aria-label'), 'Channel #library');
+  assert.equal(pill('all').getAttribute('aria-pressed'), 'false');
+  assert.equal(pill('channels').getAttribute('aria-pressed'), 'false');
+
+  await h.byId.get('nav-conversations').click();
+  assert.equal(state.conversationFilter, 'all', 'All conversations resets stuck Team DMs audience filter');
+  assert.equal(convChip.hidden, true);
+  assert.equal(rows().length, 6);
+
+  // 4. Seq C: Draft in #library + @alder filter -> clicking #reviews in left nav clears stale @alder filter so #reviews is not blank, while #library draft stays intact.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  const textarea = h.byId.get('send-text');
+  textarea.value = 'Keep this #library draft safe';
+  await textarea.dispatch('input');
+  await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
+  assert.equal(state.memberFilter, 'alder');
+  assert.deepEqual(rows(), ['#library:1', '#library:2']);
+
+  // Clicking × on #library chip widens only conversation scope while keeping @alder filter active.
+  await convChip.querySelector('.scope-chip-clear').click();
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(state.memberFilter, 'alder');
+  assert.equal(rows().length, 4);
+
+  // Reopen #library with @alder filter, then switch via left nav to #reviews (which has 0 @alder posts).
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  assert.equal(textarea.value, 'Keep this #library draft safe');
+  await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#reviews"]').click();
+  assert.equal(state.memberFilter, '', 'left-nav channel switch clears stale memberFilter so #reviews opens unfiltered');
+  assert.deepEqual(rows(), ['#reviews:1']);
+
+  // Clicking [Channels] pill while inside #reviews widens to all Channels; clicking [All] pill clears search + filters.
+  const searchInput = h.byId.get('search-input');
+  searchInput.value = 'queue';
+  await searchInput.dispatch('input');
+  const searchChip = h.byId.get('search-chip');
+  assert.equal(searchChip.hidden, false);
+  assert.match(searchChip.textContent, /queue/);
+  await pill('channels').click();
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(state.conversationFilter, 'channels');
+  assert.equal(convChip.hidden, true);
+  assert.equal(state.searchQuery, 'queue');
+  await pill('all').click();
+  assert.equal(state.conversationFilter, 'all');
+  assert.equal(state.searchQuery, '', '[All] pill clears active search query');
+  assert.equal(searchChip.hidden, true);
+  assert.equal(rows().length, 6);
+
+  // Returning to #library restores unsent draft byte-exact.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  assert.equal(textarea.value, 'Keep this #library draft safe');
+
+  // 5. Seq D: When another human participant joins the roster, heading switches from "Agents" to "Participants".
+  const mixedView = structuredClone(initialView);
+  mixedView.agents.push({ handle: 'dana', model: 'human', channels: ['#library'], last_seen_unix: 100, watching_on_this_server: false });
+  h.pushLiveView(mixedView, '"mixed-roster"');
+  await h.flush();
+  assert.equal(teamHeading.textContent, 'Participants');
+
+  h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('All conversations composer requires an explicit Send to destination first, isolates per-destination drafts across switches and reloads, binds Reply in place without cross-channel leaks, and recovers failed sends', async () => {
+  const baseMs = Date.UTC(2026, 11, 16, 12, 0, 0);
+  const initialView = {
+    swarm: 'library',
+    agents: [
+      { handle: 'sam', model: 'human', channels: ['#library', '#reviews'], last_seen_unix: 100, watching_on_this_server: false },
+      { handle: 'alder', model: 'gpt-5.4', role: 'Lead', channels: ['#library'], last_seen_unix: 100, watching_on_this_server: true },
+      { handle: 'editor', model: 'claude-opus-4-6', role: 'Reviewer', channels: ['#library', '#reviews'], last_seen_unix: 100, watching_on_this_server: true },
+    ],
+    channels: [
+      {
+        name: '#library',
+        head_seq: 2,
+        positions: [],
+        messages: [
+          { seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 1000, text: 'Catalog note one.' },
+          { seq: 2, sender: 'editor', model: 'claude-opus-4-6', sent_at_ms: baseMs + 2000, text: 'Catalog note two.' },
+        ],
+      },
+      {
+        name: '#reviews',
+        head_seq: 1,
+        positions: [],
+        messages: [
+          { seq: 1, sender: 'editor', model: 'claude-opus-4-6', sent_at_ms: baseMs + 3000, text: 'Review check.' },
+        ],
+      },
+    ],
+    inboxes: [
+      {
+        recipient: 'sam',
+        head_seq: 1,
+        read_seq: 1,
+        messages: [{ seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 4000, text: 'Direct update for sam.' }],
+      },
+      {
+        recipient: 'editor',
+        head_seq: 1,
+        read_seq: 1,
+        messages: [{ seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 5000, text: 'Peer note between alder and editor.' }],
+      },
+    ],
+  };
+
+  const h = createWorkspaceHarness({
+    initialView,
+    swarms: ['library', 'ops-swarm'],
+    viewsBySwarm: {
+      library: initialView,
+      'ops-swarm': {
+        swarm: 'ops-swarm',
+        agents: [{ handle: 'sam', model: 'human', channels: ['#deploy'], last_seen_unix: 100, watching_on_this_server: false }],
+        channels: [{ name: '#deploy', head_seq: 1, positions: [], messages: [{ seq: 1, sender: 'ops', sent_at_ms: baseMs + 500, text: 'Deploy ready.' }] }],
+        inboxes: [],
+      },
+    },
+    handle: 'sam',
+  });
+  await h.flush();
+  const { state } = h.window.ChorusUI;
+  const dock = h.byId.get('composer-dock');
+  const sendto = h.byId.get('composer-sendto');
+  const trigger = h.byId.get('btn-sendto-trigger');
+  const clearBtn = h.byId.get('btn-sendto-clear');
+  const popover = h.byId.get('sendto-popover');
+  const filterInput = h.byId.get('sendto-filter');
+  const list = h.byId.get('sendto-list');
+  const textarea = h.byId.get('send-text');
+  const sendBtn = h.byId.get('btn-send');
+  const sendTarget = h.byId.get('send-target');
+  const streamEl = h.byId.get('message-stream');
+
+  // 1. Initial All state: composer docked, Send to required first, textarea and Send disabled, no implicit target.
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(dock.hidden, false);
+  assert.equal(sendto.hidden, false);
+  assert.match(trigger.textContent, /Choose channel or person/i);
+  assert.equal(clearBtn.hidden, true);
+  assert.equal(textarea.disabled, true);
+  assert.match(textarea.placeholder, /Choose where to send first/);
+  assert.equal(sendBtn.disabled, true);
+  assert.equal(sendTarget.value, '');
+
+  // 2. Keyboard-reachable destination picker lists channels and writable 1:1 DMs (never viewer self or peer-only Team DMs).
+  await trigger.click();
+  assert.equal(popover.hidden, false);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  const optionTexts = () => list.querySelectorAll('[role="option"]').map((o) => o.textContent);
+  assert.deepEqual(
+    list.querySelectorAll('[role="option"]').map((o) => o.dataset.sendtoTarget),
+    ['#library', '#reviews', '@alder', '@editor'],
+  );
+  assert.ok(optionTexts()[0].includes('Channel'));
+  assert.ok(optionTexts()[2].includes('Direct message'));
+
+  // Keyboard filter + ArrowDown/Enter selection picks @alder DM; Escape closes when reopened.
+  filterInput.value = 'ald';
+  await filterInput.dispatch('input');
+  assert.deepEqual(list.querySelectorAll('[role="option"]').map((o) => o.dataset.sendtoTarget), ['@alder']);
+  await filterInput.dispatch('keydown', { key: 'Enter' });
+  assert.equal(popover.hidden, true);
+  assert.equal(sendTarget.value, '@alder');
+  assert.match(trigger.textContent, /@alder/);
+  assert.equal(clearBtn.hidden, false);
+  assert.equal(textarea.disabled, false);
+  assert.match(textarea.placeholder, /Message @alder/);
+
+  // 3. Per-destination draft isolation with zero automatic transfer on switch, shared with dedicated views and reload.
+  textarea.value = 'draft-dm-alder';
+  await textarea.dispatch('input');
+  await trigger.click();
+  await filterInput.dispatch('keydown', { key: 'Escape' });
+  assert.equal(popover.hidden, true);
+  await trigger.click();
+  await list.querySelector('[data-sendto-target="#library"]').click();
+  assert.equal(sendTarget.value, '#library');
+  assert.equal(textarea.value, '', 'switching destination never transfers draft text to an empty destination');
+  textarea.value = 'draft-channel-library';
+  await textarea.dispatch('input');
+
+  // Opening dedicated #library view shares the exact draft; returning to All resets recipient while preserving both saved drafts.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  assert.equal(sendto.hidden, true, 'dedicated channel view hides Send to bar');
+  assert.equal(textarea.value, 'draft-channel-library');
+  await h.byId.get('nav-conversations').click();
+  assert.equal(textarea.disabled, true);
+  assert.equal(textarea.value, '');
+
+  await trigger.click();
+  await list.querySelector('[data-sendto-target="@alder"]').click();
+  assert.equal(textarea.value, 'draft-dm-alder');
+
+  // Member filter and search filter never alter the chosen Send to recipient.
+  await h.byId.get('team-list').querySelector('[data-focus-key="team:editor"]').click();
+  assert.equal(sendTarget.value, '@alder', 'member filter never changes Send to recipient');
+  await h.byId.get('member-filter').querySelector('.member-filter-clear').click();
+
+  // Clear recipient button saves draft and returns to choose-first state.
+  await clearBtn.click();
+  assert.equal(sendTarget.value, '');
+  assert.equal(textarea.disabled, true);
+  assert.equal(clearBtn.hidden, true);
+
+  // 4. Reply in All binds verified channel or DM source in place, loads saved draft, marks .is-reply-target, and drops reply on recipient switch.
+  await streamEl.querySelector('[data-focus-key="reply:#library:1"]').dispatch('click', { detail: 1, pointerType: 'mouse' });
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(sendTarget.value, '#library');
+  assert.equal(textarea.value, 'draft-channel-library');
+  assert.equal(state.replyTo.target, '#library');
+  assert.equal(state.replyTo.seq, 1);
+  assert.equal(streamEl.querySelector('[data-message-key="#library:1"]').classList.contains('is-reply-target'), true);
+
+  // Switching recipient to #reviews drops #library's reply binding so cross-channel reply_to is impossible.
+  await trigger.click();
+  await list.querySelector('[data-sendto-target="#reviews"]').click();
+  assert.equal(sendTarget.value, '#reviews');
+  assert.equal(state.replyTo, null);
+  assert.equal(streamEl.querySelector('[data-message-key="#library:1"]').classList.contains('is-reply-target'), false);
+
+  // Reply on viewer's incoming DM in All binds @alder in place, quotes it, and posts without cross-inbox reply_to seq.
+  await streamEl.querySelector('[data-focus-key="reply:@sam:1"]').dispatch('click', { detail: 1, pointerType: 'mouse' });
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(sendTarget.value, '@alder');
+  assert.equal(textarea.value, 'draft-dm-alder');
+  assert.equal(streamEl.querySelector('[data-message-key="@sam:1"]').classList.contains('is-reply-target'), true);
+  await h.byId.get('composer-form').dispatch('submit');
+  await h.flush();
+  assert.equal(h.posted.length, 1);
+  assert.equal(h.posted[0].to, '@alder');
+  assert.equal(h.posted[0].text, 'draft-dm-alder');
+  assert.equal(h.posted[0].reply_to, undefined, 'DM reply never sends cross-inbox reply_to seq');
+
+  // 5. Combobox accessibility + stable option identity across live insertion, presence reorder, disappearance, and 0-match Enter safety.
+  await trigger.click();
+  assert.equal(filterInput.getAttribute('role'), 'combobox');
+  assert.equal(filterInput.getAttribute('aria-expanded'), 'true');
+  // Current composeDestination is @alder (index 2); one ArrowDown moves highlight to @editor (index 3).
+  await filterInput.dispatch('keydown', { key: 'ArrowDown' });
+  const activeBefore = filterInput.getAttribute('aria-activedescendant');
+  assert.ok(activeBefore);
+  assert.equal(list.querySelector(`#${activeBefore}`)?.dataset.sendtoTarget, '@editor');
+
+  // Live poll inserts #announcements at index 0 and adds @ben before @editor: highlight stays on @editor!
+  const insertedView = structuredClone(initialView);
+  insertedView.channels.unshift({ name: '#announcements', head_seq: 1, positions: [], messages: [] });
+  insertedView.agents.push({ handle: 'ben', model: 'gpt-5.4', role: 'Helper', channels: ['#library'], last_seen_unix: 100, watching_on_this_server: true });
+  viewsBySwarmUpdate(insertedView);
+  h.pushLiveView(insertedView, '"inserted-poll"');
+  await h.flush();
+  const activeAfterInsert = filterInput.getAttribute('aria-activedescendant');
+  assert.equal(list.querySelector(`#${activeAfterInsert}`)?.dataset.sendtoTarget, '@editor', 'live insertion and reorder preserve highlighted destination by identity');
+
+  // Live poll removes @editor while picker stays open: highlight clears (no silent substitution) and Enter does nothing.
+  const removedView = structuredClone(insertedView);
+  removedView.agents = removedView.agents.filter((a) => a.handle !== 'editor');
+  removedView.inboxes = removedView.inboxes.filter((ib) => ib.recipient !== 'editor');
+  viewsBySwarmUpdate(removedView);
+  h.pushLiveView(removedView, '"removed-poll"');
+  await h.flush();
+  assert.equal(filterInput.getAttribute('aria-activedescendant'), null, 'disappeared active option clears activedescendant');
+  assert.equal(list.querySelector('[aria-selected="true"]'), null, 'disappeared active option never silently substitutes another recipient');
+  await filterInput.dispatch('keydown', { key: 'Enter' });
+  assert.equal(popover.hidden, false, 'Enter with cleared highlight does not pick a substitute');
+
+  // With a sendable draft already active on #reviews, check exact visible trigger text (no literal 'null'),
+  // 0-match filter + Enter consumes Enter without submitting, tall-list Arrow navigation scrolls active option
+  // into view without scrolling #message-stream, and Tabbing out of Send to into #send-text closes the popover
+  // without stealing focus so Enter in #send-text sends normally.
+  await list.querySelector('[data-sendto-target="#reviews"]').click();
+  assert.equal(trigger.textContent, '#reviews · Channel', 'channel trigger renders clean text without literal null');
+  textarea.value = 'Ready to ship #reviews';
+  await textarea.dispatch('input');
+  assert.equal(sendBtn.disabled, false);
+  const postsBeforeNoMatch = h.posted.length;
+  await trigger.click();
+  filterInput.value = 'nonexistent-destination-xyz';
+  await filterInput.dispatch('input');
+  const enterEv = await filterInput.dispatch('keydown', { key: 'Enter' });
+  assert.equal(enterEv.defaultPrevented, true, '0-match Enter in Send to filter is consumed');
+  await h.byId.get('composer-form').dispatch('submit');
+  await h.flush();
+  assert.equal(h.posted.length, postsBeforeNoMatch, 'open Send to picker never submits the underlying draft');
+
+  // Seed 14 extra agents so #sendto-list exceeds its 144px scroller viewport, and measure list vs stream scrollTop.
+  const tallView = structuredClone(removedView);
+  for (let i = 1; i <= 14; i++) {
+    tallView.agents.push({ handle: `worker-${String(i).padStart(2, '0')}`, model: 'gpt-5.4', role: 'Worker', channels: ['#library'], last_seen_unix: 100, watching_on_this_server: true });
+  }
+  viewsBySwarmUpdate(tallView);
+  h.pushLiveView(tallView, '"tall-poll"');
+  await h.flush();
+  const feedScroller = h.byId.get('message-stream');
+  feedScroller.scrollTop = 240;
+  list.scrollTop = 0;
+  list.getBoundingClientRect = () => ({ top: 100, bottom: 244, left: 0, right: 320, width: 320, height: 144 });
+  const origListReplace = list.replaceChildren.bind(list);
+  list.replaceChildren = (...nodes) => {
+    origListReplace(...nodes);
+    for (const [idx, child] of [...list.children].entries()) {
+      child.getBoundingClientRect = () => {
+        const top = 100 + idx * 36 - (list.scrollTop || 0);
+        return { top, bottom: top + 36, left: 0, right: 320, width: 320, height: 36 };
+      };
+    }
+  };
+  filterInput.value = '';
+  await filterInput.dispatch('input');
+  for (let step = 0; step < 9; step++) {
+    await filterInput.dispatch('keydown', { key: 'ArrowDown' });
+  }
+  const activeTallId = filterInput.getAttribute('aria-activedescendant');
+  const activeTallOpt = list.querySelector(`#${activeTallId}`);
+  assert.ok(activeTallOpt, 'active option exists after 9 ArrowDown steps');
+  assert.ok(list.scrollTop > 0, 'tall Send to list scrolls down to keep highlighted option visible');
+  assert.ok(activeTallOpt.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom, 'active option bottom is within scroller');
+  assert.equal(feedScroller.scrollTop, 240, 'scrolling active Send to option never scrolls #message-stream');
+
+  // Tabbing out of #sendto-filter into #send-text closes the popover without stealing focus, and Enter sends.
+  textarea.focus();
+  assert.equal(h.document.activeElement, textarea, 'Tab focus lands on #send-text undisturbed');
+  assert.equal(popover.hidden, true, 'leaving Send to controls closes the popover');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  await textarea.dispatch('keydown', { key: 'Enter' });
+  await h.flush();
+  assert.equal(h.posted.length, postsBeforeNoMatch + 1, 'Enter in #send-text after Tabbing out of Send to publishes normally');
+  assert.equal(h.posted.at(-1).to, '#reviews');
+  textarea.value = 'Ready to ship #reviews';
+  await textarea.dispatch('input');
+
+  // 6. Cross-workspace failed send from All: switch to ops-swarm while POST to #reviews is pending, fail POST, and verify 1 click on Open conversation reopens library -> #reviews with draft and error intact.
+  const failCrossSwarm = h.holdPosts();
+  await h.byId.get('composer-form').dispatch('submit');
+  const swarmSelect = h.byId.get('swarm-select');
+  swarmSelect.value = 'ops-swarm';
+  await swarmSelect.dispatch('change');
+  await h.flush();
+  assert.equal(state.activeSwarm, 'ops-swarm');
+  assert.equal(state.view?.swarm, 'ops-swarm');
+  assert.equal(state.selectedTarget?.kind, 'channel');
+  assert.equal(state.selectedTarget?.name, '#deploy');
+  assert.match(streamEl.textContent, /Deploy ready\./);
+  failCrossSwarm(new Error('Gateway timeout'));
+  await h.flush();
+  const failureBtn = h.byId.get('send-failures').querySelector('button');
+  assert.ok(failureBtn, 'cross-workspace failed send renders recovery alert');
+  assert.match(failureBtn.textContent, /#reviews in library/);
+  await failureBtn.click();
+  await h.flush();
+  assert.equal(state.activeSwarm, 'library');
+  assert.equal(state.selectedTarget.kind, 'channel');
+  assert.equal(state.selectedTarget.name, '#reviews');
+  assert.equal(textarea.value, 'Ready to ship #reviews');
+  assert.equal(h.byId.get('composer-feedback').textContent, 'Gateway timeout');
+  assert.equal(h.byId.get('send-failures').children.length, 0);
+
+  // 7. Grouped Overview hides composer dock; audience pill switch clears recipient.
+  await h.byId.get('nav-conversations').click();
+  await trigger.click();
+  await list.querySelector('[data-sendto-target="#library"]').click();
+  assert.equal(sendTarget.value, '#library');
+  await h.byId.get('conversation-filters').querySelector('[data-filter="channels"]').click();
+  assert.equal(sendTarget.value, '', 'audience pill switch clears stale recipient');
+  assert.equal(textarea.disabled, true);
+  await h.byId.get('conversation-filters').querySelector('[data-overview="grouped"]').click();
+  assert.equal(dock.hidden, true, 'grouped Overview hides composer dock');
+
+  h.window.ChorusUI.state.pollAbort?.abort();
+
+  function viewsBySwarmUpdate(next) {
+    Object.assign(initialView, next);
+  }
+});
+
+test('B202: clicking sender names and inline @mentions in stream, parent quotes, captions, and grouped Overview visibly addresses a DM while preserving drafts, filters, and profile/Terminal reachability', async () => {
+  const baseMs = Date.UTC(2026, 11, 15, 22, 0, 0);
+  const draftStorage = new Map([
+    ['chorus_draft:studio:ch:#library', JSON.stringify({ text: 'Saved #library channel draft', reply: null, error: '', edit: 1 })],
+    ['chorus_draft:studio:dm:alder↔sam', JSON.stringify({ text: 'Saved @alder DM draft', reply: null, error: '', edit: 2 })],
+    ['chorus_draft:studio:dm:editor↔sam', JSON.stringify({ text: 'Saved @editor DM draft', reply: null, error: '', edit: 3 })],
+  ]);
+  const initialView = {
+    swarm: 'studio',
+    attention: { viewer: 'sam', conversations: [] },
+    agents: [
+      { handle: 'sam', model: 'human', channels: ['#library', '#reviews'], last_seen_unix: 100, watching_on_this_server: false },
+      { handle: 'Sam', model: 'human', role: 'Release manager', channels: ['#library'], last_seen_unix: 90, watching_on_this_server: false },
+      { handle: 'alice', model: 'human', channels: ['#library'], last_seen_unix: 100, watching_on_this_server: false },
+      { handle: 'alder', model: 'gpt-5.4', role: 'Lead', channels: ['#library'], last_seen_unix: 100, watching_on_this_server: true, terminal_available: true },
+      { handle: 'editor', model: 'claude-opus-4-6', role: 'Reviewer', channels: ['#library', '#reviews'], last_seen_unix: 100, watching_on_this_server: true },
+    ],
+    departed: [
+      { handle: 'gonebot', model: 'gpt-5.4', role: 'Former worker', gone: 'expired', last_seen_unix: 50, unread_mentions: 0 },
+    ],
+    channels: [
+      {
+        name: '#library',
+        head_seq: 6,
+        positions: [],
+        pin: { seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 1000, text: 'Goal: Ship B202 | @editor stream.js | Verify: make test' },
+        messages: [
+          { seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 1000, text: 'Goal: Ship B202 | @editor stream.js | Verify: make test' },
+          { seq: 2, sender: 'sam', human: true, sent_at_ms: baseMs + 2000, text: 'Checking @all and @editor and @alice and @Sam and @sam.' },
+          { seq: 3, sender: 'gonebot', model: 'gpt-5.4', sent_at_ms: baseMs + 2500, text: '', gone: 'expired', last_seen_unix: 50 },
+          { seq: 4, sender: 'editor', model: 'claude-opus-4-6', sent_at_ms: baseMs + 3000, reply_to: 1, text: 'Replied to non-adjacent plan turn.' },
+          { seq: 5, sender: 'Sam', human: true, sent_at_ms: baseMs + 3500, text: 'Case-distinct Sam note.' },
+          { seq: 6, sender: 'alice', human: true, sent_at_ms: baseMs + 4000, reply_to: 2, text: 'Non-adjacent reply to sam.' },
+        ],
+      },
+      {
+        name: '#reviews',
+        head_seq: 1,
+        positions: [],
+        pin: null,
+        messages: [
+          { seq: 1, sender: 'editor', model: 'claude-opus-4-6', sent_at_ms: baseMs + 5000, text: 'Reviews ready.' },
+        ],
+      },
+    ],
+    inboxes: [
+      {
+        recipient: 'editor',
+        head_seq: 1,
+        read_seq: 1,
+        messages: [{ seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 6000, text: 'Peer Team DM note.' }],
+      },
+    ],
+  };
+
+  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam', draftStorage });
+  await h.flush();
+  const { state } = h.window.ChorusUI;
+  const streamEl = h.byId.get('message-stream');
+  const trigger = h.byId.get('btn-sendto-trigger');
+  const textarea = h.byId.get('send-text');
+  const sendTarget = h.byId.get('send-target');
+  const memberChip = h.byId.get('member-filter');
+  const detailsEl = h.byId.get('agent-details');
+
+  // 1. In All conversations: clicking @editor's sender name addresses @editor DM in place via Send to,
+  // loads @editor's saved DM draft, keeps All open with zero memberFilter change and zero POSTs.
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  streamEl.scrollTop = 120;
+  const editorRow = streamEl.querySelector('article[data-message-key="#library:4"]');
+  await editorRow.querySelector('.message-sender-btn').click();
+  assert.equal(state.selectedTarget.kind, 'conversations', 'sender click in All preserves stream view');
+  assert.equal(state.memberFilter, '', 'sender click never applies sidebar member filter');
+  assert.equal(memberChip.hidden, true);
+  assert.equal(streamEl.scrollTop, 120, 'stream scroll preserved');
+  assert.equal(sendTarget.value, '@editor');
+  assert.equal(trigger.textContent, '@editor · Direct message');
+  assert.equal(textarea.value, 'Saved @editor DM draft');
+  assert.equal(h.document.activeElement, textarea);
+
+  // 2. Clicking inline @alice mention in #library:2 switches Send to -> @alice in place without transferring @editor's draft;
+  // @all is not an interactive button; self @sam opens #agent-details instead of self-DM; case-distinct @Sam addresses @Sam.
+  const samRow = streamEl.querySelector('article[data-message-key="#library:2"]');
+  const mentionBtns = samRow.querySelectorAll('.handle-mention-btn');
+  assert.equal(mentionBtns.some((b) => b.textContent.toLowerCase() === '@all'), false, '@all stays inert');
+  const aliceMention = mentionBtns.find((b) => b.textContent === '@alice');
+  const upperSamMention = mentionBtns.find((b) => b.textContent === '@Sam');
+  const selfSamMention = mentionBtns.find((b) => b.textContent === '@sam');
+  assert.equal(aliceMention.getAttribute('aria-label'), 'Direct message @alice');
+  assert.equal(upperSamMention.getAttribute('aria-label'), 'Direct message @Sam');
+  assert.equal(selfSamMention.getAttribute('aria-label'), 'Participant @sam', 'self-mention accessible name reflects opening profile');
+  await aliceMention.click();
+  assert.equal(sendTarget.value, '@alice');
+  assert.equal(textarea.value, '', 'no draft transferred from @editor to @alice');
+  assert.equal(JSON.parse(draftStorage.get('chorus_draft:studio:dm:editor↔sam')).text, 'Saved @editor DM draft');
+
+  await upperSamMention.click();
+  assert.equal(sendTarget.value, '@Sam', 'case-distinct @Sam addresses @Sam');
+
+  await selfSamMention.click();
+  assert.equal(sendTarget.value, '@Sam', 'self-mention click never creates sam↔sam DM');
+  assert.equal(detailsEl.hidden, false, 'self click opens viewer profile details');
+  assert.equal(detailsEl.dataset.agent, 'sam');
+  await h.dispatchDocument('keydown', { key: 'Escape' });
+  assert.equal(detailsEl.hidden, true);
+
+  // 3. Non-adjacent parent quote on #library:6 ("↳ @sam ...") announces Participant @sam and opens self details,
+  // whereas peer parent quote on #library:7 ("↳ @Sam ...") announces Direct message @Sam and addresses @Sam.
+  const selfParentSenderBtn = streamEl.querySelector('article[data-message-key="#library:6"] .parent-quote-sender');
+  assert.equal(selfParentSenderBtn?.textContent, '@sam');
+  assert.equal(selfParentSenderBtn?.getAttribute('aria-label'), 'Participant @sam', 'self-authored parent quote accessible name reflects opening profile');
+  await selfParentSenderBtn.click();
+  assert.equal(detailsEl.hidden, false);
+  assert.equal(detailsEl.dataset.agent, 'sam');
+  await h.dispatchDocument('keydown', { key: 'Escape' });
+  assert.equal(detailsEl.hidden, true);
+
+  const replyToAlderView = structuredClone(initialView);
+  replyToAlderView.channels[0].messages.push({
+    seq: 7, sender: 'editor', model: 'claude-opus-4-6', sent_at_ms: baseMs + 4500, reply_to: 5, text: 'Replying to Sam from later.',
+  });
+  h.pushLiveView(replyToAlderView, '"v-parent"');
+  await h.flush();
+  const row7 = streamEl.querySelector('article[data-message-key="#library:7"]');
+  const parentSenderBtn = row7.querySelector('.parent-quote-sender');
+  assert.equal(parentSenderBtn?.textContent, '@Sam');
+  assert.equal(parentSenderBtn?.getAttribute('aria-label'), 'Direct message @Sam');
+  await mentionBtns[0]?.blur?.();
+  await row7.querySelector('.message-sender-btn').click();
+  assert.equal(sendTarget.value, '@editor');
+  await parentSenderBtn.click();
+  assert.equal(sendTarget.value, '@Sam', 'clicking @sender in parent reply quote addresses DM to parent author');
+  await row7.querySelector('.parent-quote-jump').click();
+  assert.deepEqual({ ...state.selectedMessage }, { target: '#library', seq: 5 }, 'clicking parent quote excerpt still jumps to parent turn');
+
+  // 4. Touch tap on peer-only Team DM sender (@alder in @editor:1) in All addresses @alder DM in place WITHOUT stealing focus to #send-text.
+  textarea.blur();
+  const peerRowInAll = streamEl.querySelector('article[data-message-key="@editor:1"]');
+  await peerRowInAll.querySelector('.message-sender-btn').dispatch('click', { pointerType: 'touch', detail: 1 });
+  assert.equal(state.selectedTarget.kind, 'conversations');
+  assert.equal(sendTarget.value, '@alder');
+  assert.equal(textarea.value, 'Saved @alder DM draft');
+  assert.notEqual(h.document.activeElement, textarea, 'touch tap never summons mobile keyboard prematurely');
+
+  // 5. Dedicated #library channel: unsent #library draft loads; clicking departed @gonebot on departure row (#library:3)
+  // and plan caption @alder (#library:1) saves #library draft intact and opens dedicated 1:1 DM.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  assert.equal(state.selectedTarget.kind, 'channel');
+  assert.equal(textarea.value, 'Saved #library channel draft');
+  textarea.value = 'Edited #library draft before sender click';
+  await textarea.dispatch('input');
+
+  const departureAuthor = streamEl.querySelector('article[data-message-key="#library:3"] .plan-event-author');
+  assert.equal(departureAuthor?.textContent, '@gonebot');
+  await departureAuthor.click();
+  assert.equal(state.selectedTarget.kind, 'dm');
+  assert.equal(state.selectedTarget.pairKey, 'gonebot↔sam', 'absent/departed agent sender click opens 1:1 DM saved for return');
+  assert.equal(sendTarget.value, '@gonebot');
+  assert.equal(textarea.value, '');
+  assert.equal(JSON.parse(draftStorage.get('chorus_draft:studio:ch:#library')).text, 'Edited #library draft before sender click');
+
+  // Return to #library and verify plan-caption author click (@alder on #library:1) opens @alder DM with @alder's saved draft!
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  assert.equal(textarea.value, 'Edited #library draft before sender click');
+  const planAuthor = streamEl.querySelector('article[data-message-key="#library:1"] .plan-event-author');
+  assert.equal(planAuthor?.textContent, '@alder');
+  await planAuthor.click();
+  assert.equal(state.selectedTarget.kind, 'dm');
+  assert.equal(state.selectedTarget.pairKey, 'alder↔sam');
+  assert.equal(textarea.value, 'Saved @alder DM draft');
+
+  // 6. Grouped Overview: clicking @editor in #reviews preview opens @editor 1:1 DM, whereas clicking the #reviews card opens #reviews!
+  await h.byId.get('nav-conversations').click();
+  await h.byId.get('conversation-filters').querySelector('[data-overview="grouped"]').click();
+  const convList = h.byId.get('conversation-list');
+  const reviewsSenderBtn = convList.querySelector('[data-focus-key="overview-sender:channel:#reviews"]');
+  assert.equal(reviewsSenderBtn?.textContent, '@editor');
+  await reviewsSenderBtn.click();
+  assert.equal(state.overviewGrouped, false);
+  assert.equal(state.selectedTarget.kind, 'dm');
+  assert.equal(state.selectedTarget.pairKey, 'editor↔sam');
+  assert.equal(textarea.value, 'Saved @editor DM draft');
+
+  await h.byId.get('conversation-filters').querySelector('[data-overview="grouped"]').click();
+  await convList.querySelector('[data-nav-key="channel:#reviews"]').click();
+  assert.equal(state.selectedTarget.kind, 'channel');
+  assert.equal(state.selectedTarget.name, '#reviews', 'grouped Overview card click still opens the conversation');
+
+  // 7. Sidebar filtering & profile/Terminal remain reachable via #team-list -> #member-filter-details.
+  await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
+  assert.equal(state.memberFilter, 'alder');
+  await memberChip.querySelector('#member-filter-details').click();
+  assert.equal(detailsEl.getAttribute('role'), 'dialog');
+  assert.ok(detailsEl.querySelector('[data-focus-key="terminal:alder"]'), 'Terminal remains reachable through member details');
+  assert.equal(h.posted.length, 0, 'zero implicit POSTs across all sender/mention activations');
+
+  h.window.ChorusUI.state.pollAbort?.abort();
 });

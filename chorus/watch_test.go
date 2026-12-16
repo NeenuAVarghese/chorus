@@ -62,12 +62,6 @@ func TestFreshWatchSignalsUnreadAddressedAgain(t *testing.T) {
 		assert.Equal(t, "#work: 1 new. Call read.", replayed.Text)
 		_, err = next.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: "worker", Confirmation: replayed.Confirmation})
 		require.NoError(t, err)
-		state, err := cluster.replicas[0].svc.WatchReminder(ctx, swarm, "worker", true)
-		require.NoError(t, err)
-		assert.False(t, state.Due.IsZero(), "the printed replay opened another reminder window")
-		state, err = cluster.replicas[0].svc.WatchReminder(ctx, swarm, "worker", false)
-		require.NoError(t, err)
-		assert.True(t, state.Due.IsZero(), "a printed replay cannot open a gap for an unreported terminal")
 	}
 	assert.Contains(t, worker.call("read", nil), "saved work.")
 	raw, err = next.Collect()(ctx, payload)
@@ -75,8 +69,7 @@ func TestFreshWatchSignalsUnreadAddressedAgain(t *testing.T) {
 	_, ok = raw.(*genwatch.CollectResult).Outcome.AsNoMessages()
 	require.True(t, ok, "fresh watches stay quiet after the agent reads the message")
 
-	// A read may leave the reminder owed, but leaving the conversation
-	// ends it even if that watch's confirmation arrives after a rejoin.
+	// A late confirmation cannot replay a signal from an earlier subscription.
 	lead.send(channel, "@worker later work.", 0)
 	raw, err = next.Collect()(ctx, payload)
 	require.NoError(t, err)
@@ -86,9 +79,10 @@ func TestFreshWatchSignalsUnreadAddressedAgain(t *testing.T) {
 	worker.call("join", channels)
 	_, err = next.Confirm()(ctx, &genwatch.ConfirmPayload{Agent: "worker", Confirmation: late.Confirmation})
 	require.NoError(t, err)
-	state, err := cluster.replicas[0].svc.WatchReminder(ctx, swarm, "worker", true)
+	raw, err = next.Collect()(ctx, payload)
 	require.NoError(t, err)
-	assert.True(t, state.Due.IsZero(), "an earlier subscription's confirmation cannot reopen a gap")
+	_, ok = raw.(*genwatch.CollectResult).Outcome.AsNoMessages()
+	require.True(t, ok, "an earlier subscription's confirmation cannot replay a stale signal")
 }
 
 // TestWatchConfirmation exercises a real server and Redis because stream

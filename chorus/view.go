@@ -614,6 +614,26 @@ func (v *viewService) build(
 	return res, nil
 }
 
+// channelPin decodes the displayed plan. A missing or unreadable plan
+// cannot exclude any message from the viewer's notification count.
+func channelPin(raw string) *genview.Pin {
+	if raw == "" {
+		return nil
+	}
+	var pin messageEvent
+	if err := json.Unmarshal([]byte(raw), &pin); err != nil || pin.Seq <= 0 {
+		return nil
+	}
+	result := &genview.Pin{Seq: pin.Seq, Sender: pin.Sender, Text: pin.Text}
+	if pin.Human {
+		result.Human = &pin.Human
+	}
+	if pin.Model != "" {
+		result.Model = &pin.Model
+	}
+	return result
+}
+
 // viewChannel builds one channel's entry: its topic, pin, the read position
 // and mention state of each present subscribed member, msgs, its retained
 // messages, and undecoded, the number of stored entries that are missing
@@ -635,20 +655,7 @@ func viewChannel(
 	if topic != "" {
 		ch.Topic = &topic
 	}
-	if rawPin := snap[pinMapKey(name)]; rawPin != "" {
-		var pin messageEvent
-		if err := json.Unmarshal([]byte(rawPin), &pin); err == nil && pin.Seq > 0 {
-			ch.Pin = &genview.Pin{Seq: pin.Seq, Sender: pin.Sender, Text: pin.Text}
-			if pin.Human {
-				human := true
-				ch.Pin.Human = &human
-			}
-			if pin.Model != "" {
-				model := pin.Model
-				ch.Pin.Model = &model
-			}
-		}
-	}
+	ch.Pin = channelPin(snap[pinMapKey(name)])
 	mentionAll := parseSeq(snap[mentionMapKey("all", name)])
 	for handle, subs := range subsByAgent {
 		if !slices.Contains(subs, name) {

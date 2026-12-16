@@ -570,6 +570,18 @@ func marshalViewConversationAttentionToConversationAttentionResponseBody(v *view
 	if v.Position != nil {
 		res.Position = marshalViewSeenPositionToSeenPositionResponseBody(v.Position)
 	}
+	if v.Unseen != nil {
+		res.Unseen = make([]*DashboardMessageResponseBody, len(v.Unseen))
+		for i, val := range v.Unseen {
+			if val == nil {
+				res.Unseen[i] = nil
+				continue
+			}
+			res.Unseen[i] = marshalViewDashboardMessageToDashboardMessageResponseBody(val)
+		}
+	} else {
+		res.Unseen = []*DashboardMessageResponseBody{}
+	}
 
 	return res
 }
@@ -581,22 +593,51 @@ func marshalViewSeenPositionToSeenPositionResponseBody(v *view.SeenPosition) *Se
 		Source:     v.Source,
 		Peer:       v.Peer,
 		Generation: v.Generation,
-		Through:    v.Through,
-		Anchor:     v.Anchor,
 	}
 
 	return res
 }
 
-// unmarshalSeenPositionRequestBodyToViewSeenPosition builds a value of type
-// *view.SeenPosition from a value of type *SeenPositionRequestBody.
-func unmarshalSeenPositionRequestBodyToViewSeenPosition(v *SeenPositionRequestBody) *view.SeenPosition {
-	res := &view.SeenPosition{
+// marshalViewDashboardMessageToDashboardMessageResponseBody builds a value of
+// type *DashboardMessageResponseBody from a value of type
+// *view.DashboardMessage.
+func marshalViewDashboardMessageToDashboardMessageResponseBody(v *view.DashboardMessage) *DashboardMessageResponseBody {
+	res := &DashboardMessageResponseBody{
+		Seq:    v.Seq,
+		Anchor: v.Anchor,
+	}
+
+	return res
+}
+
+// unmarshalSeenConversationRequestBodyToViewSeenConversation builds a value of
+// type *view.SeenConversation from a value of type
+// *SeenConversationRequestBody.
+func unmarshalSeenConversationRequestBodyToViewSeenConversation(v *SeenConversationRequestBody) *view.SeenConversation {
+	res := &view.SeenConversation{
 		Source:     *v.Source,
 		Peer:       v.Peer,
 		Generation: *v.Generation,
-		Through:    *v.Through,
-		Anchor:     *v.Anchor,
+	}
+	res.Messages = make([]*view.DashboardMessage, len(v.Messages))
+	for i, val := range v.Messages {
+		if val == nil {
+			res.Messages[i] = nil
+			continue
+		}
+		res.Messages[i] = unmarshalDashboardMessageRequestBodyToViewDashboardMessage(val)
+	}
+
+	return res
+}
+
+// unmarshalDashboardMessageRequestBodyToViewDashboardMessage builds a value of
+// type *view.DashboardMessage from a value of type
+// *DashboardMessageRequestBody.
+func unmarshalDashboardMessageRequestBodyToViewDashboardMessage(v *DashboardMessageRequestBody) *view.DashboardMessage {
+	res := &view.DashboardMessage{
+		Seq:    *v.Seq,
+		Anchor: *v.Anchor,
 	}
 
 	return res

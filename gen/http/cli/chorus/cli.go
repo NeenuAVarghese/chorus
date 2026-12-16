@@ -250,7 +250,7 @@ func viewUsage() {
 	fmt.Fprintln(os.Stderr, `    swarms: List swarms with at least one participant who is active within the online window or watching, sorted by name.`)
 	fmt.Fprintln(os.Stderr, `    view: Return one swarm's agents, channels, inboxes, and retained messages. A local viewer can request their own unseen addressed message counts. The view omits those counts if the handle is reserved or belongs to an active agent or local service. With If-None-Match and wait, block until the snapshot differs or the wait ends.`)
 	fmt.Fprintln(os.Stderr, `    post-message: Publish as a person or local service and return the saved message. Posting to a channel creates it if needed and subscribes the sender.`)
-	fmt.Fprintln(os.Stderr, `    seen: Save the latest position the local dashboard displayed for the named person and conversation. Repeated or superseded positions succeed without moving the saved position backward.`)
+	fmt.Fprintln(os.Stderr, `    seen: Acknowledge only the exact messages the local dashboard displayed for the named person. Repeated, trimmed or replaced entries succeed without changing other messages.`)
 	fmt.Fprintln(os.Stderr, `    observe-terminal: Open a read-only view of a participant's local Herdr terminal. The browser acknowledges displayed bytes and receives terminal output until it closes the pane or the terminal's binding changes.`)
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Additional help:")
@@ -326,7 +326,7 @@ func viewSeenUsage() {
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Save the latest position the local dashboard displayed for the named person and conversation. Repeated or superseded positions succeed without moving the saved position backward.`)
+	fmt.Fprintln(os.Stderr, `Acknowledge only the exact messages the local dashboard displayed for the named person. Repeated, trimmed or replaced entries succeed without changing other messages.`)
 
 	// Flags list
 	fmt.Fprintln(os.Stderr, `    -body JSON: `)
@@ -335,7 +335,7 @@ func viewSeenUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view seen --body '{\n      \"position\": {\n         \"anchor\": \"1793659200000-0\",\n         \"generation\": \"1\",\n         \"peer\": \"api\",\n         \"source\": \"#review\",\n         \"through\": 14\n      }\n   }' --swarm \"i\" --viewer \"you\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view seen --body '{\n      \"conversations\": [\n         {\n            \"generation\": \"1\",\n            \"messages\": [\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               },\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               }\n            ],\n            \"peer\": \"api\",\n            \"source\": \"#review\"\n         },\n         {\n            \"generation\": \"1\",\n            \"messages\": [\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               },\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               }\n            ],\n            \"peer\": \"api\",\n            \"source\": \"#review\"\n         },\n         {\n            \"generation\": \"1\",\n            \"messages\": [\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               },\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               }\n            ],\n            \"peer\": \"api\",\n            \"source\": \"#review\"\n         }\n      ]\n   }' --swarm \"i\" --viewer \"you\"")
 }
 
 func viewObserveTerminalUsage() {

@@ -787,6 +787,14 @@ func unmarshalConversationAttentionResponseBodyToViewConversationAttention(v *Co
 		Count:     *v.Count,
 	}
 	res.Position = unmarshalSeenPositionResponseBodyToViewSeenPosition(v.Position)
+	res.Unseen = make([]*view.DashboardMessage, len(v.Unseen))
+	for i, val := range v.Unseen {
+		if val == nil {
+			res.Unseen[i] = nil
+			continue
+		}
+		res.Unseen[i] = unmarshalDashboardMessageResponseBodyToViewDashboardMessage(val)
+	}
 
 	return res
 }
@@ -798,36 +806,92 @@ func unmarshalSeenPositionResponseBodyToViewSeenPosition(v *SeenPositionResponse
 		Source:     *v.Source,
 		Peer:       v.Peer,
 		Generation: *v.Generation,
-		Through:    *v.Through,
-		Anchor:     *v.Anchor,
 	}
 
 	return res
 }
 
-// marshalViewSeenPositionToSeenPositionRequestBody builds a value of type
-// *SeenPositionRequestBody from a value of type *view.SeenPosition.
-func marshalViewSeenPositionToSeenPositionRequestBody(v *view.SeenPosition) *SeenPositionRequestBody {
-	res := &SeenPositionRequestBody{
-		Source:     v.Source,
-		Peer:       v.Peer,
-		Generation: v.Generation,
-		Through:    v.Through,
-		Anchor:     v.Anchor,
+// unmarshalDashboardMessageResponseBodyToViewDashboardMessage builds a value
+// of type *view.DashboardMessage from a value of type
+// *DashboardMessageResponseBody.
+func unmarshalDashboardMessageResponseBodyToViewDashboardMessage(v *DashboardMessageResponseBody) *view.DashboardMessage {
+	res := &view.DashboardMessage{
+		Seq:    *v.Seq,
+		Anchor: *v.Anchor,
 	}
 
 	return res
 }
 
-// marshalSeenPositionRequestBodyToViewSeenPosition builds a value of type
-// *view.SeenPosition from a value of type *SeenPositionRequestBody.
-func marshalSeenPositionRequestBodyToViewSeenPosition(v *SeenPositionRequestBody) *view.SeenPosition {
-	res := &view.SeenPosition{
+// marshalViewSeenConversationToSeenConversationRequestBody builds a value of
+// type *SeenConversationRequestBody from a value of type
+// *view.SeenConversation.
+func marshalViewSeenConversationToSeenConversationRequestBody(v *view.SeenConversation) *SeenConversationRequestBody {
+	res := &SeenConversationRequestBody{
 		Source:     v.Source,
 		Peer:       v.Peer,
 		Generation: v.Generation,
-		Through:    v.Through,
-		Anchor:     v.Anchor,
+	}
+	if v.Messages != nil {
+		res.Messages = make([]*DashboardMessageRequestBody, len(v.Messages))
+		for i, val := range v.Messages {
+			if val == nil {
+				res.Messages[i] = nil
+				continue
+			}
+			res.Messages[i] = marshalViewDashboardMessageToDashboardMessageRequestBody(val)
+		}
+	} else {
+		res.Messages = []*DashboardMessageRequestBody{}
+	}
+
+	return res
+}
+
+// marshalViewDashboardMessageToDashboardMessageRequestBody builds a value of
+// type *DashboardMessageRequestBody from a value of type
+// *view.DashboardMessage.
+func marshalViewDashboardMessageToDashboardMessageRequestBody(v *view.DashboardMessage) *DashboardMessageRequestBody {
+	res := &DashboardMessageRequestBody{
+		Seq:    v.Seq,
+		Anchor: v.Anchor,
+	}
+
+	return res
+}
+
+// marshalSeenConversationRequestBodyToViewSeenConversation builds a value of
+// type *view.SeenConversation from a value of type
+// *SeenConversationRequestBody.
+func marshalSeenConversationRequestBodyToViewSeenConversation(v *SeenConversationRequestBody) *view.SeenConversation {
+	res := &view.SeenConversation{
+		Source:     v.Source,
+		Peer:       v.Peer,
+		Generation: v.Generation,
+	}
+	if v.Messages != nil {
+		res.Messages = make([]*view.DashboardMessage, len(v.Messages))
+		for i, val := range v.Messages {
+			if val == nil {
+				res.Messages[i] = nil
+				continue
+			}
+			res.Messages[i] = marshalDashboardMessageRequestBodyToViewDashboardMessage(val)
+		}
+	} else {
+		res.Messages = []*view.DashboardMessage{}
+	}
+
+	return res
+}
+
+// marshalDashboardMessageRequestBodyToViewDashboardMessage builds a value of
+// type *view.DashboardMessage from a value of type
+// *DashboardMessageRequestBody.
+func marshalDashboardMessageRequestBodyToViewDashboardMessage(v *DashboardMessageRequestBody) *view.DashboardMessage {
+	res := &view.DashboardMessage{
+		Seq:    v.Seq,
+		Anchor: v.Anchor,
 	}
 
 	return res

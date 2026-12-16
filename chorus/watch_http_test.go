@@ -76,19 +76,14 @@ func TestChunkedWatchDisconnectReleasesLease(t *testing.T) {
 	require.NoError(t, err)
 
 	key := "chorus:" + swarm + ":watch:" + agent
-	var expires int64
 	require.Eventually(t, func() bool {
 		until, err := cluster.rdb.HGet(ctx, key, "until").Int64()
-		if err == nil && until > time.Now().UnixMilli() {
-			expires = until
-			return true
-		}
-		return false
+		return err == nil && until > time.Now().UnixMilli()
 	}, time.Second, 10*time.Millisecond, "the watch must acquire a lease")
 	require.NoError(t, connection.Close())
 	require.Eventually(t, func() bool {
-		until, err := cluster.rdb.HGet(ctx, key, "until").Int64()
-		return err == nil && until < expires
+		keys, err := cluster.rdb.Exists(ctx, key).Result()
+		return err == nil && keys == 0
 	}, time.Second, 10*time.Millisecond, "closing the client must release the lease before the watch times out")
 }
 

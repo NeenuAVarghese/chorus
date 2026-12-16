@@ -8,7 +8,7 @@ import (
 )
 
 // refreshRegistrations starts after the first snapshot. Only one pass runs
-// at a time, so checking Redis and Herdr never delays the reminder loop.
+// at a time, so checking Redis and Herdr never delays terminal observation.
 func (d *driver) refreshRegistrations(
 	ctx context.Context, snapshots <-chan struct{}, ticks <-chan time.Time,
 ) {

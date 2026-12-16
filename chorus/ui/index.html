@@ -79,7 +79,18 @@
       </search>
 
       <div class="sidebar-body scroller" id="sidebar-body">
-        <nav class="sidebar-nav" id="primary-nav" aria-label="Channels"></nav>
+        <button class="nav-item" id="nav-conversations" type="button" hidden>
+          <svg viewBox="0 0 24 24" class="icon icon-sm nav-icon" aria-hidden="true">
+            <path d="M3 4h14v11H8l-5 4V4Zm17 5h1v12l-4-3h-5"/>
+          </svg>
+          All conversations
+        </button>
+        <div class="sidebar-section" id="channel-section" hidden>
+          <div class="sidebar-section-header">
+            <h2 class="sidebar-heading" id="channel-heading">Channels</h2>
+          </div>
+          <nav class="sidebar-nav" id="primary-nav" aria-labelledby="channel-heading"></nav>
+        </div>
 
         <div class="sidebar-section" id="dm-section" hidden>
           <div class="sidebar-section-header">
@@ -90,7 +101,7 @@
 
         <div class="sidebar-section" id="team-section">
           <div class="sidebar-section-header">
-            <h2 id="team-heading" class="sidebar-heading">Team</h2>
+            <h2 id="team-heading" class="sidebar-heading">Agents</h2>
           </div>
           <ul class="team-list" id="team-list" role="list" aria-labelledby="team-heading"></ul>
         </div>
@@ -117,12 +128,23 @@
           <span class="nav-attention-dot" id="mobile-attention-dot" hidden></span>
         </button>
 
-        <div class="stage-title-group">
-          <h1 class="stage-title" id="active-title" tabindex="-1">Chorus</h1>
-          <span class="stage-subtitle" id="active-subtitle"></span>
+        <button id="open-conversations" class="icon-btn open-conversations mobile-only" type="button" aria-label="All conversations" title="All conversations" hidden>
+          <svg viewBox="0 0 24 24" class="icon icon-sm" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+        </button>
+
+        <div class="stage-heading">
+          <div class="stage-title-group">
+            <span id="conversation-kind" class="conversation-kind" hidden></span>
+            <h1 class="stage-title" id="active-title" tabindex="-1">Chorus</h1>
+            <span class="stage-subtitle" id="active-subtitle"></span>
+          </div>
         </div>
 
         <div class="stage-actions" id="stage-actions">
+          <div class="question-links" id="question-links" hidden>
+            <button type="button" id="question-link" class="question-link"></button>
+            <nav id="question-list" class="question-list scroller" aria-label="Questions for you" hidden></nav>
+          </div>
           <!-- Each toggle draws the window with its pane: the timeline as a
                band across the top, the plan as a column on the right. The
                pane's area fills in while the pane is open. -->
@@ -143,41 +165,94 @@
         </div>
       </header>
 
+      <div id="conversation-filters" class="conversation-filters" role="group" aria-label="Show conversations" hidden>
+        <div id="conversation-chip" class="scope-chip" hidden></div>
+        <div id="member-filter" class="member-filter scope-chip" hidden></div>
+        <div id="search-chip" class="scope-chip" hidden></div>
+      </div>
+
       <section id="discussion-map" class="discussion-map" aria-label="Discussion overview" hidden></section>
 
       <main class="stream-main" id="main-content">
+        <section class="conversations" id="conversations" aria-label="Conversations" hidden>
+          <div id="conversation-list" class="conversation-list scroller"></div>
+        </section>
         <div class="message-stream scroller" id="message-stream" role="log" aria-live="polite"></div>
         <button type="button" id="btn-jump-latest" class="jump-latest-btn" hidden>↓ Latest</button>
       </main>
 
+      <div class="send-failures scroller" id="send-failures" role="alert"></div>
       <footer class="composer-dock" id="composer-dock" aria-label="Send message">
-        <form id="composer-form" class="composer-card" novalidate>
-          <div id="composer-context-bar" class="composer-context-bar" hidden></div>
-          <input type="hidden" id="send-target" value="">
-
-          <ul class="mention-suggestions scroller" id="mention-suggestions" role="listbox" aria-label="Participants to mention" hidden></ul>
-          <span class="visually-hidden" id="mention-status" role="status" aria-live="polite" aria-atomic="true"></span>
-          <span class="visually-hidden" id="question-dock-status" role="status" aria-live="polite" aria-atomic="true"></span>
-
-          <div id="composer-readonly-hint" class="composer-readonly-hint" hidden></div>
-          <div class="composer-row" id="composer-row">
-            <label for="send-text" id="send-text-label" class="visually-hidden">Message</label>
-            <!-- The message box paints its text from the layer behind it so
-                 mentions look as they do in messages (see mention.js). -->
-            <div class="composer-field">
-              <div class="composer-mirror" id="send-text-mirror" aria-hidden="true"></div>
-              <textarea
-                id="send-text"
-                class="composer-textarea"
-                rows="1"
-                placeholder="Message #channel… (@ to mention)"
-              ></textarea>
+        <div id="composer-card" class="composer-card">
+          <div id="composer-sendto" class="composer-sendto" hidden>
+            <span class="composer-sendto-label">Send to</span>
+            <button
+              type="button"
+              id="btn-sendto-trigger"
+              class="composer-sendto-trigger"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              aria-controls="sendto-list"
+            >Choose channel or person…</button>
+            <button
+              type="button"
+              id="btn-sendto-clear"
+              class="icon-btn icon-btn-sm composer-sendto-clear"
+              aria-label="Clear recipient"
+              title="Clear recipient"
+              hidden
+            >
+              <span class="visually-hidden">Clear</span>
+              <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
+            <div id="sendto-popover" class="sendto-popover" hidden>
+              <input
+                type="search"
+                id="sendto-filter"
+                class="sendto-filter"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-controls="sendto-list"
+                aria-expanded="false"
+                placeholder="Filter channels or people…"
+                aria-label="Filter channels or people"
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <ul id="sendto-list" class="sendto-list scroller" role="listbox" tabindex="-1" aria-label="Choose channel or person"></ul>
             </div>
-            <span id="char-count" class="char-count" hidden></span>
-            <button type="submit" class="btn-primary send-btn" id="btn-send" disabled>Send</button>
           </div>
-          <div class="composer-feedback" id="composer-feedback" role="alert" hidden></div>
-        </form>
+          <form id="composer-form" class="composer-form" novalidate>
+            <div id="composer-context-bar" class="composer-context-bar" hidden></div>
+            <input type="hidden" id="send-target" value="">
+
+            <ul class="mention-suggestions scroller" id="mention-suggestions" role="listbox" aria-label="Participants to mention" hidden></ul>
+            <span class="visually-hidden" id="mention-status" role="status" aria-live="polite" aria-atomic="true"></span>
+            <span class="visually-hidden" id="question-dock-status" role="status" aria-live="polite" aria-atomic="true"></span>
+
+            <div id="composer-readonly-hint" class="composer-readonly-hint" hidden></div>
+            <div class="composer-row" id="composer-row">
+              <label for="send-text" id="send-text-label" class="visually-hidden">Message</label>
+              <!-- The message box paints its text from the layer behind it so
+                   mentions look as they do in messages (see mention.js). -->
+              <div class="composer-field">
+                <div class="composer-mirror" id="send-text-mirror" aria-hidden="true"></div>
+                <textarea
+                  id="send-text"
+                  class="composer-textarea"
+                  rows="1"
+                  placeholder="Message #channel…"
+                ></textarea>
+              </div>
+              <span id="char-count" class="char-count" hidden></span>
+              <button type="submit" class="btn-primary send-btn" id="btn-send" disabled>Send</button>
+            </div>
+            <div class="composer-feedback" id="composer-feedback" role="alert" hidden></div>
+          </form>
+        </div>
       </footer>
     </div>
 

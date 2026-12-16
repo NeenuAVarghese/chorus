@@ -488,9 +488,33 @@ var Inbox = Type("Inbox", func() {
 	Required("recipient", "head_seq", "read_seq", "behind", "messages")
 })
 
-// SeenPosition identifies the messages in one conversation displayed by the
-// dashboard when the viewer asks to mark them seen.
+// SeenPosition identifies the conversation that owns the reported unread entries.
 var SeenPosition = Type("SeenPosition", func() {
+	dashboardMessageSource()
+	Required("source", "generation")
+})
+
+// DashboardMessage identifies one exact published entry in a conversation.
+var DashboardMessage = Type("DashboardMessage", func() {
+	Attribute("seq", Int, "Published number of the message displayed.", func() { Minimum(1) })
+	Attribute("anchor", String, "Exact stored entry identifier supplied by the dashboard view.", func() {
+		Pattern(`^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$`)
+	})
+	Required("seq", "anchor")
+})
+
+// SeenConversation groups the exact messages displayed from one conversation.
+var SeenConversation = Type("SeenConversation", func() {
+	dashboardMessageSource()
+	Attribute("messages", ArrayOf(DashboardMessage), "Only the unseen messages whose full contents were displayed.", func() {
+		MinLength(1)
+	})
+	Required("source", "generation", "messages")
+})
+
+// dashboardMessageSource gives the read projection and write request the same
+// channel or inbox identity and stream generation.
+func dashboardMessageSource() {
 	Attribute("source", String, "Exact channel name or incoming inbox address.", func() {
 		Pattern(`^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 		Example("#review")
@@ -504,20 +528,14 @@ var SeenPosition = Type("SeenPosition", func() {
 		MaxLength(128)
 		Example("1")
 	})
-	Attribute("through", Int, "Latest published message number shown for this conversation.", func() {
-		Minimum(1)
-		Example(14)
-	})
-	Attribute("anchor", String, "Exact stored entry ID of the displayed message at through. Return it unchanged.", func() {
-		Pattern(`^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$`)
-		Example("1793659200000-0")
-	})
-	Required("source", "generation", "through", "anchor")
-})
+}
 
 // ConversationAttention counts messages that address the person and remain unseen.
 var ConversationAttention = Type("ConversationAttention", func() {
-	Attribute("position", SeenPosition, "Position to send back when the person sees this conversation.")
+	Attribute("position", SeenPosition, "Conversation and stream generation that own the unseen entries.")
+	Attribute("unseen", ArrayOf(DashboardMessage), "Exact unseen addressed entries in ascending message order.", func() {
+		MinLength(1)
+	})
 	Attribute("oldest_seq", Int, "Number of the oldest unseen addressed message in the source.", func() {
 		Minimum(1)
 		Example(12)
@@ -526,7 +544,7 @@ var ConversationAttention = Type("ConversationAttention", func() {
 		Minimum(1)
 		Example(2)
 	})
-	Required("position", "oldest_seq", "count")
+	Required("position", "oldest_seq", "count", "unseen")
 })
 
 // DashboardAttention contains only the requested person's unseen counts.
@@ -658,7 +676,7 @@ var _ = Service("view", func() {
 	})
 
 	Method("seen", func() {
-		Description("Save the latest position the local dashboard displayed for the named person and conversation. Repeated or superseded positions succeed without moving the saved position backward.")
+		Description("Acknowledge only the exact messages the local dashboard displayed for the named person. Repeated, trimmed or replaced entries succeed without changing other messages.")
 		Payload(func() {
 			Attribute("swarm", String, "Swarm containing the conversation.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -667,11 +685,11 @@ var _ = Service("view", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 				Example("you")
 			})
-			Attribute("position", SeenPosition, "Position returned in the dashboard view for this conversation.")
-			Required("swarm", "viewer", "position")
+			Attribute("conversations", ArrayOf(SeenConversation), "Displayed messages grouped by conversation.", func() { MinLength(1) })
+			Required("swarm", "viewer", "conversations")
 		})
 		Error("invalid_viewer", ErrorResult, "The viewer handle is reserved or belongs to an active agent or local service.")
-		Error("invalid_position", ErrorResult, "The displayed entry must match the message number and conversation. An inbox position must name this viewer's inbox and the other sender. A channel position does not have a sender.")
+		Error("invalid_position", ErrorResult, "An entry must match the published message number, viewer and conversation. An inbox must name this viewer and the other sender. A channel does not have a sender.")
 		HTTP(func() {
 			POST("/swarms/{swarm}/seen")
 			Header("viewer:Chorus-Viewer")

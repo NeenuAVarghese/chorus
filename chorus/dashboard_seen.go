@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,17 +15,18 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	"goa.design/pulse/streaming"
 
 	genview "github.com/goadesign/chorus/gen/view"
 )
 
 // dashboardConversation counts unseen messages while one source is read.
 type dashboardConversation struct {
-	// attention reports the count, oldest unseen message and displayed position.
+	// attention reports the conversation and its exact unseen messages.
 	attention *genview.ConversationAttention
-	// seenThrough is the saved sequence if its entry is still in the source.
+	// seenThrough is the legacy watermark if its entry is still in the source.
 	seenThrough int
+	// seen contains exact entry identifiers acknowledged by the current dashboard.
+	seen map[string]struct{}
 }
 
 // prefixDashboardSeen identifies the swarm's dashboard acknowledgement fields.
@@ -37,12 +39,12 @@ var (
 	errInvalidPosition = fmt.Errorf("%w: invalid dashboard position", errInvalidCallerState)
 )
 
-// Seen acknowledges a displayed conversation for a person, so waiting
-// dashboards can update their counts. Stale positions succeed unchanged.
+// Seen acknowledges only the supplied displayed messages for a person, so
+// waiting dashboards can update their counts. Stale entries succeed unchanged.
 func (v *viewService) Seen(ctx context.Context, p *genview.SeenPayload) error {
 	ctx, span := startToolSpan(ctx, v.svc.tracer, "dashboard.seen", p.Swarm, p.Viewer)
-	span.SetAttributes(attribute.String("chorus.source", p.Position.Source), attribute.Int("chorus.through", p.Position.Through))
-	err := v.seen(ctx, p.Swarm, p.Viewer, p.Position)
+	span.SetAttributes(attribute.Int("chorus.conversations", len(p.Conversations)))
+	err := v.seen(ctx, p.Swarm, p.Viewer, p.Conversations)
 	finishSpan(span, err)
 	switch {
 	case errors.Is(err, errInvalidViewer):
@@ -54,32 +56,34 @@ func (v *viewService) Seen(ctx context.Context, p *genview.SeenPayload) error {
 	}
 }
 
-// seen verifies the source and sender relationship before opening the swarm.
-// The handle lease keeps registration from changing the viewer's kind during
-// an acknowledgement. The target lease comes next, as for a join or leave.
-func (v *viewService) seen(
-	ctx context.Context, swarm, viewer string, position *genview.SeenPosition,
-) error {
+// seen checks conversation identity before opening the swarm, then saves each
+// group's exact entries under the person's handle lease and the source lease.
+// A retry after a partial batch only adds receipts that were not saved.
+func (v *viewService) seen(ctx context.Context, swarm, viewer string, groups []*genview.SeenConversation) error {
 	if strings.EqualFold(viewer, "all") {
 		return errInvalidViewer
 	}
-	dm := strings.HasPrefix(position.Source, "@")
-	if dm != (position.Peer != nil) || (dm && (position.Source[1:] != viewer || *position.Peer == viewer)) {
-		return errInvalidPosition
+	for _, group := range groups {
+		dm := strings.HasPrefix(group.Source, "@")
+		if dm != (group.Peer != nil) || (dm && (group.Source[1:] != viewer || *group.Peer == viewer)) {
+			return errInvalidPosition
+		}
 	}
 	sw, err := v.openBoundSwarm(ctx, swarm)
-	if err != nil {
+	if err != nil || sw == nil {
 		return err
-	}
-	if sw == nil {
-		return nil
 	}
 	ctx, release, err := acquireHandleLease(ctx, sw.rdb, viewer)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return sw.acknowledgeDashboardPosition(ctx, viewer, position)
+	for _, group := range groups {
+		if err := sw.acknowledgeDashboardMessages(ctx, viewer, group); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // dashboardViewerClaimed reports whether an active agent or local service
@@ -98,8 +102,7 @@ func (sw *swarmHandle) dashboardViewerClaimed(snap map[string]string, viewer str
 }
 
 // channelAttention counts top-level mentions and replies to the viewer's exact
-// handle. The viewer's own posts, departure lines and active pin still
-// contribute to the last displayed position.
+// handle in the published portion of the channel.
 func channelAttention(
 	ctx context.Context, snap map[string]string, viewer, generation string,
 	ch *genview.Channel, messages []storedMessage,
@@ -108,24 +111,18 @@ func channelAttention(
 	conversation := dashboardConversation{
 		attention:   &genview.ConversationAttention{Position: position},
 		seenThrough: retainedSeenThrough(ctx, snap, viewer, position, messages),
+		seen:        dashboardSeenEntries(snap, viewer, position),
+	}
+	pinSeq := 0
+	if ch.Pin != nil {
+		pinSeq = ch.Pin.Seq
 	}
 	for _, msg := range messages {
 		if msg.Seq > ch.HeadSeq {
 			continue
 		}
-		conversation.includePublished(msg)
-		if msg.Seq <= conversation.seenThrough || msg.Gone != "" ||
-			msg.Sender == viewer || (ch.Pin != nil && ch.Pin.Seq == msg.Seq) {
-			continue
-		}
-		if msg.ReplyTo > 0 {
-			if msg.ReplyToSender == viewer {
-				conversation.countUnseen(msg.Seq)
-			}
-			continue
-		}
-		if mentionsHandle(extractMentionedHandles(msg.Text), viewer) {
-			conversation.countUnseen(msg.Seq)
+		if channelAddressesViewer(msg, viewer, pinSeq) {
+			conversation.countUnseen(msg)
 		}
 	}
 	if conversation.attention.Count == 0 {
@@ -134,8 +131,20 @@ func channelAttention(
 	return conversation.attention
 }
 
+// channelAddressesViewer is the channel's eligibility rule for counting and
+// acknowledging messages. A pinned plan and an author's own posts are excluded.
+func channelAddressesViewer(msg storedMessage, viewer string, pinSeq int) bool {
+	if msg.Gone != "" || msg.Sender == viewer || msg.Seq == pinSeq {
+		return false
+	}
+	if msg.ReplyTo > 0 {
+		return msg.ReplyToSender == viewer
+	}
+	return mentionsHandle(extractMentionedHandles(msg.Text), viewer)
+}
+
 // appendInboxAttention counts the person's published incoming messages
-// separately for each exact sender using that sender's saved position.
+// separately for each exact sender using the viewer's saved reads.
 func appendInboxAttention(
 	ctx context.Context, snap map[string]string, attention []*genview.ConversationAttention,
 	viewer, source, generation string, head int, messages []storedMessage,
@@ -152,13 +161,11 @@ func appendInboxAttention(
 			conversation = dashboardConversation{
 				attention:   &genview.ConversationAttention{Position: position},
 				seenThrough: retainedSeenThrough(ctx, snap, viewer, position, messages),
+				seen:        dashboardSeenEntries(snap, viewer, position),
 			}
 			byPeer[peer] = conversation
 		}
-		conversation.includePublished(msg)
-		if msg.Seq > conversation.seenThrough {
-			conversation.countUnseen(msg.Seq)
-		}
+		conversation.countUnseen(msg)
 	}
 	for _, conversation := range byPeer {
 		if conversation.attention.Count > 0 {
@@ -193,84 +200,106 @@ func retainedSeenThrough(
 	return through
 }
 
-// acknowledgeDashboardPosition checks the committed head and current stream
-// generation under the target lease, then advances only this person's field.
-// The caller also holds the person's handle lease.
-func (sw *swarmHandle) acknowledgeDashboardPosition(
-	ctx context.Context, viewer string, position *genview.SeenPosition,
+// acknowledgeDashboardMessages intersects receipts with the retained, published
+// entries in this generation, then saves their union for the exact conversation.
+// The source lease makes this serial with publishes, other writes and removal.
+func (sw *swarmHandle) acknowledgeDashboardMessages(
+	ctx context.Context, viewer string, group *genview.SeenConversation,
 ) error {
-	ctx, release, err := sw.acquireTargetLease(ctx, position.Source)
+	ctx, release, err := sw.acquireTargetLease(ctx, group.Source)
 	if err != nil {
 		return err
 	}
 	defer release()
 	if err := sw.state.Sync(ctx); err != nil {
-		return fmt.Errorf("sync swarm before acknowledging dashboard position: %w", err)
+		return fmt.Errorf("sync swarm before acknowledging dashboard messages: %w", err)
 	}
 	snap := sw.state.Map()
 	if sw.dashboardViewerClaimed(snap, viewer, sw.clock()) {
 		return errInvalidViewer
 	}
-	if position.Through > parseSeq(snap[headMapKey(position.Source)]) {
+	events, err := sw.snapshotTarget(ctx, group.Source)
+	if err != nil || len(events) == 0 {
+		return err
+	}
+	if events[0].StreamGeneration() != group.Generation {
 		return nil
 	}
-	currentAnchor, err := sw.hasDashboardAnchor(ctx, position)
+
+	position := &genview.SeenPosition{Source: group.Source, Peer: group.Peer, Generation: group.Generation}
+	rawPin := snap[pinMapKey(group.Source)]
+	var messages []storedMessage
+	if group.Peer == nil {
+		messages, _, err = channelMessages(ctx, events, group.Source, rawPin)
+	} else {
+		messages, _, err = storedMessages(ctx, events, group.Source)
+	}
 	if err != nil {
 		return err
 	}
-	if !currentAnchor {
+	head := parseSeq(snap[headMapKey(group.Source)])
+	pinSeq := 0
+	if pin := channelPin(rawPin); pin != nil {
+		pinSeq = pin.Seq
+	}
+	through := retainedSeenThrough(ctx, snap, viewer, position, messages)
+	seen := dashboardSeenEntries(snap, viewer, position)
+	retained := make(map[string]storedMessage, len(messages))
+	current := make(map[string]struct{}, len(seen))
+	for _, msg := range messages {
+		if msg.Seq > head {
+			continue
+		}
+		retained[msg.entryID] = msg
+		if _, recorded := seen[msg.entryID]; recorded && msg.Seq > through {
+			current[msg.entryID] = struct{}{}
+		}
+	}
+	for _, ref := range group.Messages {
+		msg, exists := retained[ref.Anchor]
+		if !exists {
+			continue
+		}
+		if msg.Seq != ref.Seq || group.Peer != nil && msg.Sender != *group.Peer {
+			return errInvalidPosition
+		}
+		addressed := group.Peer == nil && channelAddressesViewer(msg, viewer, pinSeq) ||
+			group.Peer != nil && msg.Gone == "" && msg.Sender != viewer
+		if addressed && msg.Seq > through {
+			current[msg.entryID] = struct{}{}
+		}
+	}
+	if maps.Equal(current, seen) {
 		return nil
 	}
-	field := dashboardSeenField(viewer, position)
-	through, anchor := dashboardSeenPosition(ctx, snap, field, position.Generation)
-	if through >= position.Through {
-		prior := *position
-		prior.Through, prior.Anchor = through, anchor
-		if prior.Anchor == position.Anchor && prior.Through == position.Through {
-			return nil
-		}
-		// The previous value may belong to an expired stream that reused
-		// both generation and sequence. Keep it only while its entry exists.
-		retained, err := sw.hasDashboardAnchor(ctx, &prior)
-		if err != nil {
-			if !errors.Is(err, errInvalidPosition) {
-				return err
-			}
-			trace.SpanFromContext(ctx).RecordError(fmt.Errorf("verify saved dashboard position %s: %w", field, err))
-		}
-		if retained {
-			return nil
-		}
-	}
-	value := position.Generation + ":" + strconv.Itoa(position.Through) + ":" + position.Anchor
-	if _, err := sw.state.SetAndWait(ctx, field, value); err != nil {
-		return fmt.Errorf("save dashboard position: %w", err)
+	value := group.Generation + ":" + strings.Join(slices.Sorted(maps.Keys(current)), " ")
+	if _, err := sw.state.SetAndWait(ctx, dashboardSeenEntriesField(viewer, position), value); err != nil {
+		return fmt.Errorf("save dashboard message acknowledgements: %w", err)
 	}
 	return nil
 }
 
-// hasDashboardAnchor verifies that an exact displayed message is still in
-// this stream and matches the position. The target lease serializes this
-// check with publishing and channel destruction.
-func (sw *swarmHandle) hasDashboardAnchor(ctx context.Context, position *genview.SeenPosition) (bool, error) {
-	generation, entry, err := sw.replayTargetPosition(ctx, position.Source, position.Anchor)
-	if errors.Is(err, streaming.ErrInvalidReplayPosition) {
-		return false, errInvalidPosition
-	}
-	if err != nil {
-		return false, err
-	}
-	if generation != position.Generation || entry.ID() == "" {
-		return false, nil
-	}
-	msg, ok := decodeStoredEntry(ctx, entry, position.Source)
+// dashboardSeenEntriesField keeps exact receipts separate from the historical
+// watermark. Older servers ignore this field and still honor their watermark.
+// Both fields end in the channel name so channel removal clears them together.
+func dashboardSeenEntriesField(viewer string, position *genview.SeenPosition) string {
+	return prefixDashboardSeen + "entries:" + strings.TrimPrefix(dashboardSeenField(viewer, position), prefixDashboardSeen)
+}
+
+// dashboardSeenEntries reads exact receipts for this generation. Comparing the
+// entry identifier as well as the generation protects against expiry followed by
+// a new stream reusing the same message sequence numbers.
+func dashboardSeenEntries(snap map[string]string, viewer string, position *genview.SeenPosition) map[string]struct{} {
+	raw, ok := strings.CutPrefix(snap[dashboardSeenEntriesField(viewer, position)], position.Generation+":")
 	if !ok {
-		return false, nil
+		return nil
 	}
-	if msg.Seq != position.Through || (position.Peer != nil && msg.Sender != *position.Peer) {
-		return false, errInvalidPosition
+	ids := strings.Fields(raw)
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		seen[id] = struct{}{}
 	}
-	return true, nil
+	return seen
 }
 
 // dashboardSeenField identifies one viewer's conversation in the swarm map.
@@ -316,19 +345,14 @@ func validDashboardAnchor(anchor string) bool {
 	return millisErr == nil && ordinalErr == nil
 }
 
-// includePublished records the last displayed entry in the conversation.
-func (c *dashboardConversation) includePublished(msg storedMessage) {
-	position := c.attention.Position
-	if msg.Seq >= position.Through {
-		position.Through = msg.Seq
-		position.Anchor = msg.entryID
+// countUnseen makes one exact unacknowledged entry available to the dashboard.
+func (c *dashboardConversation) countUnseen(msg storedMessage) {
+	if _, seen := c.seen[msg.entryID]; seen || msg.Seq <= c.seenThrough {
+		return
 	}
-}
-
-// countUnseen includes an unseen addressed sequence and identifies the oldest.
-func (c *dashboardConversation) countUnseen(seq int) {
-	if c.attention.Count == 0 || seq < c.attention.OldestSeq {
-		c.attention.OldestSeq = seq
+	if c.attention.Count == 0 || msg.Seq < c.attention.OldestSeq {
+		c.attention.OldestSeq = msg.Seq
 	}
 	c.attention.Count++
+	c.attention.Unseen = append(c.attention.Unseen, &genview.DashboardMessage{Seq: msg.Seq, Anchor: msg.entryID})
 }

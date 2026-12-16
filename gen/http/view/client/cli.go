@@ -155,14 +155,19 @@ func BuildSeenPayload(viewSeenBody *string, viewSeenSwarm *string, viewSeenViewe
 		}
 		err = json.Unmarshal([]byte(*viewSeenBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"position\": {\n         \"anchor\": \"1793659200000-0\",\n         \"generation\": \"1\",\n         \"peer\": \"api\",\n         \"source\": \"#review\",\n         \"through\": 14\n      }\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"conversations\": [\n         {\n            \"generation\": \"1\",\n            \"messages\": [\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               },\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               }\n            ],\n            \"peer\": \"api\",\n            \"source\": \"#review\"\n         },\n         {\n            \"generation\": \"1\",\n            \"messages\": [\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               },\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               }\n            ],\n            \"peer\": \"api\",\n            \"source\": \"#review\"\n         },\n         {\n            \"generation\": \"1\",\n            \"messages\": [\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               },\n               {\n                  \"anchor\": \"5-0\",\n                  \"seq\": 521182886835644119\n               }\n            ],\n            \"peer\": \"api\",\n            \"source\": \"#review\"\n         }\n      ]\n   }'")
 		}
-		if body.Position == nil {
-			err = goa.MergeErrors(err, goa.MissingFieldError("position", "body"))
+		if body.Conversations == nil {
+			err = goa.MergeErrors(err, goa.MissingFieldError("conversations", "body"))
 		}
-		if body.Position != nil {
-			if err2 := validateSeenPositionRequestBody(body.Position, "body.position"); err2 != nil {
-				err = goa.MergeErrors(err, err2)
+		if len(body.Conversations) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.conversations", body.Conversations, len(body.Conversations), 1, true))
+		}
+		for _, e := range body.Conversations {
+			if e != nil {
+				if err2 := validateSeenConversationRequestBody(e, "body.conversations[*]"); err2 != nil {
+					err = goa.MergeErrors(err, err2)
+				}
 			}
 		}
 		if err != nil {
@@ -192,8 +197,17 @@ func BuildSeenPayload(viewSeenBody *string, viewSeenSwarm *string, viewSeenViewe
 		}
 	}
 	v := &view.SeenPayload{}
-	if body.Position != nil {
-		v.Position = marshalSeenPositionRequestBodyToViewSeenPosition(body.Position)
+	if body.Conversations != nil {
+		v.Conversations = make([]*view.SeenConversation, len(body.Conversations))
+		for i, val := range body.Conversations {
+			if val == nil {
+				v.Conversations[i] = nil
+				continue
+			}
+			v.Conversations[i] = marshalSeenConversationRequestBodyToViewSeenConversation(val)
+		}
+	} else {
+		v.Conversations = []*view.SeenConversation{}
 	}
 	v.Swarm = swarm
 	v.Viewer = viewer
