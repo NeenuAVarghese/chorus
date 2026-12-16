@@ -10,7 +10,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	goa.design/goa-ai v0.92.2
+	goa.design/goa-ai v0.92.4
 	goa.design/goa/v3 v3.37.1
 	goa.design/model v1.16.11
 	goa.design/pulse v1.11.1
