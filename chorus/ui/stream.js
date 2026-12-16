@@ -30,6 +30,8 @@
     goneSummary,
     renderMessageText,
     formattedPreview,
+    plainMessageText,
+    messageContextSignature,
     cleanPinHeadline,
     captureScrollSnapshot,
     restoreScrollSnapshot,
@@ -4440,7 +4442,7 @@
       viewer: opts.viewer || "",
       actions: opts.actions || null,
       refTarget: opts.refTarget || "",
-      byTarget: opts.byTarget || null,
+      byTarget: opts.byTarget || (opts.view ? createTargetLookup(opts.view) : null),
     };
     const mdCtx = {
       footnotes,
@@ -4488,6 +4490,27 @@
       renderInlineTokens(fragment, entry.tokens, false, null, { footnotes, singleLine: true });
     }
     return fragment;
+  }
+
+  // plainMessageText gives the question announcement all the message's text
+  // without Markdown delimiters or the labels of controls in the rendered body.
+  function plainMessageText(text) {
+    const { tokens, footnotes, orderedFootnotes } = lexMarkdown(text);
+    const lines = [];
+    collectPreviewLines(tokens, lines, Infinity, footnotes);
+    for (const footnote of orderedFootnotes) {
+      collectPreviewLines(footnote.tokens, lines, Infinity, footnotes);
+    }
+    return lines.map((line) => line.kind === "code" ? line.text : inlineTokensToPlainText(line.tokens, footnotes)).join("\n");
+  }
+
+  // messageContextSignature lets the question dock keep its DOM while the
+  // dashboard polls, unless a participant mention or message link has changed.
+  function messageContextSignature(text, refTarget, view) {
+    const mentions = mentionSpans(text).filter((span) => span.drawn).map((span) => span.handle);
+    const refs = messageReferenceSpans(text, { refTarget, byTarget: createTargetLookup(view) })
+      .map(({ channel, seq, entry }) => [channel, seq, entry.message.sender, entry.message.sent_at_ms]);
+    return JSON.stringify([mentions, refs]);
   }
 
   // extractAlert parses GFM blockquote alert syntax (> [!NOTE], > [!WARNING], etc.).

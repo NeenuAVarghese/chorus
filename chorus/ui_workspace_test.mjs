@@ -5521,10 +5521,27 @@ test('B202: clicking sender names and inline @mentions in stream, parent quotes,
 
 test('question-marked conversations and the header picker reveal deferred or older questions while preserving drafts and replies', async () => {
   const baseMs = 1000;
-  const makeView = ({ answerSecond = false, unseenExtra = false } = {}) => {
+  const catalogNote = '**Catalog note one.** See [the catalog](https://example.com/catalog).';
+  const markdownQuestion = [
+    '@sam, should the library ship on **Friday**?',
+    '',
+    '- Run `make test`.',
+    '- Read the [release checklist](https://example.com/checklist) and #1.',
+    '',
+    '| Option | Timing |',
+    '| --- | --- |',
+    '| **Friday** | This week |',
+    '',
+    '```sh',
+    'make test',
+    '```',
+    '',
+    'Would that work for you?',
+  ].join('\n');
+  const makeView = ({ answerSecond = false, unseenExtra = false, unrelatedUpdate = false } = {}) => {
     const messages = [
-      { seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 1000, text: 'Catalog note one.' },
-      { seq: 2, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 2000, text: '@sam, should the library ship on Friday?' },
+      { seq: 1, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 1000, text: catalogNote },
+      { seq: 2, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 2000, text: markdownQuestion },
       { seq: 3, sender: 'alder', model: 'gpt-5.4', sent_at_ms: baseMs + 3000, text: '@sam, should the library ship on Monday instead?' },
     ];
     if (answerSecond) {
@@ -5532,6 +5549,9 @@ test('question-marked conversations and the header picker reveal deferred or old
     }
     if (unseenExtra) {
       messages.push({ seq: 5, sender: 'bot', model: 'claude-opus-4-6', sent_at_ms: baseMs + 5000, text: '@sam Release checklist uploaded.' });
+    }
+    if (unrelatedUpdate) {
+      messages.push({ seq: 6, sender: 'bot', sent_at_ms: baseMs + 6000, text: 'The index is current.' });
     }
     return {
       swarm: 'library',
@@ -5546,7 +5566,7 @@ test('question-marked conversations and the header picker reveal deferred or old
         { name: '#reviews', head_seq: 1, positions: [], messages: [{ seq: 1, sender: 'bot', sent_at_ms: baseMs + 500, text: 'Review note.' }] },
       ],
       inboxes: [
-        { recipient: 'sam', head_seq: 1, read_seq: 1, messages: [{ seq: 1, sender: 'zinnia', sent_at_ms: baseMs + 1500, text: 'Freeze archive schema today?' }] },
+        { recipient: 'sam', head_seq: 1, read_seq: 1, messages: [{ seq: 1, sender: 'zinnia', sent_at_ms: baseMs + 1500, text: '**Freeze archive schema today?**' }] },
       ],
       attention: {
         viewer: 'sam',
@@ -5576,10 +5596,33 @@ test('question-marked conversations and the header picker reveal deferred or old
   const dmNav = () => h.byId.get('dm-nav').querySelector('[data-nav-key="dm:sam↔zinnia"]');
   const dockedText = () => (bar.hidden ? null : bar.querySelector('.question-dock-text')?.textContent || null);
 
+  const body = bar.querySelector('#question-body');
+  assert.equal(body.querySelector('p strong')?.textContent, 'Friday', 'the dock presents Markdown as formatted text');
+  assert.equal(body.querySelector('ul code')?.textContent, 'make test');
+  assert.equal(body.querySelector('a').href, 'https://example.com/checklist');
+  assert.equal(body.querySelector('table th')?.textContent, 'Option');
+  assert.equal(body.querySelector('pre code')?.textContent, 'make test');
+  assert.equal(body.querySelector('button.message-ref')?.textContent, '#1');
+  const announce = h.byId.get('question-dock-status').textContent;
+  assert.match(announce, /Option · Timing[\s\S]*Would that work for you\?/);
+  assert.doesNotMatch(announce, /\*\*|`|https:\/\/|\bCopy\b/);
+  body.scrollTop = 80;
+  body.focus();
+  h.pushLiveView(makeView({ unrelatedUpdate: true }), '"unrelated"');
+  await h.flush();
+  assert.equal(bar.querySelector('#question-body'), body);
+  assert.equal(body.scrollTop, 80);
+  assert.equal(h.document.activeElement, body);
   // 1. Deferring Q1 with "Not now" docks Q2 while keeping Q1 in #question-links; answering Q2 leaves Q1 out of passive polls.
   await bar.querySelector('.question-later-btn').dispatch('click', { detail: 1, pointerType: 'mouse' });
   assert.equal(dockedText(), 'should the library ship on Monday instead?');
   assert.equal(qLink.getAttribute('aria-label'), '2 questions');
+  await qLink.click();
+  const preview = qList.querySelector('[data-focus-key^="#library:2:"] .nav-label');
+  assert.equal(preview.querySelector('strong')?.textContent, 'Friday');
+  assert.equal(preview.textContent, 'should the library ship on Friday?');
+  assert.equal(preview.getAttribute('title'), preview.textContent);
+  await qLink.click();
   h.pushLiveView(makeView({ answerSecond: true }), '"second-answered"');
   await h.flush();
   assert.equal(bar.hidden, true);
@@ -5590,7 +5633,7 @@ test('question-marked conversations and the header picker reveal deferred or old
   h.scrolledIntoView.length = 0;
   await libNav().dispatch('click', { detail: 1, pointerType: 'mouse' });
   assert.equal(h.scrolledIntoView.at(-1)?.key, '#library:2');
-  assert.equal(dockedText(), 'should the library ship on Friday?');
+  assert.equal(bar.querySelector('#question-body p')?.textContent, 'should the library ship on Friday?');
   assert.equal(h.document.activeElement, textarea);
 
   await dmNav().dispatch('click', { detail: 1, pointerType: 'touch' });
@@ -5605,6 +5648,10 @@ test('question-marked conversations and the header picker reveal deferred or old
   await libNav().dispatch('click', { detail: 1, pointerType: 'mouse' });
   await bar.querySelector('.question-later-btn').dispatch('click', { detail: 1, pointerType: 'mouse' });
   await h.window.ChorusUI.actions.setReplyTo('#library', 1, 'alder', false, 'gpt-5.4');
+  const excerpt = bar.querySelector('.reply-context-excerpt');
+  assert.equal(excerpt.querySelector('strong')?.textContent, 'Catalog note one.');
+  assert.equal(excerpt.querySelector('a'), null);
+  assert.equal(excerpt.textContent, '“Catalog note one. See the catalog.”');
   textarea.value = 'Catalog note draft';
   await textarea.dispatch('input');
 
@@ -5628,7 +5675,10 @@ test('question-marked conversations and the header picker reveal deferred or old
   await h.byId.get('nav-conversations').click();
   await h.byId.get('conversation-filters').querySelector('[data-overview="grouped"]').click();
   h.scrolledIntoView.length = 0;
-  await h.byId.get('conversation-list').querySelector('[data-nav-key="dm:sam↔zinnia"]').click();
+  const overviewDM = h.byId.get('conversation-list').querySelector('[data-nav-key="dm:sam↔zinnia"]');
+  assert.equal(overviewDM.closest('.conversation-row').querySelector('.conversation-preview strong')?.textContent,
+    'Freeze archive schema today?');
+  await overviewDM.click();
   assert.equal(h.scrolledIntoView.at(-1)?.key, '@sam:1');
   assert.equal(textarea.value, 'Archive DM draft');
 
