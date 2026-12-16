@@ -113,8 +113,9 @@ function harness({ agents, view = { agents }, me = 'richard', target = '#build',
       ChorusUI: {
         state,
         currentUserHandle: () => me,
-        el: (tag, attrs = {}, ...children) => {
+        el: (tag, { textContent, ...attrs } = {}, ...children) => {
           const filtered = children.filter((c) => c !== null && c !== undefined && c !== false);
+          if (textContent) filtered.unshift(String(textContent));
           const item = {
             tag,
             ...attrs,
