@@ -1448,7 +1448,7 @@ html, body {
   padding: 9px 12px;
 }
 
-.question-list strong {
+.question-list .nav-item > strong {
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -2685,11 +2685,6 @@ input[type="search"]::-webkit-search-decoration {
   min-block-size: 0;
   overscroll-behavior: contain;
   overflow-y: auto;
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--text-primary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .composer-card.has-more-questions::before {

@@ -1025,9 +1025,9 @@
     }
   }
 
-  // replyStillHere checks the original message. A channel created again may
-  // reuse its old message numbers, and a direct reply goes to the sender.
-  function replyStillHere(reply) {
+  // findReplyMessage returns the retained message for the current reply. A
+  // recreated channel may reuse message numbers, so match the sender and time.
+  function findReplyMessage(reply) {
     const selected = effectiveComposeTarget();
     let source = "";
     if (selected?.kind === "channel" && reply.target === selected.name) {
@@ -1038,7 +1038,7 @@
       if (peer && reply.target === `@${peer}`) source = reply.source || `@${me}`;
     }
     const message = findViewMessage(state.view, source, reply.seq);
-    return message && message.sender === reply.sender && message.sent_at_ms === reply.sentAtMs;
+    return message && message.sender === reply.sender && message.sent_at_ms === reply.sentAtMs ? message : null;
   }
 
   // syncComposerDraft saves the departing conversation's box and restores the
@@ -1064,7 +1064,7 @@
       updateCharCounter(textarea);
     }
     textarea.disabled = !key;
-    if (state.replyTo && !replyStillHere(state.replyTo)) state.replyTo = null;
+    if (state.replyTo && !findReplyMessage(state.replyTo)) state.replyTo = null;
   }
 
   // composerTarget derives the concrete destination ("#channel" or "@agent")
@@ -1254,11 +1254,11 @@
       button.setAttribute("aria-controls", "question-list");
       button.setAttribute("aria-expanded", String(!list.hidden));
       replaceSidebarKeepingFocus(list, entries.map((entry) => {
-        const preview = questionText(entry.message.text);
+        const preview = window.ChorusStream.formattedPreview(questionText(entry.message.text));
         return el("button", {
           type: "button", className: "nav-item", dataset: { focusKey: questionKey(entry) },
           onClick: (event) => openQuestion(entry, event),
-        }, el("strong", {}, source(entry)), el("span", { className: "nav-label", title: preview }, preview));
+        }, el("strong", {}, source(entry)), el("span", { className: "nav-label", title: preview.textContent }, preview));
       }));
     }
     button.appendChild(svgIcon("chevronRight", "icon icon-xs"));
@@ -1393,10 +1393,8 @@
       sender: message.sender,
       human: Boolean(message.human),
       model: String(message.model || ""),
-      excerpt: String(message.text || "").trim().split(/\r?\n/)[0].slice(0, 72),
       question: true,
       key: questionKey(entry),
-      text: String(message.text || ""),
       sentAtMs: message.sent_at_ms,
     };
   }
@@ -1409,13 +1407,17 @@
 
     (document.getElementById("composer-card") || document.getElementById("composer-form"))
       ?.classList.toggle("has-more-questions", moreQuestions);
-    // Rebuild only when the reply changes: view updates arrive often, and an
-    // unchanged bar keeps its nodes, its focus and its animation.
-    const shown = JSON.stringify(state.replyTo);
+    const reply = state.replyTo;
+    const question = reply?.question ? reply : null;
+    const message = reply ? findReplyMessage(reply) : null;
+    const text = question ? questionText(message?.text) : message?.text || "";
+    const stream = window.ChorusStream;
+    // Keep the dock mounted unless the reply or its displayed content changes.
+    const references = question ? stream.messageContextSignature(text, question.source, state.view) : "";
+    const shown = JSON.stringify([reply, text, references]);
     if (bar.dataset.reply === shown) return;
     bar.dataset.reply = shown;
 
-    const question = state.replyTo?.question ? state.replyTo : null;
     bar.classList.toggle("is-question", Boolean(question));
     if (question) {
       bar.setAttribute("role", "region");
@@ -1425,11 +1427,18 @@
       bar.removeAttribute("aria-label");
     }
     const status = document.getElementById("question-dock-status");
-    if (status) status.textContent = question ? `@${question.sender} asks you: ${questionText(question.text)}` : "";
+    const announcement = question ? `@${question.sender} asks you: ${stream.plainMessageText(text)}` : "";
+    if (status && status.textContent !== announcement) status.textContent = announcement;
 
     const nodes = [];
     if (question) {
-      const body = el("p", { id: "question-body", className: "question-dock-text", tabindex: "0" }, questionText(question.text));
+      const body = el("div", { id: "question-body", className: "question-dock-text message-body", tabindex: "0" },
+        stream.renderMessageText(text, {
+          focusPrefix: `question:${question.key}`,
+          refTarget: question.source,
+          view: state.view,
+          actions,
+        }));
       nodes.push(
         questionDivider(body),
         el("div", { className: "question-dock-head" },
@@ -1457,15 +1466,14 @@
           }, "Not now")),
         body,
       );
-    } else if (state.replyTo) {
-      const reply = state.replyTo;
+    } else if (reply) {
       nodes.push(
         el("div", { className: "reply-context-row" },
           svgIcon("reply", "icon icon-xs"),
           el("span", { className: "reply-context-label" }, "Replying to "),
           handleBadge(reply.sender, reply.model || "", "", reply.human),
           reply.target.startsWith("#") ? el("span", { className: "reply-context-target" }, ` in ${reply.target}`) : null,
-          reply.excerpt ? el("span", { className: "reply-context-excerpt" }, `“${reply.excerpt}”`) : null,
+          text ? el("span", { className: "reply-context-excerpt" }, "“", stream.formattedPreview(text), "”") : null,
           el("button", {
             type: "button",
             className: "icon-btn icon-btn-sm reply-cancel-btn",
@@ -1541,10 +1549,10 @@
   // "should we cut the release?" under "@guide asks you".
   function questionText(text) {
     const me = effectivePersonHandle();
-    const trimmed = String(text || "").trim();
-    if (!me) return trimmed;
-    const lead = trimmed.match(/^@([A-Za-z0-9][A-Za-z0-9_-]{0,31})(?![A-Za-z0-9_-])[,:]?\s*/);
-    return lead && lead[1].toLowerCase() === me.toLowerCase() ? trimmed.slice(lead[0].length) : trimmed;
+    const raw = String(text || "");
+    const addressed = raw.trimStart();
+    const lead = addressed.match(/^@([A-Za-z0-9][A-Za-z0-9_-]{0,31})(?![A-Za-z0-9_-])[,:]?[ \t]*(?:\r?\n)*/);
+    return me && lead && lead[1].toLowerCase() === me.toLowerCase() ? addressed.slice(lead[0].length) : raw;
   }
 
   // findViewMessage locates a retained message by target ("#channel" or "@recipient") and seq.
@@ -2169,9 +2177,6 @@
     setReplyTo(target, seq, sender, human = false, model = "", opts = {}) {
       const source = opts.source || target;
       const parentMsg = findViewMessage(state.view, source, seq);
-      const rawExcerpt = parentMsg
-        ? String(parentMsg.text || "").trim().split(/\r?\n/)[0].slice(0, 72)
-        : "";
       const attention = computeAttention(state.view, effectivePersonHandle());
       const asked = pendingQuestions(attention).find((entry) => entry.target === source && entry.message.seq === seq);
       if (asked) state.handledQuestions.delete(questionKey(asked));
@@ -2182,10 +2187,9 @@
         sender,
         human: Boolean(human),
         model: String(model || ""),
-        excerpt: rawExcerpt,
         sentAtMs: parentMsg?.sent_at_ms,
       };
-      if (!replyStillHere(reply)) return;
+      if (!findReplyMessage(reply)) return;
       state.replyTo = reply;
       syncComposerUI();
       syncReplyTargetRows();
@@ -2488,7 +2492,7 @@
       if (!last) {
         previewNodes = [channels.find((ch) => ch.name === label)?.draft ? "Unsent draft" : "No messages yet"];
       } else if (last.sender === handle) {
-        previewNodes = [`You: ${last.text.trim()}`];
+        previewNodes = ["You: ", window.ChorusStream.formattedPreview(last.text)];
       } else {
         const senderColor = agentColorClass(last.sender, last.model || (last.human ? "human" : ""));
         const senderBtn = el("button", {
@@ -2502,7 +2506,7 @@
           },
         }, `@${last.sender}`);
         actions.bindMemberPreview(last.sender, senderBtn);
-        previewNodes = [senderBtn, `: ${last.text.trim()}`];
+        previewNodes = [senderBtn, ": ", window.ChorusStream.formattedPreview(last.text)];
       }
       const openRow = (ev) => {
         if (!openConversation(target, { event: ev, revealQuestion: Boolean(question) })) {
