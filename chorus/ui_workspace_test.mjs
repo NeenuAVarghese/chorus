@@ -3727,6 +3727,140 @@ test('waiting for an answer continues past the line about another member leaving
   assert.equal(streamEl.querySelector('.waiting-row'), null);
 });
 
+test('the waiting row credits only addressed channel readers', async (t) => {
+  const cases = [
+    {
+      name: 'a missing named position cannot be replaced by another reader',
+      text: '@lead can you take a look?',
+      positions: { ops: 100 },
+      label: 'Waiting for @lead…',
+    },
+    {
+      name: 'an idle recipient’s saved position still supplies evidence',
+      text: '@LEAD can you take a look?',
+      positions: { lead: 100 },
+      label: '@lead read your message · waiting for reply…',
+      read: true,
+    },
+    {
+      name: 'only the named reader gets credit when another recipient is missing',
+      text: '@lead and @ops can you take a look?',
+      positions: { ops: 100 },
+      label: '@ops read your message · waiting for reply…',
+      read: true,
+    },
+    {
+      name: 'several readers are counted without claiming the others read',
+      text: '@lead @ops @db can you take a look?',
+      positions: { lead: 100, ops: 100, db: 99 },
+      label: '2 recipients read your message · waiting for reply…',
+      read: true,
+    },
+    {
+      name: 'a trimmed parent still identifies the exact reply recipient',
+      text: 'Please take a look.',
+      reply: true,
+      trimmedAuthor: 'Lead',
+      positions: { lead: 100, ops: 100 },
+      label: 'Waiting for @Lead…',
+    },
+    {
+      name: 'a reply can have both an author and a named recipient',
+      text: '@ops please take a look too.',
+      reply: true,
+      trimmedAuthor: 'Lead',
+      positions: { Lead: 100, ops: 99, db: 100 },
+      label: '@Lead read your message · waiting for reply…',
+      read: true,
+    },
+    {
+      name: 'a reply with an unknown author stays waiting',
+      text: 'Please take a look.',
+      reply: true,
+      trimmedAuthor: '',
+      positions: { ops: 100 },
+      label: 'Waiting for a reply…',
+    },
+    {
+      name: 'the addressed member leaving does not credit someone else',
+      text: '@Lead can you take a look?',
+      positions: { Lead: 99, ops: 100 },
+      leaving: 'Lead',
+      label: 'Waiting for @Lead…',
+    },
+    {
+      name: 'a plain channel post can be read by any other member',
+      text: 'Can someone take a look?',
+      positions: { ops: 100 },
+      label: 'Someone read your message · waiting for reply…',
+      read: true,
+    },
+    {
+      name: 'an @all post can be read by any other member',
+      text: '@all can someone take a look?',
+      positions: { ops: 100 },
+      label: 'Someone read your message · waiting for reply…',
+      read: true,
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, async () => {
+      const initialView = {
+        swarm: 'passkey-rollout',
+        agents: [{ handle: 'ops', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: 100 }],
+        channels: [{
+          name: '#passkeys',
+          head_seq: 1,
+          positions: [{ handle: 'ops', read_seq: 1, behind: 0, mentioned: false }],
+          messages: [{ seq: 1, sender: 'Lead', sent_at_ms: 1000, text: 'The tests are ready.' }],
+        }],
+        inboxes: [],
+      };
+      const h = createWorkspaceHarness({ initialView });
+      await h.flush();
+      const stream = h.byId.get('message-stream');
+      if (scenario.reply) await stream.querySelector('[data-focus-key="reply:#passkeys:1"]').click();
+      const textarea = h.byId.get('send-text');
+      textarea.value = scenario.text;
+      await textarea.dispatch('input');
+      await textarea.dispatch('keydown', { key: 'Enter' });
+      await h.flush();
+
+      const liveView = structuredClone(h.window.ChorusUI.state.view);
+      const channel = liveView.channels[0];
+      const sent = channel.messages.at(-1);
+      assert.equal(sent.seq, 100);
+      channel.head_seq = sent.seq;
+      channel.positions = Object.entries(scenario.positions).map(([handle, read_seq]) => ({
+        handle, read_seq, behind: sent.seq - read_seq, mentioned: false,
+      }));
+      if (scenario.reply) {
+        assert.equal(sent.reply_to, 1);
+        channel.messages.shift();
+        if (scenario.trimmedAuthor) sent.reply_to_sender = scenario.trimmedAuthor;
+      }
+      if (scenario.leaving) {
+        h.pushLiveView(liveView, '"before-leave"');
+        await h.flush();
+        assert.equal(stream.querySelector('.waiting-label')?.textContent, 'Waiting for @Lead…');
+        channel.positions = channel.positions.filter((p) => p.handle !== scenario.leaving);
+        channel.head_seq++;
+        channel.messages.push({
+          seq: channel.head_seq, sender: scenario.leaving, sent_at_ms: sent.sent_at_ms + 100,
+          text: `${scenario.leaving} left #passkeys`, gone: 'left', last_seen_unix: 100,
+        });
+      }
+      h.pushLiveView(liveView, '"recipient-positions"');
+      await h.flush();
+      const row = stream.querySelector('.waiting-row');
+      assert.equal(row?.textContent, scenario.label);
+      assert.equal(row.classList.contains('is-read'), Boolean(scenario.read));
+      h.window.ChorusUI.state.pollAbort?.abort();
+    });
+  }
+});
+
 test('the roster keeps unread mentions visible and folds other departed agents', async () => {
   const now = Date.now();
   const nowUnix = Math.floor(now / 1000);
