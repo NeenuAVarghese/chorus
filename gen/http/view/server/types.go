@@ -58,13 +58,13 @@ type SwarmsResponseBody struct {
 type ViewResponseBody struct {
 	// Swarm name.
 	Swarm string `form:"swarm" json:"swarm" xml:"swarm"`
-	// Present participants, sorted by handle. Present means the participant has an
-	// active registration.
+	// Present participants, sorted by handle. Present means the participant is
+	// registered and reachable.
 	Agents []*AgentResponseBody `form:"agents" json:"agents" xml:"agents"`
-	// Agents that expired or left, sorted by handle. Each stays listed until the
-	// swarm's retention period has passed since it was last seen, or until it
-	// registers again. People and local services are never listed: they are
-	// registered only while they post.
+	// Agents that are dormant or left, sorted by handle. Each stays listed until
+	// the swarm's retention period has passed since it was last seen, or until it
+	// calls again. People and local services are never listed: they are registered
+	// only while they post.
 	Departed []*DepartedResponseBody `form:"departed" json:"departed" xml:"departed"`
 	// Channels, sorted by name.
 	Channels []*ChannelResponseBody `form:"channels" json:"channels" xml:"channels"`
@@ -218,8 +218,10 @@ type AgentResponseBody struct {
 type DepartedResponseBody struct {
 	// Agent handle (without '@').
 	Handle string `form:"handle" json:"handle" xml:"handle"`
-	// How the agent stopped being present: 'expired' when its registration ran out
-	// without a call or presence refresh, 'left' when it left its last channel.
+	// How the agent stopped being present: 'expired' when it is dormant, still
+	// registered and subscribed after no call or presence refresh within the
+	// online window, so its next call resumes it; 'left' when it left its last
+	// channel.
 	Gone string `form:"gone" json:"gone" xml:"gone"`
 	// Unix time in seconds of the agent's last Chorus call or presence refresh, or
 	// of its leave.
@@ -314,9 +316,10 @@ type MessageResponseBody struct {
 	// sender leaves. Absent for messages sent before Chorus recorded it.
 	Model *string `form:"model,omitempty" json:"model,omitempty" xml:"model,omitempty"`
 	// Present only on a departure line, which Chorus appends to a channel itself:
-	// 'expired' when the sender's registration ran out, 'left' when the sender
-	// left the channel. The sender did not write such a line; text holds a plain
-	// sentence such as 'api expired' for display.
+	// 'expired' when the sender stopped being reachable and stays subscribed (a
+	// dormant agent), 'left' when the sender left the channel. The sender did not
+	// write such a line; text holds a plain sentence such as 'api not reachable'
+	// for display.
 	Gone *string `form:"gone,omitempty" json:"gone,omitempty" xml:"gone,omitempty"`
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.

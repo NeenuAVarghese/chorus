@@ -44,7 +44,7 @@ type (
 		swarmTTL time.Duration
 		// streamMaxLen is the maximum number of messages retained per stream.
 		streamMaxLen int
-		// onlineWindow is the inactivity duration after which an agent's registration expires.
+		// onlineWindow is the inactivity duration after which an idle agent is no longer reachable.
 		onlineWindow time.Duration
 		// clock returns the current time; injectable for deterministic tests.
 		clock func() time.Time
@@ -71,8 +71,8 @@ const (
 	defaultSwarmTTL = 24 * time.Hour
 	// defaultStreamMaxLen is the default maximum retained messages per channel or DM stream.
 	defaultStreamMaxLen = 500
-	// defaultOnlineWindow is the default inactivity window after which an agent's
-	// registration and channel subscriptions expire.
+	// defaultOnlineWindow is the default inactivity window after which an
+	// agent is no longer reachable and becomes dormant.
 	defaultOnlineWindow = 5 * time.Minute
 	// healthPingTimeout bounds the Redis ping executed during GET /healthz probes.
 	healthPingTimeout = 500 * time.Millisecond
@@ -147,8 +147,9 @@ func WithStreamMaxLen(maxLen int) Option {
 	}
 }
 
-// WithOnlineWindow configures how long an agent remains registered after its
-// last call, watcher heartbeat, or verified terminal presence check.
+// WithOnlineWindow configures how long an agent remains reachable after its
+// last call, watcher heartbeat, or verified terminal presence check. After
+// that an agent becomes dormant but stays registered and subscribed.
 func WithOnlineWindow(window time.Duration) Option {
 	return func(s *Service) {
 		s.onlineWindow = window
@@ -520,13 +521,13 @@ func (s *Service) openSwarms() []*swarmHandle {
 	return handles
 }
 
-// swarmHasLiveAgent reports whether any of agents is live in swarm name
-// according to the swarm's latest committed state: registered within the
-// online window, or watching on this server. A swarm this server already has
-// open is synced first; any other swarm's state is read through a temporary
-// replicated map that is closed before returning, so a lookup never makes the
-// server keep a swarm open.
-func (s *Service) swarmHasLiveAgent(ctx context.Context, name string, agents []string) (bool, error) {
+// swarmHasRegisteredAgent reports whether any of agents is registered in
+// swarm name according to the swarm's latest committed state (see
+// parseRegisteredRecord). A swarm this server already has open is synced
+// first; any other swarm's state is read through a temporary replicated map
+// that is closed before returning, so a lookup never makes the server keep a
+// swarm open.
+func (s *Service) swarmHasRegisteredAgent(ctx context.Context, name string, agents []string) (bool, error) {
 	s.mu.Lock()
 	sw := s.swarms[name]
 	s.mu.Unlock()
@@ -534,7 +535,7 @@ func (s *Service) swarmHasLiveAgent(ctx context.Context, name string, agents []s
 		if err := sw.state.Sync(ctx); err != nil {
 			return false, fmt.Errorf("sync swarm %q state map: %w", name, err)
 		}
-		return slices.ContainsFunc(agents, sw.isLiveAgent), nil
+		return slices.ContainsFunc(agents, sw.isRegistered), nil
 	}
 	state, err := rmap.Join(ctx, swarmStateMapName(name), s.rdb)
 	if err != nil {
@@ -547,13 +548,18 @@ func (s *Service) swarmHasLiveAgent(ctx context.Context, name string, agents []s
 		if !ok {
 			return false
 		}
-		_, live := parseLiveAgentRecord(now, s.onlineWindow, raw, false)
-		return live
+		model, _ := state.Get(modelMapKey(agent))
+		_, registered := parseRegisteredRecord(now, s.onlineWindow, raw, model, false)
+		return registered
 	}), nil
 }
 
-// checkAgentSwarmAvailable verifies that agent is not currently active in a
-// different swarm and returns the swarmHandle for swarmName.
+// checkAgentSwarmAvailable verifies that agent is not registered in a
+// different swarm and returns the swarmHandle for swarmName. A dormant agent
+// is still registered (see parseRegisteredRecord), so its handle moves to
+// another swarm only after it leaves or the swarm forgets it: a stale client
+// of the earlier session can then never find its calls answered by another
+// swarm while the earlier registration is kept.
 func (s *Service) checkAgentSwarmAvailable(ctx context.Context, agent, swarmName string) (*swarmHandle, error) {
 	boundSwarm, err := agentBinding(ctx, s.rdb, agent)
 	if err != nil {
@@ -567,7 +573,7 @@ func (s *Service) checkAgentSwarmAvailable(ctx context.Context, agent, swarmName
 		if err := other.state.Sync(ctx); err != nil {
 			return nil, fmt.Errorf("sync swarm %q for %q: %w", boundSwarm, agent, err)
 		}
-		if other.isLiveAgent(agent) {
+		if other.isRegistered(agent) {
 			return nil, fmt.Errorf(
 				"%w: agent %q is already registered in swarm %q; choose a distinct handle or leave %q first",
 				errHandleInUse, agent, other.name, other.name,
@@ -589,8 +595,10 @@ func (s *Service) recordAgentSwarm(ctx context.Context, agent, swarmName string)
 	return nil
 }
 
-// resolveAgentSwarm returns the active swarmHandle in which agent is currently
-// registered, or an errInvalidCallerState error when agent is unknown or expired.
+// resolveAgentSwarm returns the swarmHandle in which agent is registered,
+// reachable or dormant, or an errInvalidCallerState error when agent is
+// unknown, left, or was forgotten. A dormant caller is accepted: the call
+// itself resumes it (see swarmHandle.touchAgent).
 func (s *Service) resolveAgentSwarm(ctx context.Context, agent string) (*swarmHandle, error) {
 	bound, err := agentBinding(ctx, s.rdb, agent)
 	if err != nil {
@@ -608,27 +616,27 @@ func (s *Service) resolveAgentSwarm(ctx context.Context, agent string) (*swarmHa
 		if err != nil {
 			return nil, err
 		}
-		if current == bound && sw.isLiveAgent(agent) {
+		if current == bound && sw.isRegistered(agent) {
 			return sw, nil
 		}
-		if live := sw.liveAgents(); len(live) > 0 {
+		if registered := sw.registeredHandles(); len(registered) > 0 {
 			return nil, fmt.Errorf(
-				"%w: unknown or expired agent %q in swarm %q (registered: %s); call join first",
-				errInvalidCallerState, agent, sw.name, formatHandleList(live),
+				"%w: unknown or departed agent %q in swarm %q (registered: %s); call join first",
+				errInvalidCallerState, agent, sw.name, formatHandleList(registered),
 			)
 		}
 		return nil, fmt.Errorf(
-			"%w: unknown or expired agent %q in swarm %q; call join first",
+			"%w: unknown or departed agent %q in swarm %q; call join first",
 			errInvalidCallerState, agent, sw.name,
 		)
 	}
 
 	open := s.openSwarms()
 	if len(open) == 1 {
-		if live := open[0].liveAgents(); len(live) > 0 {
+		if registered := open[0].registeredHandles(); len(registered) > 0 {
 			return nil, fmt.Errorf(
 				"%w: unknown agent %q in swarm %q (registered: %s); call join first or use your joined handle",
-				errInvalidCallerState, agent, open[0].name, formatHandleList(live),
+				errInvalidCallerState, agent, open[0].name, formatHandleList(registered),
 			)
 		}
 	}

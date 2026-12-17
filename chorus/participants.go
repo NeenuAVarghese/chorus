@@ -116,9 +116,10 @@ func (s *Service) registerParticipant(
 // claimParticipant gives handle a live registration in swarm. An active handle
 // retains its swarm and participant kind; a returning agent may still update
 // its model and role. The stored model also owns provenance for messages later
-// sent by the participant. A handle that expired or left gets a fresh
-// registration; the subscriptions and read positions the swarm kept for an
-// expired handle apply again. The caller holds the handle's registration lease.
+// sent by the participant. A dormant agent is still registered and keeps its
+// subscriptions and read positions; its join refreshes the registration. A
+// handle that left, or a person or local service that stopped posting, gets a
+// fresh registration. The caller holds the handle's registration lease.
 func (s *Service) claimParticipant(
 	ctx context.Context, handle, swarm, model string, role *string,
 ) (*swarmHandle, error) {
@@ -130,28 +131,28 @@ func (s *Service) claimParticipant(
 		return nil, fmt.Errorf("sync registration for %q: %w", handle, err)
 	}
 	current, _ := sw.state.Get(modelMapKey(handle))
-	live := sw.isLiveAgent(handle)
-	if live && participantKind(current) != participantKind(model) {
+	registered := sw.isRegistered(handle)
+	if registered && participantKind(current) != participantKind(model) {
 		return nil, fmt.Errorf("%w: %q belongs to a different participant kind in swarm %q", errHandleInUse, handle, swarm)
 	}
 	// Check the terminal's claim before changing the participant's profile.
 	if _, err := s.bindTerminal(ctx, sw.name, handle); err != nil {
 		return nil, err
 	}
-	if !live {
+	if !registered {
 		if _, err := sw.changeWatch(ctx, handle, "forget"); err != nil {
 			return nil, err
 		}
 	}
 	now := s.clock()
 	// A repeat post from the same local sender only refreshes presence.
-	if live && isHTTPParticipant(model) && current == model && role == nil {
+	if registered && isHTTPParticipant(model) && current == model && role == nil {
 		return sw, sw.touchAgent(ctx, handle, now, false)
 	}
 	// A handle that returns as a different kind of participant (an agent
 	// taking a name a person last posted under, or the reverse) starts with
 	// none of the subscriptions and read positions kept for the earlier one.
-	if !live && current != "" && participantKind(current) != participantKind(model) {
+	if !registered && current != "" && participantKind(current) != participantKind(model) {
 		if err := sw.dropMembership(ctx, handle); err != nil {
 			return nil, err
 		}

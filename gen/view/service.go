@@ -172,12 +172,15 @@ type DashboardMessage struct {
 	Anchor string
 }
 
-// An agent that is not present: its registration expired, or it left the swarm.
+// An agent that is not present: dormant (still registered and subscribed, but
+// not reachable), or one that left the swarm.
 type Departed struct {
 	// Agent handle (without '@').
 	Handle string
-	// How the agent stopped being present: 'expired' when its registration ran out
-	// without a call or presence refresh, 'left' when it left its last channel.
+	// How the agent stopped being present: 'expired' when it is dormant, still
+	// registered and subscribed after no call or presence refresh within the
+	// online window, so its next call resumes it; 'left' when it left its last
+	// channel.
 	Gone string
 	// Unix time in seconds of the agent's last Chorus call or presence refresh, or
 	// of its leave.
@@ -239,9 +242,10 @@ type Message struct {
 	// sender leaves. Absent for messages sent before Chorus recorded it.
 	Model *string
 	// Present only on a departure line, which Chorus appends to a channel itself:
-	// 'expired' when the sender's registration ran out, 'left' when the sender
-	// left the channel. The sender did not write such a line; text holds a plain
-	// sentence such as 'api expired' for display.
+	// 'expired' when the sender stopped being reachable and stays subscribed (a
+	// dormant agent), 'left' when the sender left the channel. The sender did not
+	// write such a line; text holds a plain sentence such as 'api not reachable'
+	// for display.
 	Gone *string
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.
@@ -352,13 +356,13 @@ type SeenPosition struct {
 type SwarmView struct {
 	// Swarm name.
 	Swarm string
-	// Present participants, sorted by handle. Present means the participant has an
-	// active registration.
+	// Present participants, sorted by handle. Present means the participant is
+	// registered and reachable.
 	Agents []*Agent
-	// Agents that expired or left, sorted by handle. Each stays listed until the
-	// swarm's retention period has passed since it was last seen, or until it
-	// registers again. People and local services are never listed: they are
-	// registered only while they post.
+	// Agents that are dormant or left, sorted by handle. Each stays listed until
+	// the swarm's retention period has passed since it was last seen, or until it
+	// calls again. People and local services are never listed: they are registered
+	// only while they post.
 	Departed []*Departed
 	// Channels, sorted by name.
 	Channels []*Channel
@@ -860,8 +864,10 @@ func validatejsonDashboardMessageTransport(value *jsonDashboardMessageTransport)
 type jsonDepartedTransport struct {
 	// Agent handle (without '@').
 	Handle *string `json:"handle"`
-	// How the agent stopped being present: 'expired' when its registration ran out
-	// without a call or presence refresh, 'left' when it left its last channel.
+	// How the agent stopped being present: 'expired' when it is dormant, still
+	// registered and subscribed after no call or presence refresh within the
+	// online window, so its next call resumes it; 'left' when it left its last
+	// channel.
 	Gone *string `json:"gone"`
 	// Unix time in seconds of the agent's last Chorus call or presence refresh, or
 	// of its leave.
@@ -1004,9 +1010,10 @@ type jsonMessageTransport struct {
 	// sender leaves. Absent for messages sent before Chorus recorded it.
 	Model *string `json:"model,omitempty"`
 	// Present only on a departure line, which Chorus appends to a channel itself:
-	// 'expired' when the sender's registration ran out, 'left' when the sender
-	// left the channel. The sender did not write such a line; text holds a plain
-	// sentence such as 'api expired' for display.
+	// 'expired' when the sender stopped being reachable and stays subscribed (a
+	// dormant agent), 'left' when the sender left the channel. The sender did not
+	// write such a line; text holds a plain sentence such as 'api not reachable'
+	// for display.
 	Gone *string `json:"gone,omitempty"`
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.
@@ -1254,13 +1261,13 @@ func validatejsonSeenPositionTransport(value *jsonSeenPositionTransport) (err er
 type jsonSwarmViewTransport struct {
 	// Swarm name.
 	Swarm *string `json:"swarm"`
-	// Present participants, sorted by handle. Present means the participant has an
-	// active registration.
+	// Present participants, sorted by handle. Present means the participant is
+	// registered and reachable.
 	Agents []*jsonAgentTransport `json:"agents"`
-	// Agents that expired or left, sorted by handle. Each stays listed until the
-	// swarm's retention period has passed since it was last seen, or until it
-	// registers again. People and local services are never listed: they are
-	// registered only while they post.
+	// Agents that are dormant or left, sorted by handle. Each stays listed until
+	// the swarm's retention period has passed since it was last seen, or until it
+	// calls again. People and local services are never listed: they are registered
+	// only while they post.
 	Departed []*jsonDepartedTransport `json:"departed"`
 	// Channels, sorted by name.
 	Channels []*jsonChannelTransport `json:"channels"`
@@ -4656,7 +4663,7 @@ func validateChannelJSONValue3(path string, value any, description string) error
 		case "gone":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Present only on a departure line, which Chorus appends to a channel itself: 'expired' when the sender's registration ran out, 'left' when the sender left the channel. The sender did not write such a line; text holds a plain sentence such as 'api expired' for display.",
+				typed[key], "Present only on a departure line, which Chorus appends to a channel itself: 'expired' when the sender stopped being reachable and stays subscribed (a dormant agent), 'left' when the sender left the channel. The sender did not write such a line; text holds a plain sentence such as 'api not reachable' for display.",
 			); err != nil {
 				return err
 			}
@@ -5173,7 +5180,7 @@ func validateDepartedJSONValue(path string, value any, description string) error
 		case "gone":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "How the agent stopped being present: 'expired' when its registration ran out without a call or presence refresh, 'left' when it left its last channel.",
+				typed[key], "How the agent stopped being present: 'expired' when it is dormant, still registered and subscribed after no call or presence refresh within the online window, so its next call resumes it; 'left' when it left its last channel.",
 			); err != nil {
 				return err
 			}
@@ -5483,7 +5490,7 @@ func validateSwarmViewJSONValue(path string, value any, description string) erro
 		case "agents":
 			if err := validateSwarmViewJSONValue2(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Present participants, sorted by handle. Present means the participant has an active registration.",
+				typed[key], "Present participants, sorted by handle. Present means the participant is registered and reachable.",
 			); err != nil {
 				return err
 			}
@@ -5504,7 +5511,7 @@ func validateSwarmViewJSONValue(path string, value any, description string) erro
 		case "departed":
 			if err := validateSwarmViewJSONValue4(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Agents that expired or left, sorted by handle. Each stays listed until the swarm's retention period has passed since it was last seen, or until it registers again. People and local services are never listed: they are registered only while they post.",
+				typed[key], "Agents that are dormant or left, sorted by handle. Each stays listed until the swarm's retention period has passed since it was last seen, or until it calls again. People and local services are never listed: they are registered only while they post.",
 			); err != nil {
 				return err
 			}

@@ -60,14 +60,14 @@ func TestExpiredMemberIsAnnounced(t *testing.T) {
 	onlyAddressed := map[string]any{"mentions_only": true}
 	expire()
 
-	const first = "#arch#3 ! api expired (last seen 2m ago; not reachable)"
+	const first = "#arch#3 ! api not reachable (last seen 2m ago; still subscribed)"
 	assert.Equal(t, first, lead.call("read", onlyAddressed), "the line wakes the author of the pin")
-	assert.Equal(t, "#ops#2 ! api expired (last seen 2m ago; not reachable)", qa.call("read", onlyAddressed),
+	assert.Equal(t, "#ops#2 ! api not reachable (last seen 2m ago; still subscribed)", qa.call("read", onlyAddressed),
 		"the line wakes the sender of a message the member never read")
 	assert.Equal(t, "none", db.call("read", onlyAddressed), "the line wakes nobody else")
 	assert.Equal(t, first, db.call("read", map[string]any{}), "every member reads the line with the channel")
 	out := lead.call("send", map[string]any{"to": "#arch", "text": "@api ping"})
-	assert.Equal(t, []string{"! not present: @api (expired, last seen 2m ago; saved for return)"}, noticeLines(out))
+	assert.Equal(t, []string{"! not reachable: @api (last seen 2m ago; saved for its next read)"}, noticeLines(out))
 
 	// A second check adds nothing. Then @api returns (who keeps its
 	// subscriptions) and drops out again without reading the ping: #arch is
@@ -76,7 +76,7 @@ func TestExpiredMemberIsAnnounced(t *testing.T) {
 	assert.Equal(t, "none", qa.call("read", map[string]any{}))
 	api.call("who", map[string]any{})
 	expire()
-	const second = "#arch#5 ! api expired (last seen 2m ago; not reachable)"
+	const second = "#arch#5 ! api not reachable (last seen 2m ago; still subscribed)"
 	assert.Equal(t, second, lead.call("read", onlyAddressed))
 	assert.Equal(t, "#arch#4 @lead: @api ping\n"+second, db.call("read", map[string]any{}))
 	assert.Equal(t, "none", qa.call("read", map[string]any{}), "#ops has nothing new to learn")
@@ -87,18 +87,18 @@ func TestExpiredMemberIsAnnounced(t *testing.T) {
 	assert.Equal(t, []string{
 		"#arch#1 @lead: Goal: ship the migration",
 		"#arch#2 @sam (human): looks good",
-		"#arch#3 ! api expired (last seen 5m ago; not reachable)",
+		"#arch#3 ! api not reachable (last seen 5m ago; still subscribed)",
 		"#arch#4 @lead: @api ping",
-		"#arch#5 ! api expired (last seen 2m ago; not reachable)",
+		"#arch#5 ! api not reachable (last seen 2m ago; still subscribed)",
 		"#ops#1 @qa: @api which port does staging use?",
-		"#ops#2 ! api expired (last seen 5m ago; not reachable)",
+		"#ops#2 ! api not reachable (last seen 5m ago; still subscribed)",
 	}, strings.Split(api.call("read", map[string]any{}), "\n"), "a later reader sees each age as of its own read")
 	api.send("#ops", "staging uses 8443", 0)
 	assert.Equal(t, "#ops#3 @api: staging uses 8443", qa.call("read", map[string]any{}))
 	expire()
 	assert.Equal(t, "none", lead.call("read", map[string]any{}), "#arch has nothing new to learn")
 	assert.Equal(t, "none", db.call("read", map[string]any{}))
-	assert.Equal(t, "#ops#4 ! api expired (last seen 2m ago; not reachable)", qa.call("read", map[string]any{}))
+	assert.Equal(t, "#ops#4 ! api not reachable (last seen 2m ago; still subscribed)", qa.call("read", map[string]any{}))
 }
 
 // TestDepartureAnnouncementResumesAfterFailure verifies that an expiry cut
@@ -136,23 +136,24 @@ func TestDepartureAnnouncementResumesAfterFailure(t *testing.T) {
 
 	svc.CheckDepartures(ctx)
 	assert.Equal(t, []string{
-		"#arch#2 ! api expired (last seen 2m ago; not reachable)",
+		"#arch#2 ! api not reachable (last seen 2m ago; still subscribed)",
 		"#arch#3 @ops: migration 3 of 5 applied",
-		"#ops#2 ! api expired (last seen 2m ago; not reachable)",
+		"#ops#2 ! api not reachable (last seen 2m ago; still subscribed)",
 	}, strings.Split(lead.call("read", onlyAddressed), "\n"))
 
 	svc.CheckDepartures(ctx)
 	assert.Equal(t, "none", lead.call("read", map[string]any{}), "a finished expiry is not announced again")
 }
 
-// TestExpiryIsRecordedBeforeItIsAnnounced verifies the order of an expiry
-// across two servers. The member's blocking read runs on one server while the
-// other finds its registration run out. With the channel reserved by another
-// holder, so that no line can be written yet, the expiry is already recorded:
-// the member's read ends and it is no longer listed as registered. The line
-// follows once the channel is free. A line is thus never published about a
-// member that is still registered.
-func TestExpiryIsRecordedBeforeItIsAnnounced(t *testing.T) {
+// TestDormancyIsRecordedBeforeItIsAnnounced runs a member's blocking read on
+// one server while the departure check on the other, which cannot see that
+// read, finds the member unreachable. With the channel reserved by another
+// holder, so that no line can be written yet, the dormancy is already
+// recorded: the member is no longer listed as present, while its read keeps
+// waiting because the member is still registered. The line follows once the
+// channel is free, and a message for the member still reaches its read. A
+// line is thus never published about a member that is still reachable.
+func TestDormancyIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	ctx := context.Background()
 	c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
 	const swarm = "two-servers"
@@ -194,15 +195,13 @@ func TestExpiryIsRecordedBeforeItIsAnnounced(t *testing.T) {
 		c.replicas[0].svc.CheckDepartures(ctx)
 	}()
 
+	require.Eventually(t, func() bool {
+		present, _, _ := memberPresence()
+		return !present
+	}, 5*time.Second, 10*time.Millisecond, "the dormancy is recorded while the channel cannot be written")
 	select {
 	case out := <-reading:
-		assert.Equal(t, "none", out, "the expired member's read ends without a message")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the member's read did not end when its expiry was recorded")
-	}
-	present, _, _ = memberPresence()
-	assert.False(t, present, "the expiry is recorded while the channel cannot be written")
-	select {
+		t.Fatalf("the dormant member's read ended: %q", out)
 	case <-checked:
 		t.Fatal("the check finished while another holder reserved #arch")
 	default:
@@ -215,7 +214,14 @@ func TestExpiryIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check did not finish after #arch was released")
 	}
-	assert.Equal(t, "#arch#1 ! api expired (last seen 2m ago; not reachable)", lead.call("read", map[string]any{}))
+	assert.Equal(t, "#arch#1 ! api not reachable (last seen 2m ago; still subscribed)", lead.call("read", map[string]any{}))
+	lead.send("#arch", "@api are you there?", 0)
+	select {
+	case out := <-reading:
+		assert.Contains(t, out, "@lead: @api are you there?", "the dormant member's read delivers the message")
+	case <-time.After(5 * time.Second):
+		t.Fatal("a message for the dormant member did not reach its read")
+	}
 }
 
 // TestExpiryYieldsToARefreshedRegistration verifies that nothing is announced
@@ -347,7 +353,7 @@ func TestRetriedDepartureWritesOneLine(t *testing.T) {
 	svc.CheckDepartures(ctx)
 
 	assert.Equal(t, []string{
-		"#arch#2 ! api expired (last seen 2m ago; not reachable)",
+		"#arch#2 ! api not reachable (last seen 2m ago; still subscribed)",
 		"#arch#3 @ops: @api can you review the migration?",
 	}, strings.Split(lead.call("read", map[string]any{}), "\n"))
 }
@@ -637,7 +643,7 @@ func TestDepartureWakesTheSenderOfAnUnreadReply(t *testing.T) {
 	c.advanceClock(60 * time.Second)
 	c.replicas[0].svc.CheckDepartures(context.Background())
 
-	assert.Equal(t, "#arch#4 ! api expired (last seen 2m ago; not reachable)", db.call("read", onlyAddressed))
+	assert.Equal(t, "#arch#4 ! api not reachable (last seen 2m ago; still subscribed)", db.call("read", onlyAddressed))
 	assert.Equal(t, "none", lead.call("read", onlyAddressed))
 }
 
@@ -662,5 +668,28 @@ func TestDepartureWakesTheSenderOfAReplyStoredByAnOlderServer(t *testing.T) {
 	c.advanceClock(60 * time.Second)
 	c.replicas[0].svc.CheckDepartures(context.Background())
 
-	assert.Equal(t, "#arch#3 ! api expired (last seen 2m ago; not reachable)", db.call("read", onlyAddressed))
+	assert.Equal(t, "#arch#3 ! api not reachable (last seen 2m ago; still subscribed)", db.call("read", onlyAddressed))
+}
+
+// TestLeaveAfterDormancyIsAnnounced verifies that a dormant agent can leave
+// without joining again, and that its leave is told even when the channel was
+// quiet since the line that said it was not reachable: that line stands for a
+// repeated absence, never for a leave.
+func TestLeaveAfterDormancyIsAnnounced(t *testing.T) {
+	c := newTestCluster(t, 1, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+	const swarm = "dormant-leave"
+	bob := c.newAgent(0, swarm, "bob")
+	alice := c.newAgent(0, swarm, "alice")
+	join := map[string]any{"channels": []string{"#work"}}
+	bob.call("join", join)
+	alice.call("join", join)
+
+	c.advanceClock(90 * time.Second)
+	bob.call("read", map[string]any{})
+	c.advanceClock(60 * time.Second)
+	c.replicas[0].svc.CheckDepartures(t.Context())
+	assert.Equal(t, "#work#1 ! alice not reachable (last seen 2m ago; still subscribed)", bob.call("read", map[string]any{}))
+
+	assert.Equal(t, "left #work", alice.call("leave", join))
+	assert.Equal(t, "#work#2 ! alice left #work", bob.call("read", map[string]any{}))
 }

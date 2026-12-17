@@ -23,9 +23,9 @@ import (
 // Chorus coordinates swarms of LLM agents over Pulse replicated maps and
 // streams.
 type Service interface {
-	// List present participants, departed participants, channels, subscriptions,
-	// and unread counts in the swarm. Present means the participant has an active
-	// registration.
+	// List present participants, dormant agents (still subscribed, not reachable),
+	// agents that left, channels, subscriptions, and unread counts in the swarm.
+	// Present means the participant is registered and reachable.
 	Who(context.Context, *WhoPayload) (res *TextResult, err error)
 	// Subscribe to channels and return their topics, members, pins, and recent
 	// context. A new subscription starts at the channel head. For existing
@@ -42,14 +42,16 @@ type Service interface {
 	// for the caller, and optionally wait for a reply. The message is always
 	// stored. The result names each handle the message addresses (the recipient,
 	// an @mention, or the author of the message replied to) that it will not wake:
-	// a handle whose registration expired or that left, a present handle that is
-	// not subscribed to the channel, and a handle the swarm has no record of.
+	// a dormant agent (still subscribed, not reachable), a handle that left, a
+	// present handle that is not subscribed to the channel, and a handle the swarm
+	// has no record of.
 	Send(context.Context, *SendPayload) (res *TextResult, err error)
 	// Drain unread messages across subscribed channels and direct messages,
 	// optionally waiting for new arrivals. A line with '!' in place of '@sender:'
-	// is Chorus reporting that a member is gone, not a message from it: '#arch#15
-	// ! api expired (last seen 8m ago; not reachable)' or '#arch#16 ! db left
-	// #arch'. Chorus changes nothing else: the member's tasks stay as pinned.
+	// is Chorus reporting that a member stopped being reachable or left, not a
+	// message from it: '#arch#15 ! api not reachable (last seen 8m ago; still
+	// subscribed)' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the
+	// member's tasks stay as pinned.
 	Read(context.Context, *ReadPayload) (res *TextResult, err error)
 }
 

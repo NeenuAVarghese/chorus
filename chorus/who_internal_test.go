@@ -53,9 +53,10 @@ func TestDirectoryLayout(t *testing.T) {
 		"@db (Database Specialist) [3 unread mentions, oldest 2h ago]",
 		"@lead (Tech Lead)",
 		"human @sam (Reviewer)",
+		"not reachable (still subscribed):",
+		"@qa (QA Engineer) [last seen 8h ago, 6 unread mentions, oldest 7h ago]",
 		"departed:",
 		"@ops [left, last seen 22m ago]",
-		"@qa [expired, last seen 8h ago, 6 unread mentions, oldest 7h ago]",
 		"channels:",
 		"#arch [sub, 1 unread, head #2] - Schema and API contract decisions",
 		"dm: 0 unread",
@@ -64,8 +65,9 @@ func TestDirectoryLayout(t *testing.T) {
 	assert.Equal(t, want, formatDirectory(now, "lead", present, departed, backlogs, nil, snap, subs))
 
 	nobodyGone := formatDirectory(now, "lead", present, nil, backlogs, nil, snap, subs)
-	assert.Equal(t, strings.Replace(want, "departed:\n@ops [left, last seen 22m ago]\n"+
-		"@qa [expired, last seen 8h ago, 6 unread mentions, oldest 7h ago]\n", "", 1), nobodyGone)
+	assert.Equal(t, strings.Replace(want, "not reachable (still subscribed):\n"+
+		"@qa (QA Engineer) [last seen 8h ago, 6 unread mentions, oldest 7h ago]\n"+
+		"departed:\n@ops [left, last seen 22m ago]\n", "", 1), nobodyGone)
 
 	undecoded := map[string]int{"#ops": 2, "#arch": 1}
 	assert.Equal(t, want+

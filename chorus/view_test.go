@@ -316,17 +316,22 @@ func TestLocalMessageRejectsRemotePeer(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.Code)
 }
 
-// TestExpiredProfileCannotRemoveNewBinding verifies that pruning a participant
-// from its previous swarm keeps the binding that other replicas and hc use.
-func TestExpiredProfileCannotRemoveNewBinding(t *testing.T) {
-	cluster := newTestCluster(t, 2, nil)
+// TestForgottenProfileCannotRemoveNewBinding verifies that forgetting a
+// participant in its previous swarm keeps the binding that other replicas and
+// hc use. A server older than dormancy let a handle move to another swarm
+// while the previous swarm still held its record; the binding is written here
+// as that server wrote it.
+func TestForgottenProfileCannotRemoveNewBinding(t *testing.T) {
+	cluster := newTestCluster(t, 2, []chorus.Option{chorus.WithSwarmTTL(time.Hour)})
 	old := cluster.newAgent(0, "old", "moving")
 	old.call("who", map[string]any{})
 	cluster.advanceClock(6 * time.Minute)
-	moved := cluster.newAgent(1, "new", "moving")
-	moved.call("join", map[string]any{"channels": []string{"#work"}})
 	observer := cluster.newAgent(0, "old", "observer")
 	observer.call("who", map[string]any{})
+	require.NoError(t, cluster.rdb.HSet(t.Context(), "chorus:agents", "moving", "new").Err())
+	cluster.advanceClock(2 * time.Hour)
+	observer.call("who", map[string]any{})
+	assert.NotContains(t, observer.call("who", map[string]any{}), "moving", "the old swarm forgot the handle")
 	bound, err := cluster.rdb.HGet(t.Context(), "chorus:agents", "moving").Result()
 	require.NoError(t, err)
 	assert.Equal(t, "new", bound)
@@ -433,10 +438,11 @@ func TestSwarmListAndUnknownSwarm(t *testing.T) {
 	assert.Empty(t, doc.Inboxes)
 }
 
-// TestSwarmListOmitsSwarmsWithoutLiveAgents verifies that GET /swarms leaves
-// out a swarm whose only agent went idle past the online window, while a
-// dashboard that names that swarm directly still gets its history.
-func TestSwarmListOmitsSwarmsWithoutLiveAgents(t *testing.T) {
+// TestSwarmListKeepsSwarmsWithDormantMembers verifies that GET /swarms keeps
+// a swarm whose only agent went idle past the online window, because the
+// dormant agent is still a member with its read position, and leaves it out
+// once that agent leaves.
+func TestSwarmListKeepsSwarmsWithDormantMembers(t *testing.T) {
 	cluster := newTestCluster(t, 1, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
 	idle := cluster.newAgent(0, "idle-swarm", "sleeper")
 	idle.call("join", map[string]any{"channels": []string{"#old"}})
@@ -448,10 +454,15 @@ func TestSwarmListOmitsSwarmsWithoutLiveAgents(t *testing.T) {
 
 	cluster.advanceClock(3 * time.Minute)
 	active.call("who", map[string]any{})
+	assert.Equal(t, []string{"busy-swarm", "idle-swarm"}, listSwarms(t, base))
 
-	assert.Equal(t, []string{"busy-swarm"}, listSwarms(t, base))
 	doc, _ := getView(t, base, "idle-swarm", "", 0, http.StatusOK)
 	require.Len(t, doc.Channels, 1)
+	require.Len(t, doc.Channels[0].Positions, 1, "the dormant member keeps its read position")
+	assert.Equal(t, "sleeper", doc.Channels[0].Positions[0].Handle)
+
+	idle.call("leave", map[string]any{"channels": []string{"#old"}})
+	assert.Equal(t, []string{"busy-swarm"}, listSwarms(t, base))
 }
 
 // TestSwarmListReadsLatestPresenceWithoutKeepingSwarmsOpen verifies that

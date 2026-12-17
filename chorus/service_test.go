@@ -132,7 +132,7 @@ var (
 	dmMsgRegex = regexp.MustCompile(`^@([a-zA-Z0-9_-]+)(?: \(human\))?->me#(\d+)(?:↩#(\d+))?: (.*)$`)
 
 	// departureMsgRegex matches the line Chorus appends when a member is gone:
-	// "#chan#15 ! api expired (last seen 8m ago; not reachable)" and
+	// "#chan#15 ! api not reachable (last seen 8m ago; still subscribed)" and
 	// "#chan#16 ! db left #chan".
 	departureMsgRegex = regexp.MustCompile(`^(#[a-zA-Z0-9_-]+)#(\d+) ! (.*)$`)
 )
@@ -945,51 +945,44 @@ func TestMultiSwarmIsolationAndLiveness(t *testing.T) {
 		t.Fatalf("swarm-beta observed state from swarm-alpha:\n%s", whoBeta)
 	}
 
-	// Advance synthetic clock past onlineWindow (2m) and verify @alpha-lead is
-	// no longer listed as present, and is listed as departed, while its
-	// channel survives both when observed by a peer (swarm-alpha) and when the
-	// expired agent itself calls who (swarm-beta).
+	// Advance synthetic clock past onlineWindow (2m): @alpha-lead stops being
+	// reachable but stays a member. A peer's who lists it as not reachable
+	// while its channel survives, and its own next call, with no join,
+	// resumes it and returns what it missed.
 	c.advanceClock(3 * time.Minute)
-	alphaLead.callExpectingError("send", map[string]any{
-		"to":   "#arch",
-		"text": "stale agent must re-join after expiring",
-	})
 	alphaObserver := c.newAgent(0, "swarm-alpha", "observer")
 	whoAlpha := alphaObserver.call("who", map[string]any{"role": "Observer"})
-	// #arch#2 is the line telling the channel that @alpha-lead expired.
+	// #arch#2 is the line telling the channel that @alpha-lead is not reachable.
 	wantAlpha := "me: @observer (Observer)\n" +
 		"present (registered):\n" +
 		"@observer (Observer) [no chorus watch running]\n" +
+		"not reachable (still subscribed):\n" +
+		"@alpha-lead (Alpha Lead) [last seen 3m ago]\n" +
 		"departed:\n" +
-		"@alpha-lead [expired, last seen 3m ago]\n" +
 		"@alpha-peer [left, last seen 3m ago]\n" +
 		"channels:\n" +
 		"#arch [unsub, head #2] - Alpha Topic\n" +
 		"dm: 0 unread"
 	if whoAlpha != wantAlpha {
-		t.Fatalf("expected the expired registration listed as departed and its channel retained, got:\n%s", whoAlpha)
+		t.Fatalf("expected the dormant member listed as not reachable and its channel retained, got:\n%s", whoAlpha)
 	}
 
-	// If a peer sends a new DM while @alpha-lead is expired, re-joining delivers
-	// only the new DM (#2) without replaying already-read DM #1.
+	// A peer's DM to the dormant @alpha-lead is delivered by its next call,
+	// without replaying already-read DM #1.
 	retained := alphaObserver.call("join", map[string]any{"channels": []string{"#arch"}})
 	if !strings.Contains(retained, "pin #arch#1 @alpha-lead: retained manifest") {
-		t.Fatalf("expected retained pin and history on joining after expiry, got %q", retained)
+		t.Fatalf("expected retained pin and history while the member is not reachable, got %q", retained)
 	}
-	alphaObserver.send("@alpha-lead", "dm 2 while expired", 0)
-	returned := alphaLead.call("join", map[string]any{
-		"channels": []string{"#arch"},
-		"role":     "Alpha Lead",
-	})
+	alphaObserver.send("@alpha-lead", "dm 2 while not reachable", 0)
 	// The channel line tells the returning member what #arch was told about it.
-	wantReturn := "@observer->me#2: dm 2 while expired\n#arch#2 ! alpha-lead expired (last seen 3m ago; not reachable)"
-	if got := strings.Join(joinUnreadLines(t, returned), "\n"); got != wantReturn {
-		t.Fatalf("expected re-joined @alpha-lead to receive only new dm #2 (not already-read dm #1), got %q", got)
-	}
+	wantReturn := "@observer->me#2: dm 2 while not reachable\n" +
+		"#arch#2 ! alpha-lead not reachable (last seen 3m ago; still subscribed)"
+	assert.Equal(t, wantReturn, alphaLead.call("read", map[string]any{}))
 	assert.Equal(t, "none", alphaLead.call("read", map[string]any{}))
+	assert.Contains(t, alphaLead.call("send", map[string]any{"to": "#arch", "text": "back without a join"}), "sent #arch#3")
 
-	// A member whose registration expired keeps its subscriptions and read
-	// positions, so calling who registers @beta-lead again as a member of the
+	// A member that stopped being reachable keeps its subscriptions and
+	// read positions, so its who shows @beta-lead still a member of the
 	// channel it never left.
 	whoBetaExpiredSelf := betaLead.call("who", map[string]any{"role": "Beta Lead"})
 	if !strings.Contains(whoBetaExpiredSelf, "#arch [sub, 0 unread, head #0] - Beta Topic") {

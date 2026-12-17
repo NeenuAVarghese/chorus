@@ -130,7 +130,7 @@ func runStdio(args []string, in io.Reader, out io.Writer) error {
 	fs.IntVar(&cfg.redisDB, "redis-db", 0, "Redis database index for in-process fallback")
 	fs.DurationVar(&cfg.swarmTTL, "swarm-ttl", defaultSwarmTTL, "Sliding TTL for swarm state and streams")
 	fs.IntVar(&cfg.streamMaxLen, "stream-max-len", defaultStreamMaxLen, "Maximum retained messages per channel or DM stream")
-	fs.DurationVar(&cfg.onlineWindow, "online-window", defaultOnlineWindow, "Inactivity window before agent registration expires")
+	fs.DurationVar(&cfg.onlineWindow, "online-window", defaultOnlineWindow, "Inactivity window before an idle agent is no longer reachable")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

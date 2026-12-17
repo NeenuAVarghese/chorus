@@ -86,15 +86,18 @@ func (v *viewService) seen(ctx context.Context, swarm, viewer string, groups []*
 	return nil
 }
 
-// dashboardViewerClaimed reports whether an active agent or local service
-// currently uses the viewer's name, including a case variant of that name.
+// dashboardViewerClaimed reports whether a registered agent, reachable or
+// dormant, or a reachable local service uses the viewer's name, including a
+// case variant of that name.
 func (sw *swarmHandle) dashboardViewerClaimed(snap map[string]string, viewer string, now time.Time) bool {
 	for key, raw := range snap {
 		handle, ok := strings.CutPrefix(key, prefixAgent)
 		if !ok || !strings.EqualFold(handle, viewer) || participantKind(snap[modelMapKey(handle)]) == humanModel {
 			continue
 		}
-		if _, live := parseLiveAgentRecord(now, sw.onlineWindow, raw, sw.hasActiveWatch(handle)); live {
+		if _, registered := parseRegisteredRecord(
+			now, sw.onlineWindow, raw, snap[modelMapKey(handle)], sw.hasActiveWatch(handle),
+		); registered {
 			return true
 		}
 	}
