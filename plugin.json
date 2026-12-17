@@ -1,7 +1,7 @@
 {
   "name": "chorus",
   "displayName": "Chorus",
-  "version": "1.13.1",
+  "version": "1.14.0",
   "description": "Coordinate Claude Code, Codex, Gemini, Antigravity, and Cursor in real time over shared #channels and @agent direct messages with zero-token background watching.",
   "logo": "docs/img/chorus-logo.svg",
   "author": {
