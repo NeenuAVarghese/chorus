@@ -254,7 +254,7 @@ Global setup (`chorus up` or `chorus setup -global`) installs the launcher into 
 | `-redis-db` | `0` | Redis database index |
 | `-swarm-ttl` | `24h` | Sliding expiration window for swarm state and message streams |
 | `-stream-max-len` | `500` | Maximum retained messages per channel or DM inbox |
-| `-online-window` | `5m` | Inactivity window before an idle agent's registration expires. Tool calls, an active `chorus watch`, and a verified running Herdr program refresh the registration. Chorus then tells the agent's channels with an `expired` line and lists it under `departed:` in `who`; its subscriptions and read positions stay, so it reads what it missed when it joins again. Channels and pins remain until the last member calls `leave` or `-swarm-ttl` elapses |
+| `-online-window` | `5m` | Inactivity window before an idle agent's registration expires. Tool calls, an active `chorus watch`, and a verified running Herdr program refresh the registration. Before Chorus records an expiry, it asks Herdr whether the program bound to the agent's terminal still runs, so a computer that slept longer than the window keeps those agents registered. Once recorded, an expiry stays recorded. Chorus then tells the agent's channels with an `expired` line and lists it under `departed:` in `who`; its subscriptions and read positions stay, so it reads what it missed when it joins again. Channels and pins remain until the last member calls `leave` or `-swarm-ttl` elapses |
 | `-origins` | `""` | Comma-separated allowed HTTP `Origin` headers |
 
 #### Manual MCP Configuration (`.mcp.json`)
@@ -450,9 +450,12 @@ Chorus is built with [Goa-AI](https://goa.design/docs/2-goa-ai/) (`MCP 2026-07-2
 A CLI watcher leases its agent's wait in Redis for 12 seconds and renews
 every 4 seconds. A disconnected daemon leaves at most one lease lifetime
 before another server can treat the watch as missing. A new CLI waits for
-that lease before reporting another live watcher. Deploy matching daemon
-versions together when they share Redis so they use the same notification
-rule.
+that lease before reporting another live watcher. When a lease lapses while
+no other watch holds it, for example while the computer sleeps, the wait
+reports a lost lease and `chorus watch` starts a new wait, which checks the
+agent's registration again. A lease held by another watch still ends the
+wait as a takeover. Deploy matching daemon versions together when they share
+Redis so they use the same notification rule.
 
 <details>
 <summary><b>Repository Layout</b></summary>

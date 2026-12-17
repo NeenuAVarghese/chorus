@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	goahttp "goa.design/goa/v3/http"
+	goa "goa.design/goa/v3/pkg"
 )
 
 // TestWatchReplacementOwnsLease proves an old release and a delayed
@@ -90,6 +91,82 @@ func TestWatchReplacementOwnsLease(t *testing.T) {
 
 	c.advanceClock(3 * time.Minute)
 	assert.NotContains(t, leader.call("who", nil), "notified, messages unread")
+}
+
+// TestLostWatchLeaseStartsANewWait models a host that slept longer than the
+// watch lease: Redis dropped the lease while the CLI's request stayed open. The
+// wait reports a lost lease, not a takeover, and refreshes the registration its
+// open request still proves, so the command's next wait succeeds. A lease held
+// by another wait still reports a takeover, and a departure ends the wait
+// without a signal and refuses the next one.
+func TestLostWatchLeaseStartsANewWait(t *testing.T) {
+	c := newTestCluster(t, 1, nil)
+	const swarm, slept, replaced, departed = "watch-lease-lost", "slept", "replaced", "departed"
+	join := map[string]any{"channels": []string{"#work"}}
+	agents := make(map[string]*emulatedAgent)
+	for _, handle := range []string{slept, replaced, departed} {
+		agents[handle] = c.newAgent(0, swarm, handle)
+		agents[handle].call("join", join)
+	}
+	server := c.replicas[0].httpServer
+	address, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	client := genwatchclient.NewClient(address.Scheme, address.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false)
+	ctx := t.Context()
+	leaseKey := func(handle string) string { return "chorus:" + swarm + ":watch:" + handle }
+	owners := make(map[string]string)
+	results := make(map[string]chan error)
+	for _, handle := range []string{slept, replaced, departed} {
+		results[handle] = make(chan error, 1)
+		go func() {
+			_, err := client.Collect()(ctx, &genwatch.CollectPayload{Agent: handle, WaitSec: 30, MentionsOnly: true, Limit: 20})
+			results[handle] <- err
+		}()
+		require.Eventually(t, func() bool {
+			owners[handle], err = c.rdb.HGet(ctx, leaseKey(handle), "owner").Result()
+			return err == nil && owners[handle] != ""
+		}, time.Second, 10*time.Millisecond)
+	}
+
+	// The host sleeps for an hour. Redis drops the lapsed lease on waking.
+	c.advanceClock(time.Hour)
+	require.NoError(t, c.rdb.Del(ctx, leaseKey(slept)).Err())
+	until := time.Now().Add(time.Minute).UnixMilli()
+	require.NoError(t, c.rdb.HSet(ctx, leaseKey(replaced), "owner", "another-wait", "until", until).Err())
+	agents[departed].call("leave", join)
+
+	collected := func(handle string) error {
+		select {
+		case err := <-results[handle]:
+			return err
+		case <-time.After(10 * time.Second): // the wait renews every four seconds
+			t.Fatalf("the wait for %s did not end after its lease changed", handle)
+			return nil
+		}
+	}
+	var serviceErr *goa.ServiceError
+	require.ErrorAs(t, collected(slept), &serviceErr)
+	assert.Equal(t, "watch_lease_lost", serviceErr.Name)
+	assert.True(t, serviceErr.Temporary, "the CLI starts a new wait")
+	require.ErrorAs(t, collected(replaced), &serviceErr)
+	assert.Equal(t, "invalid_caller", serviceErr.Name)
+	assert.Contains(t, serviceErr.Message, "another watch took over")
+	// A leave ends its wait without a signal: quietly when the wait sees the
+	// departure first, or with the refusal its lost lease then meets.
+	if err := collected(departed); err != nil {
+		require.ErrorAs(t, err, &serviceErr)
+		assert.Equal(t, "invalid_caller", serviceErr.Name)
+	}
+
+	// The open request kept the slept agent registered, and its next wait
+	// takes a new lease after the registration is checked again.
+	c.replicas[0].svc.CheckDepartures(ctx)
+	assertStoredRegistration(t, c, swarm, slept, c.currentTime().Unix(), "")
+	_, err = client.Collect()(ctx, &genwatch.CollectPayload{Agent: slept, WaitSec: 1, MentionsOnly: true, Limit: 20})
+	require.NoError(t, err)
+	_, err = client.Collect()(ctx, &genwatch.CollectPayload{Agent: departed, WaitSec: 1, MentionsOnly: true, Limit: 20})
+	require.ErrorAs(t, err, &serviceErr)
+	assert.Equal(t, "invalid_caller", serviceErr.Name, "a departed handle must join again")
 }
 
 // TestReadAndRearmUpdatesReachability proves that an addressed message

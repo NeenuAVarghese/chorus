@@ -1,5 +1,7 @@
 -- Store one renewable CLI wait per agent. A start or close also signals
 -- dashboards that are waiting for the agent's listening status to change.
+-- Renew and close return -1 when no wait holds a live lease (it lapsed or was
+-- removed) and 0 when another wait holds it. Neither takes a lease back.
 local key, events = KEYS[1], KEYS[2]
 local op, lifetime, token = ARGV[1], tonumber(ARGV[2]), ARGV[3]
 local clock = redis.call('TIME')
@@ -25,12 +27,14 @@ if op == 'start' then
     return changed()
 end
 if op == 'renew' then
-    if not watching or owner ~= token then return 0 end
+    if not watching then return -1 end
+    if owner ~= token then return 0 end
     renew()
     return 1
 end
 if op == 'close' then
-    if not watching or owner ~= token then return 0 end
+    if not watching then return -1 end
+    if owner ~= token then return 0 end
     redis.call('DEL', key)
     return changed()
 end

@@ -785,6 +785,8 @@ paths:
                         invalid_caller: The agent is not registered, is not subscribed to the channel, or already has a blocking watch.
 
                         watch_in_use: A blocking wait already owns the agent's watch.
+
+                        watch_lease_lost: The wait's lease lapsed or was removed while no other wait held it, for example while the computer slept. The command starts a new wait, which checks the agent's registration again.
                     content:
                         application/vnd.goa.error:
                             schema:
@@ -805,6 +807,14 @@ paths:
                                         message: parameter 'p' must be an integer
                                         name: watch_in_use
                                         temporary: false
+                                        timeout: false
+                                watch_lease_lost:
+                                    value:
+                                        fault: false
+                                        id: 123abc
+                                        message: parameter 'p' must be an integer
+                                        name: watch_lease_lost
+                                        temporary: true
                                         timeout: false
     /watch/signal/confirm:
         post:

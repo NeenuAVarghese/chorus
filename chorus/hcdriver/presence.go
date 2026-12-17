@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// terminalParticipant names the Chorus identity a terminal's labels carry.
+type terminalParticipant struct{ swarm, handle string }
+
 // refreshRegistrations starts after the first snapshot. Only one pass runs
 // at a time, so checking Redis and Herdr never delays terminal observation.
 func (d *driver) refreshRegistrations(
@@ -28,9 +31,8 @@ func (d *driver) refreshRegistrations(
 	}
 }
 
-// refreshPresentAgents reads the current local terminals. A second live
-// binding for the same handle makes it ambiguous, even if it has no start
-// identity. A bare label never renews a registration.
+// refreshPresentAgents reads the current local terminals and refreshes the
+// registration of each handle that one labeled terminal holds.
 func (d *driver) refreshPresentAgents(ctx context.Context) {
 	listCtx, cancel := context.WithTimeout(ctx, activityTimeout)
 	terms, err := d.bindings.hc.Terminals(listCtx, false)
@@ -39,20 +41,7 @@ func (d *driver) refreshPresentAgents(ctx context.Context) {
 		recordFailure(ctx, "list_registration_terminals", err)
 		return
 	}
-	type participant struct{ swarm, handle string }
-	owners := make(map[participant]Terminal)
-	for _, term := range terms {
-		if !d.tracked(term) {
-			continue
-		}
-		id := participant{swarm: term.Labels[swarmLabel], handle: term.Labels[handleLabel]}
-		if _, duplicate := owners[id]; duplicate {
-			owners[id] = Terminal{}
-			continue
-		}
-		owners[id] = term
-	}
-	for id, term := range owners {
+	for id, term := range d.bindings.labeledOwners(terms) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -64,6 +53,26 @@ func (d *driver) refreshPresentAgents(ctx context.Context) {
 		cancel()
 		recordFailure(ctx, "refresh_terminal_registration", err)
 	}
+}
+
+// VerifyBoundProcess reports whether the one running terminal labeled with
+// swarm and handle still runs the process Chorus bound to it. The departure
+// check calls it before it records that handle's expiry, so a host that slept
+// past the online window keeps the registrations of programs that still run.
+// A handle with no labeled terminal, two labeled terminals, or no recorded
+// process start is not verified. An error means Herdr could not answer.
+func (b *Bindings) VerifyBoundProcess(ctx context.Context, swarm, handle string) (bool, error) {
+	listCtx, cancel := context.WithTimeout(ctx, b.changeTimeout)
+	terms, err := b.hc.Terminals(listCtx, false)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	term := b.labeledOwners(terms)[terminalParticipant{swarm: swarm, handle: handle}]
+	if boundProcessIdentity(term) == "" {
+		return false, nil
+	}
+	return b.VerifyPresence(ctx, swarm, handle, term)
 }
 
 // VerifyPresence rechecks that the same local terminal holds the Chorus
@@ -89,4 +98,24 @@ func (b *Bindings) VerifyPresence(
 	}
 	start := boundProcessIdentity(term)
 	return start != "" && b.processIdentity(boundPID(term)) == start, nil
+}
+
+// labeledOwners maps each swarm and handle to the one running terminal that
+// carries its labels. A second running terminal with the same labels makes the
+// handle ambiguous: it maps to an empty Terminal, even if neither terminal has
+// a recorded process start. A bare label never identifies an owner.
+func (b *Bindings) labeledOwners(terms []Terminal) map[terminalParticipant]Terminal {
+	owners := make(map[terminalParticipant]Terminal)
+	for _, term := range terms {
+		if !b.tracked(term) {
+			continue
+		}
+		id := terminalParticipant{swarm: term.Labels[swarmLabel], handle: term.Labels[handleLabel]}
+		if _, duplicate := owners[id]; duplicate {
+			owners[id] = Terminal{}
+			continue
+		}
+		owners[id] = term
+	}
+	return owners
 }

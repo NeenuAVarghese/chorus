@@ -61,6 +61,7 @@ func EncodeCollectRequest(encoder func(*http.Request) goahttp.Encoder) func(*htt
 //   - "invalid_pattern" (type *goa.ServiceError): http.StatusBadRequest
 //   - "invalid_caller" (type *goa.ServiceError): http.StatusConflict
 //   - "watch_in_use" (type *goa.ServiceError): http.StatusConflict
+//   - "watch_lease_lost" (type *goa.ServiceError): http.StatusConflict
 //   - error: internal error
 func DecodeCollectResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
 	return func(resp *http.Response) (result any, decodeErr error) {
@@ -143,6 +144,20 @@ func DecodeCollectResponse(decoder func(*http.Response) goahttp.Decoder, restore
 					return nil, goahttp.ErrValidationError("watch", "collect", err)
 				}
 				return nil, NewCollectWatchInUse(&body)
+			case "watch_lease_lost":
+				var (
+					body CollectWatchLeaseLostResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("watch", "collect", err)
+				}
+				err = ValidateCollectWatchLeaseLostResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("watch", "collect", err)
+				}
+				return nil, NewCollectWatchLeaseLost(&body)
 			default:
 				body, err := io.ReadAll(resp.Body)
 				if err != nil {

@@ -3,6 +3,7 @@ package chorus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -185,8 +186,8 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	cancel()
 	<-stopped
 
-	// Try refreshing at the service boundary when the bound child exits and
-	// when it comes back too late. The driver can skip these attempts.
+	// Try refreshing at the service boundary while Herdr cannot verify the
+	// bound child. The driver can skip these attempts.
 	lastSeen := c.currentTime().Unix()
 	live.Store(false)
 	c.advanceClock(time.Second)
@@ -196,13 +197,60 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	require.Equal(t, agent, view.Agents[0].Handle, "a recent registration still has time left")
 	assert.Equal(t, lastSeen, view.Agents[0].LastSeen)
 
-	c.advanceClock(2 * time.Second)
+	// A host that sleeps stops the agent and Chorus together. The registration
+	// ran out by the clock while no refresher ran, but the bound child still
+	// runs, so the refresher and the departure check both keep it.
+	live.Store(true)
+	c.advanceClock(time.Hour)
+	require.NoError(t, service.RefreshTerminalRegistration(ctx, swarm, agent, current))
+	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
+	c.advanceClock(time.Hour)
+	service.CheckDepartures(ctx)
+	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
+
+	// Once the child no longer verifies, the departure check records the expiry,
+	// and a later verification does not undo it.
+	expiredAt := c.currentTime().Unix()
+	live.Store(false)
+	c.advanceClock(time.Hour)
+	service.CheckDepartures(ctx)
+	assertStoredRegistration(t, c, swarm, agent, expiredAt, "expired")
 	live.Store(true)
 	require.NoError(t, service.RefreshTerminalRegistration(ctx, swarm, agent, current))
+	service.CheckDepartures(ctx)
+	assertStoredRegistration(t, c, swarm, agent, expiredAt, "expired")
 	view, _ = getView(t, server.URL, swarm, "", 0, http.StatusOK)
 	assert.True(t, slices.ContainsFunc(view.Departed, func(member viewDeparted) bool {
 		return member.Handle == agent && member.Gone == "expired"
-	}), "an expired registration stays expired even when the process can be verified again")
+	}), "a recorded expiry stays recorded even when the process can be verified again")
+
+	// When Herdr cannot answer, the expiry goes ahead rather than keep a
+	// program Chorus could not check.
+	worker.call("join", join)
+	rejoinedAt := c.currentTime().Unix()
+	hc.mu.Lock()
+	hc.unavailable = true
+	hc.mu.Unlock()
+	c.advanceClock(time.Hour)
+	service.CheckDepartures(ctx)
+	assertStoredRegistration(t, c, swarm, agent, rejoinedAt, "expired")
+}
+
+// assertStoredRegistration checks the registration record saved for handle:
+// when it was last seen and whether a departure was recorded ("" while the
+// handle is registered). The view alone cannot tell a recorded expiry from a
+// registration whose time ran out before the departure check judged it.
+func assertStoredRegistration(t *testing.T, c *testCluster, swarm, handle string, lastSeen int64, gone string) {
+	t.Helper()
+	raw, err := c.rdb.HGet(t.Context(), "map:chorus:"+swarm+":state:content", "agent:"+handle).Result()
+	require.NoError(t, err)
+	var record struct {
+		LastSeen int64  `json:"ts"`
+		Gone     string `json:"gone"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &record), raw)
+	assert.Equal(t, lastSeen, record.LastSeen, "last seen")
+	assert.Equal(t, gone, record.Gone, "recorded departure")
 }
 
 // TestAssignedTerminalCanReplaceItsWatch proves a restarted assigned
