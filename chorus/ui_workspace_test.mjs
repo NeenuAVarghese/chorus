@@ -2655,6 +2655,46 @@ test('auto-derives human handle without bottom-left footer, orders oldest-to-new
   assert.notEqual(longA, longB);
 });
 
+test('the person chooser excludes inactive agent names until they are released', async () => {
+  const initialView = {
+    swarm: 'passkey-rollout',
+    agents: [],
+    departed: [
+      { handle: 'Sam', gone: 'expired', last_seen_unix: 100, unread_mentions: 0 },
+      { handle: 'You', gone: 'expired', last_seen_unix: 100, unread_mentions: 0 },
+      { handle: 'person', gone: 'left', last_seen_unix: 100, unread_mentions: 0 },
+    ],
+    channels: [{
+      name: '#passkeys', head_seq: 1, positions: [],
+      messages: [{ seq: 1, sender: 'Sam', human: true, sent_at_ms: 1000, text: 'I approved the previous version.' }],
+    }],
+    inboxes: [],
+  };
+  const h = createWorkspaceHarness({
+    initialView,
+    handle: 'Sam',
+    initialStorage: [['chorus_handle:passkey-rollout', 'sam']],
+  });
+  await h.flush();
+  const { currentUserHandle } = h.window.ChorusUI;
+  assert.equal(currentUserHandle(), 'person', 'skips the saved variants and the reserved default');
+
+  const released = structuredClone(initialView);
+  released.departed[0].gone = 'left';
+  h.pushLiveView(released, '"name-released"');
+  await h.flush();
+  assert.equal(currentUserHandle(), 'sam', 'explicit leave releases the saved name');
+
+  h.pushLiveView(initialView, '"name-reserved"');
+  await h.flush();
+  const textarea = h.byId.get('send-text');
+  textarea.value = 'The next version is ready.';
+  await textarea.dispatch('input');
+  await textarea.dispatch('keydown', { key: 'Enter' });
+  await h.flush();
+  assert.deepEqual(h.posted.map((message) => message.sender), ['person']);
+});
+
 test('smooth scrolling glides on new messages, guards intermediate animation frames, cancels immediately on manual upward input, and re-enables at bottom', async () => {
   const initialView = {
     swarm: 'passkey-rollout',

@@ -332,11 +332,13 @@
     return node;
   }
 
-  // isClaimedByNonHuman reports whether handle is registered to an MCP/service participant in view.
+  // isClaimedByNonHuman excludes names reserved by active or inactive agents
+  // and by registered local services. An explicit leave releases the name.
   function isClaimedByNonHuman(view, handle) {
     if (!view || !handle) return false;
     const lower = handle.toLowerCase();
-    return (view.agents || []).some((a) => a.handle.toLowerCase() === lower && a.model !== "human");
+    return (view.agents || []).some((a) => a.handle.toLowerCase() === lower && a.model !== "human")
+      || (view.departed || []).some((a) => a.gone === "expired" && a.handle.toLowerCase() === lower);
   }
 
   // isValidHumanCandidate reports whether handle is syntactically valid, not the
