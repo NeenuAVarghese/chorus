@@ -991,7 +991,7 @@ func (s *swarmHandle) expire(
 		if _, live := parseLiveAgentRecord(now, s.onlineWindow, raw, s.hasActiveWatch(handle)); live {
 			return nil
 		}
-		if kept, err := s.keepRunningTerminal(ctx, handle, now); err != nil || kept {
+		if kept, err := s.keepRunningTerminal(ctx, handle, now, s.verifyTerminal); err != nil || kept {
 			return err
 		}
 		model, _ := s.state.Get(modelMapKey(handle))

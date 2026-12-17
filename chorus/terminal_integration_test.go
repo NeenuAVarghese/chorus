@@ -97,11 +97,14 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	}
 	var live atomic.Bool
 	live.Store(true)
+	// processStart is the start identity of whichever process holds PID 73.
+	var processStart atomic.Value
+	processStart.Store("agent-start")
 	bindings := hcdriver.NewBindings(hc, "zsh", func(pid int) bool {
 		return pid == shellPID || (pid == 73 && live.Load())
 	}, func(pid int) string {
 		if pid == 73 && live.Load() {
-			return "agent-start"
+			return processStart.Load().(string)
 		}
 		return ""
 	})
@@ -199,8 +202,37 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 
 	// A host that sleeps stops the agent and Chorus together. The registration
 	// ran out by the clock while no refresher ran, but the bound child still
-	// runs, so the refresher and the departure check both keep it.
+	// runs, so its own first request, the refresher and the departure check
+	// all keep it.
 	live.Store(true)
+	c.advanceClock(time.Hour)
+	awake := &genwatch.CollectPayload{Agent: agent, MentionsOnly: true, Limit: 20}
+	expiredCaller := func(err error, msg string) {
+		t.Helper()
+		var serviceErr *goa.ServiceError
+		require.ErrorAs(t, err, &serviceErr, msg)
+		assert.Equal(t, "invalid_caller", serviceErr.Name, msg)
+		assert.Contains(t, serviceErr.Message, "unknown or expired agent", msg)
+	}
+	unclaimed := genwatchclient.NewClient(
+		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
+	)
+	_, err = unclaimed.Collect()(ctx, awake)
+	expiredCaller(err, "a request without its terminal's claim is refused as before")
+	otherClient := *server.Client()
+	otherClient.Transport = claimedTerminalTransport{RoundTripper: otherClient.Transport, address: "t2"}
+	other := genwatchclient.NewClient(
+		base.Scheme, base.Host, &otherClient, goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
+	)
+	_, err = other.Collect()(ctx, awake)
+	expiredCaller(err, "a request from another terminal keeps nothing")
+	processStart.Store("reused-start")
+	_, err = watcher.Collect()(ctx, awake)
+	expiredCaller(err, "another process under the bound PID keeps nothing")
+	processStart.Store("agent-start")
+	_, err = watcher.Collect()(ctx, awake)
+	require.NoError(t, err, "the bound process continues without joining again")
+	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
 	c.advanceClock(time.Hour)
 	require.NoError(t, service.RefreshTerminalRegistration(ctx, swarm, agent, current))
 	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
@@ -224,14 +256,16 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 		return member.Handle == agent && member.Gone == "expired"
 	}), "a recorded expiry stays recorded even when the process can be verified again")
 
-	// When Herdr cannot answer, the expiry goes ahead rather than keep a
-	// program Chorus could not check.
+	// When Herdr cannot answer, the request is refused and the expiry goes
+	// ahead rather than keep a program Chorus could not check.
 	worker.call("join", join)
 	rejoinedAt := c.currentTime().Unix()
 	hc.mu.Lock()
 	hc.unavailable = true
 	hc.mu.Unlock()
 	c.advanceClock(time.Hour)
+	_, err = watcher.Collect()(ctx, awake)
+	expiredCaller(err, "an unverified request after waking is refused as before")
 	service.CheckDepartures(ctx)
 	assertStoredRegistration(t, c, swarm, agent, rejoinedAt, "expired")
 }

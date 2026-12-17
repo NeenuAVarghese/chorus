@@ -62,17 +62,25 @@ func (d *driver) refreshPresentAgents(ctx context.Context) {
 // A handle with no labeled terminal, two labeled terminals, or no recorded
 // process start is not verified. An error means Herdr could not answer.
 func (b *Bindings) VerifyBoundProcess(ctx context.Context, swarm, handle string) (bool, error) {
-	listCtx, cancel := context.WithTimeout(ctx, b.changeTimeout)
-	terms, err := b.hc.Terminals(listCtx, false)
-	cancel()
+	owner, err := b.labeledOwner(ctx, swarm, handle)
 	if err != nil {
 		return false, err
 	}
-	term := b.labeledOwners(terms)[terminalParticipant{swarm: swarm, handle: handle}]
-	if boundProcessIdentity(term) == "" {
-		return false, nil
+	return b.verifyOwner(ctx, swarm, handle, owner)
+}
+
+// VerifyCallingTerminal reports whether address, the terminal a request came
+// from, is the one running terminal labeled for swarm and handle and whether
+// the process Chorus bound to it still runs. Caller resolution calls it when
+// the handle's registration ran out by the clock without a recorded departure,
+// which happens right after the computer wakes. Any other terminal is not
+// verified. An error means Herdr could not answer.
+func (b *Bindings) VerifyCallingTerminal(ctx context.Context, address, swarm, handle string) (bool, error) {
+	owner, err := b.labeledOwner(ctx, swarm, handle)
+	if err != nil || owner.Address != address {
+		return false, err
 	}
-	return b.VerifyPresence(ctx, swarm, handle, term)
+	return b.verifyOwner(ctx, swarm, handle, owner)
 }
 
 // VerifyPresence rechecks that the same local terminal holds the Chorus
@@ -98,6 +106,28 @@ func (b *Bindings) VerifyPresence(
 	}
 	start := boundProcessIdentity(term)
 	return start != "" && b.processIdentity(boundPID(term)) == start, nil
+}
+
+// labeledOwner lists Herdr's terminals and returns the one running terminal
+// labeled for swarm and handle, or an empty Terminal when there is none or more
+// than one (see labeledOwners).
+func (b *Bindings) labeledOwner(ctx context.Context, swarm, handle string) (Terminal, error) {
+	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
+	defer cancel()
+	terms, err := b.hc.Terminals(ctx, false)
+	if err != nil {
+		return Terminal{}, err
+	}
+	return b.labeledOwners(terms)[terminalParticipant{swarm: swarm, handle: handle}], nil
+}
+
+// verifyOwner checks that owner, found by labeledOwner, recorded the start of
+// the process Chorus bound to it and that the same process still runs.
+func (b *Bindings) verifyOwner(ctx context.Context, swarm, handle string, owner Terminal) (bool, error) {
+	if boundProcessIdentity(owner) == "" {
+		return false, nil
+	}
+	return b.VerifyPresence(ctx, swarm, handle, owner)
 }
 
 // labeledOwners maps each swarm and handle to the one running terminal that

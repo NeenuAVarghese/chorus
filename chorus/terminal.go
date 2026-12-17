@@ -127,6 +127,17 @@ func (s *Service) resolveTerminalAgent(
 	}
 	defer release()
 	sw, err := s.resolveMCPAgentSwarm(ctx, handle)
+	if errors.Is(err, errInvalidCallerState) {
+		// Right after the computer wakes, a running agent's request can
+		// arrive before the departure check keeps its registration.
+		kept, keepErr := s.keepRunOutRegistration(ctx, handle)
+		if keepErr != nil {
+			return resolvedTerminalAgent{}, keepErr
+		}
+		if kept {
+			sw, err = s.resolveMCPAgentSwarm(ctx, handle)
+		}
+	}
 	if err != nil {
 		return resolvedTerminalAgent{}, err
 	}
@@ -147,6 +158,26 @@ func (s *Service) resolveTerminalAgent(
 		}
 	}
 	return caller, nil
+}
+
+// keepRunOutRegistration gives a refused request from a terminal the answer
+// the departure check would give, and reports whether it refreshed handle's
+// registration: a registration that ran out by the clock, has no recorded
+// departure, and belongs to the requesting terminal is kept while Herdr
+// verifies the process Chorus bound to that terminal (see keepRunningTerminal).
+// The caller holds the handle's registration lease, and caller resolution has
+// just synchronized the swarm. When Herdr cannot answer, nothing is refreshed
+// and the request keeps its refusal.
+func (s *Service) keepRunOutRegistration(ctx context.Context, handle string) (bool, error) {
+	bound, err := agentBinding(ctx, s.rdb, handle)
+	if err != nil || bound == "" {
+		return false, err
+	}
+	sw, err := s.swarm(ctx, bound)
+	if err != nil {
+		return false, err
+	}
+	return sw.keepRunningTerminal(ctx, handle, s.clock(), s.verifyCallingTerminal)
 }
 
 // retryWatchProgram checks Herdr again on the presence heartbeat. It cannot
@@ -217,6 +248,16 @@ func (s *Service) verifyBoundProcess(ctx context.Context, swarm, handle string) 
 	return verified, err
 }
 
+// verifyCallingTerminal asks Herdr whether the request's terminal is the one
+// labeled for handle and whether the process Chorus bound to it still runs.
+// Herdr failures are recorded on the span and returned.
+func (s *Service) verifyCallingTerminal(ctx context.Context, swarm, handle string) (bool, error) {
+	ctx, span := s.tracer.Start(ctx, "chorus.hc.verify_calling_terminal")
+	verified, err := s.terminalBindings.VerifyCallingTerminal(ctx, requestTerminal(ctx), swarm, handle)
+	finishSpan(span, err)
+	return verified, err
+}
+
 // releaseTerminal cleans up daemon-made bindings after a final departure is
 // saved. The caller still holds the handle lease, so a rejoin has to wait for
 // the cleanup attempt. A Herdr failure cannot undo the departure.
@@ -239,18 +280,23 @@ func finishTerminalClaim(span trace.Span, err error) error {
 	return nil
 }
 
-// keepRunningTerminal refreshes handle's registration instead of recording
-// its expiry while Herdr verifies that the process Chorus bound to its
-// terminal still runs. A host that sleeps stops its agents and this server
-// together, so the time it slept is no evidence that a program left. The
-// caller holds the handle's registration lease with synchronized state. When
-// Herdr cannot answer, the expiry goes ahead, so an unreachable Herdr never
-// keeps a program that ended registered.
-func (s *swarmHandle) keepRunningTerminal(ctx context.Context, handle string, now time.Time) (bool, error) {
+// keepRunningTerminal refreshes handle's registration, which ran out by the
+// clock, while verify confirms through Herdr that the process Chorus bound to
+// the handle's terminal still runs. A host that sleeps stops its agents and
+// this server together, so the time it slept is no evidence that a program
+// left. The departure check passes the swarm's verifyTerminal before it
+// records an expiry; caller resolution passes a check that also requires the
+// request's own terminal. The caller holds the handle's registration lease
+// with synchronized state. When Herdr cannot answer, nothing is kept, so an
+// unreachable Herdr never keeps a program that ended registered.
+func (s *swarmHandle) keepRunningTerminal(
+	ctx context.Context, handle string, now time.Time,
+	verify func(ctx context.Context, swarm, handle string) (bool, error),
+) (bool, error) {
 	if !s.terminalMayKeep(handle) {
 		return false, nil
 	}
-	if verified, err := s.verifyTerminal(ctx, s.name, handle); err != nil || !verified {
+	if verified, err := verify(ctx, s.name, handle); err != nil || !verified {
 		return false, nil
 	}
 	trace.SpanFromContext(ctx).AddEvent("registration kept", trace.WithAttributes(
