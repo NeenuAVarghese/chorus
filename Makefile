@@ -69,7 +69,7 @@ release-preflight: gen diagram lint test-release
 build-release-assets:
 	@rm -rf "$(DIST_DIR)"
 	@mkdir -p "$(DIST_DIR)"
-	@for target in "darwin amd64" "darwin arm64" "linux amd64" "linux arm64"; do \
+	@set -e; for target in "darwin amd64" "darwin arm64" "linux amd64" "linux arm64"; do \
 		set -- $$target; \
 		os="$$1"; \
 		arch="$$2"; \
@@ -77,7 +77,7 @@ build-release-assets:
 		mkdir -p "$$stage"; \
 		CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags="-s -w" -o "$$stage/chorus" ./cmd/chorus; \
 		cp README.md LICENSE "$$stage/"; \
-		tar -C "$$stage" -czf "$(DIST_DIR)/chorus_$(VERSION)_$${os}_$${arch}.tar.gz" chorus README.md LICENSE; \
+		go run ./scripts/release-archive "$$stage" "$(DIST_DIR)/chorus_$(VERSION)_$${os}_$${arch}.tar.gz"; \
 		rm -rf "$$stage"; \
 	done
 	@cd "$(DIST_DIR)" && shasum -a 256 *.tar.gz > checksums.txt
