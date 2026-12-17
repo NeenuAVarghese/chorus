@@ -62,6 +62,10 @@ const TerminalHeader = "Chorus-Terminal"
 // to six digits from its 30-symbol alphabet.
 var localTerminalAddress = regexp.MustCompile(`^t[1-9][0-9bcdfghjkmnpqrstvwxyz]{0,6}$`)
 
+// errReadRegistrationChanged tells a caller to recover unread messages from
+// the session now registered for the handle.
+var errReadRegistrationChanged = errors.New("the original registration ended or changed")
+
 // WithTerminalBindings enables Herdr label management on the running daemon.
 // Services without a driver leave terminal labels under their current owner.
 func WithTerminalBindings(bindings *hcdriver.Bindings) Option {
@@ -343,13 +347,14 @@ func (s *Service) claimedCommit(
 // terminalRegistrationEnded refuses the old request without directing it to
 // read messages from a replacement registration.
 func terminalRegistrationEnded(swarm, handle string) error {
-	return fmt.Errorf("%w: %w: this terminal's registration as %q in swarm %q ended or changed",
-		errReadNotDelivered, errInvalidCallerState, handle, swarm)
+	return fmt.Errorf("%w: %w: %w for %q in swarm %q",
+		errReadNotDelivered, errInvalidCallerState, errReadRegistrationChanged, handle, swarm)
 }
 
-// verifyReadTargets checks that every selected channel is still subscribed and
-// that the saved positions belong to the same stream lifetimes. The caller
-// holds the agent's lease, so leave cannot remove its subscriptions in between.
+// verifyReadTargets checks that every selected stream and starting read
+// position still belongs to the current subscription or inbox. The caller
+// holds the handle lease, so a join or leave cannot change the subscription
+// while these positions are checked and saved.
 func (s *swarmHandle) verifyReadTargets(ctx context.Context, handle string, positions []cursorUpdate) error {
 	subs, _ := s.state.GetValues(subMapKey(handle))
 	for _, position := range positions {
@@ -362,6 +367,11 @@ func (s *swarmHandle) verifyReadTargets(ctx context.Context, handle string, posi
 		}
 		if generation != position.generation {
 			return fmt.Errorf("%w: %s changed while selecting its unread messages", errInvalidCallerState, position.target)
+		}
+		read, _ := s.state.Get(cursorMapKey(handle, position.target))
+		if parseSeq(read) != position.after {
+			return fmt.Errorf("%w: the read position for %s changed. Call read again",
+				errInvalidCallerState, position.target)
 		}
 	}
 	return nil

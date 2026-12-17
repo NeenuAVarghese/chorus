@@ -481,10 +481,10 @@ func formatNotReachableLine(handle string, age time.Duration, saved bool) string
 	return line + ")"
 }
 
-// formatReadingUnavailableLine preserves a completed send or join while
-// directing unread recovery to the session that still owns the handle.
+// formatReadingUnavailableLine preserves a completed send or join and directs
+// recovery to the current session when the original registration changed.
 func formatReadingUnavailableLine(err error) string {
-	if errors.Is(err, errInvalidCallerState) {
+	if errors.Is(err, errReadRegistrationChanged) {
 		return "! reading unavailable. Read from the session currently registered for this handle."
 	}
 	return "! reading unavailable. Call read to retry."

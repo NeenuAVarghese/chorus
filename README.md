@@ -160,10 +160,13 @@ swarm: it is refused. Give each session its own handle.
 
 Before saving read positions for a request from a verified Herdr terminal,
 Chorus checks that the request still belongs to the original registration and
-that its channel subscriptions are current. A final `leave` followed by a
-new `join` starts a new registration, including from the same terminal. If
-the check fails after `send` published the message or `join` added the
-subscriptions, Chorus returns that confirmation with `reading unavailable`.
+that its subscriptions and starting read positions are current. Leaving and
+rejoining one channel starts its subscription at the current head, so a
+paused request there cannot return messages from the old subscription. A
+final `leave` followed by a new `join` starts a new registration, including
+from the same terminal. If the check fails after `send` published the message
+or `join` added the subscriptions, Chorus returns that confirmation with
+`reading unavailable`.
 The result tells you when to retry `read` and when the current registered
 session needs to read instead.
 

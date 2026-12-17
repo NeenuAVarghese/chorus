@@ -96,6 +96,72 @@ func TestClaimedReadChecksCurrentSubscription(t *testing.T) {
 	assert.Contains(t, claimant.call("who", map[string]any{}), "#stay [sub")
 }
 
+// TestClaimedReadDiscardsSelectionAfterRejoin keeps the registration and the
+// channel stream alive while a fresh subscription starts at the current head.
+func TestClaimedReadDiscardsSelectionAfterRejoin(t *testing.T) {
+	const swarm = "read-after-channel-rejoin"
+	c, _, claimant, peer := terminalReadCluster(t, swarm)
+	claimant.call("join", map[string]any{"channels": []string{"#stay"}})
+	peer.call("join", map[string]any{"channels": []string{"#work"}})
+	peer.send("#work", "Unread before leaving", 0)
+	api := c.newAgent(1, swarm, "api")
+
+	beforeNextRedisCommand(c, "pulse:stream:chorus:"+swarm+":chan:work:lifecycle", func() {
+		api.call("leave", map[string]any{"channels": []string{"#work"}})
+		joined := api.call("join", map[string]any{"channels": []string{"#work"}, "tail": 0})
+		assert.NotContains(t, joined, "Unread before leaving")
+	})
+	claimant.callExpectingError("read", map[string]any{"from": "#work"})
+	peer.send("#work", "Unread after rejoining", 0)
+	read := claimant.call("read", map[string]any{"from": "#work"})
+	assert.Contains(t, read, "Unread after rejoining")
+	assert.NotContains(t, read, "Unread before leaving")
+}
+
+// TestClaimedReadChecksPositionAfterOrdinaryRead pauses a claimed request
+// while an ordinary read consumes just its first message. The earlier
+// selection cannot redeliver that message or consume the remainder.
+func TestClaimedReadChecksPositionAfterOrdinaryRead(t *testing.T) {
+	for _, tool := range []string{"read", "join", "send"} {
+		t.Run(tool, func(t *testing.T) {
+			const swarm = "read-position-changed"
+			c, _, claimant, peer := terminalReadCluster(t, swarm)
+			api := c.newAgent(1, swarm, "api")
+			raceRead := func() {
+				peer.send("@api", "Read by the other request", 0)
+				peer.send("@api", "Unread after the other request", 0)
+				beforeNextRedisCommand(c, "pulse:stream:chorus:"+swarm+":dm:api:lifecycle", func() {
+					ordinary := api.call("read", map[string]any{"limit": 1})
+					assert.Contains(t, ordinary, "Read by the other request")
+					assert.NotContains(t, ordinary, "Unread after the other request")
+				})
+			}
+			var receipt string
+			switch tool {
+			case "read":
+				raceRead()
+				claimant.callExpectingError("read", map[string]any{})
+			case "join":
+				raceRead()
+				receipt = claimant.call("join", map[string]any{"channels": []string{"#joined"}})
+				assert.Contains(t, receipt, "joined #joined")
+			case "send":
+				beforeNextRedisCommand(c, "head:#work", raceRead)
+				receipt = claimant.call("send", map[string]any{"to": "#work", "text": "Send once"})
+				assert.Contains(t, receipt, "sent #work#1")
+			}
+			if tool != "read" {
+				assert.Contains(t, receipt, "reading unavailable. Call read to retry.")
+				assert.NotContains(t, receipt, "Read by the other request")
+				assert.NotContains(t, receipt, "Unread after the other request")
+			}
+			read := claimant.call("read", map[string]any{})
+			assert.Contains(t, read, "Unread after the other request")
+			assert.NotContains(t, read, "Read by the other request")
+		})
+	}
+}
+
 // TestClaimedJoinKeepsItsReceiptWhenReadingIsUnavailable verifies that a
 // successful subscription is reported even if Herdr cannot verify the later
 // unread delivery. An ordinary read still receives the waiting message.
