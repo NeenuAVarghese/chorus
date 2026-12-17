@@ -146,8 +146,8 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 		"#arch#4 @lead: @ops @infra @ghost @db @API @sam @all @lead status? mail user@api.com",
 		"#arch#5↩#2 @lead: any update on the draft?",
 		"#arch#6 @lead: merging at noon",
-		"#arch#7 ! api not reachable (last seen 4m ago; still subscribed)",
-		"#arch#8 ! qa not reachable (last seen 4m ago; still subscribed)",
+		"#arch#7 ! api became unreachable",
+		"#arch#8 ! qa became unreachable",
 		"#arch#9 @lead: @api still there?",
 	}, joinUnreadLines(t, rejoined))
 	assert.Equal(t, "none", api.call("read", map[string]any{}))

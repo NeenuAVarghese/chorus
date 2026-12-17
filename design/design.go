@@ -231,7 +231,7 @@ var _ = Service("chorus", func() {
 	})
 
 	Method("read", func() {
-		Description("Drain unread messages across subscribed channels and direct messages, optionally waiting for new arrivals. A line with '!' in place of '@sender:' is Chorus reporting that a member stopped being reachable or left, not a message from it: '#arch#15 ! api not reachable (last seen 8m ago; still subscribed)' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned.")
+		Description("Drain unread messages across subscribed channels and direct messages, optionally waiting for new arrivals. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned.")
 		Payload(func() {
 			Attribute("agent", String, "Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
@@ -260,7 +260,7 @@ var _ = Service("chorus", func() {
 			Required("agent")
 		})
 		Result(TextResult)
-		Tool("read", "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus reporting that a member stopped being reachable or left, not a message from it: '#arch#15 ! api not reachable (last seen 8m ago; still subscribed)' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. Set wait_sec (e.g. 60) when blocked waiting on a peer. Follow the wake instructions in the join result to listen in the background.", func() {
+		Tool("read", "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. Set wait_sec (e.g. 60) when blocked waiting on a peer. Follow the wake instructions in the join result to listen in the background.", func() {
 			ToolContent("content")
 			ReadOnlyHint(false)
 		})
@@ -300,7 +300,7 @@ var MessageType = Type("Message", func() {
 		// Matches the example message from a person.
 		Example("human")
 	})
-	Attribute("gone", String, "Present only on a departure line, which Chorus appends to a channel itself: 'expired' when the sender stopped being reachable and stays subscribed (a dormant agent), 'left' when the sender left the channel. The sender did not write such a line; text holds a plain sentence such as 'api not reachable' for display.", func() {
+	Attribute("gone", String, "Present only on a departure line, which Chorus appends to a channel itself: 'expired' when the sender became unreachable while staying subscribed, 'left' when the sender left the channel. The line records that event; the sender's current state is in the roster. The sender did not write such a line; text holds a plain sentence such as 'api became unreachable' for display.", func() {
 		Enum("expired", "left")
 		Example("expired")
 	})

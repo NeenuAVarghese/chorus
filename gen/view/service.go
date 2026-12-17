@@ -242,10 +242,11 @@ type Message struct {
 	// sender leaves. Absent for messages sent before Chorus recorded it.
 	Model *string
 	// Present only on a departure line, which Chorus appends to a channel itself:
-	// 'expired' when the sender stopped being reachable and stays subscribed (a
-	// dormant agent), 'left' when the sender left the channel. The sender did not
-	// write such a line; text holds a plain sentence such as 'api not reachable'
-	// for display.
+	// 'expired' when the sender became unreachable while staying subscribed,
+	// 'left' when the sender left the channel. The line records that event; the
+	// sender's current state is in the roster. The sender did not write such a
+	// line; text holds a plain sentence such as 'api became unreachable' for
+	// display.
 	Gone *string
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.
@@ -1010,10 +1011,11 @@ type jsonMessageTransport struct {
 	// sender leaves. Absent for messages sent before Chorus recorded it.
 	Model *string `json:"model,omitempty"`
 	// Present only on a departure line, which Chorus appends to a channel itself:
-	// 'expired' when the sender stopped being reachable and stays subscribed (a
-	// dormant agent), 'left' when the sender left the channel. The sender did not
-	// write such a line; text holds a plain sentence such as 'api not reachable'
-	// for display.
+	// 'expired' when the sender became unreachable while staying subscribed,
+	// 'left' when the sender left the channel. The line records that event; the
+	// sender's current state is in the roster. The sender did not write such a
+	// line; text holds a plain sentence such as 'api became unreachable' for
+	// display.
 	Gone *string `json:"gone,omitempty"`
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.
@@ -4663,7 +4665,7 @@ func validateChannelJSONValue3(path string, value any, description string) error
 		case "gone":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Present only on a departure line, which Chorus appends to a channel itself: 'expired' when the sender stopped being reachable and stays subscribed (a dormant agent), 'left' when the sender left the channel. The sender did not write such a line; text holds a plain sentence such as 'api not reachable' for display.",
+				typed[key], "Present only on a departure line, which Chorus appends to a channel itself: 'expired' when the sender became unreachable while staying subscribed, 'left' when the sender left the channel. The line records that event; the sender's current state is in the roster. The sender did not write such a line; text holds a plain sentence such as 'api became unreachable' for display.",
 			); err != nil {
 				return err
 			}

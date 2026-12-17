@@ -58,11 +58,12 @@ type (
 		// replies published before this field was recorded.
 		ReplyToSender string `json:"reply_to_sender,omitempty"`
 		// Gone is goneExpired or goneLeft on a departure line: the message
-		// Chorus itself appends to a channel when Sender stopped being
-		// reachable while staying subscribed, or left the channel. It is
-		// empty on every message a participant sent. Text then holds the
-		// plain sentence ("api not reachable", "db left #arch") for readers
-		// that know nothing about this field.
+		// Chorus itself appends to a channel when Sender became unreachable
+		// while staying subscribed, or left the channel. The line records
+		// that event; it says nothing about Sender's state when it is read.
+		// It is empty on every message a participant sent. Text then holds
+		// the plain sentence ("api became unreachable", "db left #arch") for
+		// readers that know nothing about this field.
 		Gone string `json:"gone,omitempty"`
 		// LastSeenUnix is, on a departure line, the Unix time in seconds of
 		// the departed handle's last call. Readers render it as an age.
@@ -361,21 +362,20 @@ func formatChannelMembers(
 //   - Channel reply:   "#arch#16↩#15 @api: regenerating models"
 //   - Direct message:  "@lead->me#3: check the auth test"
 //   - Direct reply:    "@lead->me#3↩#2: sounds good"
-//   - Unreachable:     "#arch#17 ! api not reachable (last seen 8m ago; still subscribed)"
+//   - Unreachable:     "#arch#17 ! api became unreachable"
 //   - Leave:           "#arch#18 ! db left #arch"
 //
 // The last two are departure lines, which Chorus appends itself. "!" in place
 // of "@sender:" marks them as a notice from Chorus rather than something the
-// member said. The age of an unreachable member is computed from now, the
-// time of the read, and the line is worded from its handle, so a line stored
-// by an older server, whose text says "api expired", reads the same way.
+// member said. Each records an event in the channel's history; who and the
+// send result report a member's current state. An unreachable line is worded
+// from its handle, so a line stored by an older server, whose text says "api
+// expired", reads the same way.
 func formatMessageLine(now time.Time, target string, msg messageEvent) string {
 	var b strings.Builder
 	if msg.Gone != "" {
 		if msg.Gone == goneExpired {
-			age := now.Sub(time.Unix(msg.LastSeenUnix, 0))
-			fmt.Fprintf(&b, "%s#%d ! %s (last seen %s ago; still subscribed)",
-				target, msg.Seq, formatDepartureText(msg.Sender, msg.Gone, target), formatAge(age))
+			fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, formatDepartureText(msg.Sender, msg.Gone, target))
 			return b.String()
 		}
 		fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, msg.Text)
@@ -415,15 +415,16 @@ func formatMessageLine(now time.Time, target string, msg messageEvent) string {
 }
 
 // formatDepartureText returns the plain sentence stored as the text of a
-// departure line: "api not reachable" when handle stopped being reachable
-// while staying subscribed, or "db left #arch" when handle left channel. The
+// departure line: "api became unreachable" when handle stopped being
+// reachable while staying subscribed, or "db left #arch" when handle left
+// channel. The
 // handle carries no "@" so the line never counts as a mention of the member
 // it is about.
 func formatDepartureText(handle, gone, channel string) string {
 	if gone == goneLeft {
 		return handle + " left " + channel
 	}
-	return handle + " not reachable"
+	return handle + " became unreachable"
 }
 
 // formatSendOutput formats the acknowledgement for a sent message, followed by

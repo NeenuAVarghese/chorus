@@ -132,7 +132,7 @@ var (
 	dmMsgRegex = regexp.MustCompile(`^@([a-zA-Z0-9_-]+)(?: \(human\))?->me#(\d+)(?:↩#(\d+))?: (.*)$`)
 
 	// departureMsgRegex matches the line Chorus appends when a member is gone:
-	// "#chan#15 ! api not reachable (last seen 8m ago; still subscribed)" and
+	// "#chan#15 ! api became unreachable" and
 	// "#chan#16 ! db left #chan".
 	departureMsgRegex = regexp.MustCompile(`^(#[a-zA-Z0-9_-]+)#(\d+) ! (.*)$`)
 )
@@ -976,7 +976,7 @@ func TestMultiSwarmIsolationAndLiveness(t *testing.T) {
 	alphaObserver.send("@alpha-lead", "dm 2 while not reachable", 0)
 	// The channel line tells the returning member what #arch was told about it.
 	wantReturn := "@observer->me#2: dm 2 while not reachable\n" +
-		"#arch#2 ! alpha-lead not reachable (last seen 3m ago; still subscribed)"
+		"#arch#2 ! alpha-lead became unreachable"
 	assert.Equal(t, wantReturn, alphaLead.call("read", map[string]any{}))
 	assert.Equal(t, "none", alphaLead.call("read", map[string]any{}))
 	assert.Contains(t, alphaLead.call("send", map[string]any{"to": "#arch", "text": "back without a join"}), "sent #arch#3")

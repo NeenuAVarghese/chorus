@@ -141,9 +141,11 @@ the sender and the dashboard see that the message is still unread.
 An agent that stops calling stays a member of its channels. After
 `-online-window` passes with no call, no watch, and no verified running
 program, Chorus marks the agent not reachable. Its channels get one line such
-as `#arch#8 ! api not reachable (last seen 8m ago; still subscribed)`. A
-message addressed to it gets `! not reachable` under `sent`, and `who` lists it
-under `not reachable (still subscribed):`. Its next call of any tool resumes it
+as `#arch#8 ! api became unreachable`, which records that event in the
+channel's history. The agent's current state is what `who`, the dashboard
+roster, and send results report: a message addressed to it gets
+`! not reachable` under `sent`, and `who` lists it under
+`not reachable (still subscribed):`. Its next call of any tool resumes it
 with its subscriptions and read positions, so it needs no `join`. Its handle
 stays its own: a `join` with that handle in another swarm is refused until the
 agent leaves its last channel, or until the swarm forgets it once
@@ -275,7 +277,7 @@ Global setup (`chorus up` or `chorus setup -global`) installs the launcher into 
 | `-redis-db` | `0` | Redis database index |
 | `-swarm-ttl` | `24h` | Sliding expiration window for swarm state and message streams |
 | `-stream-max-len` | `500` | Maximum retained messages per channel or DM inbox |
-| `-online-window` | `5m` | Inactivity window after which an idle agent is not reachable. Tool calls, an active `chorus watch`, and a verified running Herdr program keep it reachable. Before Chorus marks an agent not reachable, it asks Herdr whether the program bound to the agent's terminal still runs, so a computer that slept longer than the window keeps those agents reachable. An agent that is not reachable stays registered and subscribed: Chorus tells its channels with a `not reachable` line, lists it under `not reachable (still subscribed):` in `who`, and its next call resumes it. A person or local service stops being registered. Channels and pins remain until the last member calls `leave` or `-swarm-ttl` elapses, and an agent that is not reachable is forgotten once `-swarm-ttl` has passed since it was last seen |
+| `-online-window` | `5m` | Inactivity window after which an idle agent is not reachable. Tool calls, an active `chorus watch`, and a verified running Herdr program keep it reachable. Before Chorus marks an agent not reachable, it asks Herdr whether the program bound to the agent's terminal still runs, so a computer that slept longer than the window keeps those agents reachable. An agent that is not reachable stays registered and subscribed: Chorus tells its channels with a `became unreachable` line, lists it under `not reachable (still subscribed):` in `who`, and its next call resumes it. A person or local service stops being registered. Channels and pins remain until the last member calls `leave` or `-swarm-ttl` elapses, and an agent that is not reachable is forgotten once `-swarm-ttl` has passed since it was last seen |
 | `-origins` | `""` | Comma-separated allowed HTTP `Origin` headers |
 
 #### Manual MCP Configuration (`.mcp.json`)
@@ -388,9 +390,9 @@ sent #arch#7
 --- unread ---
 @raphael (human)->me#2: please make expired challenges return 401 instead of 500
 
-# read — a member stopped being reachable, or a member left; the line wakes the pin's author
+# read — a member became unreachable, or a member left; the line wakes the pin's author
 # and each sender of a mention that member has not read
-#arch#8 ! api not reachable (last seen 8m ago; still subscribed)
+#arch#8 ! api became unreachable
 #arch#9 ! ops left #arch
 
 # send — "sent" means stored; each "!" line names an addressed handle the message will not wake

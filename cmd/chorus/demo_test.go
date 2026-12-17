@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"sync/atomic"
 	"testing"
@@ -86,6 +87,22 @@ func TestRunDemoSeedsSwarmAndOpensDashboard(t *testing.T) {
 	require.NoError(t, runDemo([]string{"-addr", listenAddr, "-swarm", "demo", "-no-open"}, &bytes.Buffer{}, openStub))
 	assertSeededDemo(t, srv.URL)
 
+	// A member that is not part of the demo keeps #passkeys: once it and the
+	// demo agents are dormant, a replay keeps that channel and its posts
+	// rather than posting them a second time.
+	serverURL, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	_, err = callMCPTool(context.Background(), serverURL, "join", map[string]any{
+		"agent": "lurker", "swarm": "demo", "channels": []string{"#passkeys"}, "model": "GPT-6.1-Sol",
+	}, demoToolTimeout)
+	require.NoError(t, err)
+	seconds.Add(2 * 60)
+	require.NoError(t, runDemo([]string{"-addr", listenAddr, "-swarm", "demo", "-no-open"}, &bytes.Buffer{}, openStub))
+	posts, lefts, lurking := demoPasskeysPosts(t, srv.URL)
+	assert.Equal(t, 7, posts, "the replay adds no post twice")
+	assert.Zero(t, lefts, "the demo agents stay in a channel another member shares")
+	assert.True(t, lurking, "the other member keeps its subscription")
+
 	// Validation, non-loopback, and offline-server error cases.
 	var errOut bytes.Buffer
 	err = runDemo([]string{"-swarm", "../bad"}, &errOut, openStub)
@@ -160,4 +177,44 @@ func assertSeededDemo(t *testing.T, base string) {
 		}
 	}
 
+}
+
+// demoPasskeysPosts returns how many posts participants wrote in the demo's
+// #passkeys channel, leaving out Chorus's departure lines, how many lines say
+// a member left it, and whether "lurker" is still subscribed to it.
+func demoPasskeysPosts(t *testing.T, base string) (posts, lefts int, lurking bool) {
+	t.Helper()
+	resp, err := http.Get(base + "/swarms/demo/view")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var view struct {
+		Channels []struct {
+			Name      string `json:"name"`
+			Positions []struct {
+				Handle string `json:"handle"`
+			} `json:"positions"`
+			Messages []struct {
+				Gone string `json:"gone"`
+			} `json:"messages"`
+		} `json:"channels"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&view))
+	for _, ch := range view.Channels {
+		if ch.Name != "#passkeys" {
+			continue
+		}
+		for _, msg := range ch.Messages {
+			switch msg.Gone {
+			case "":
+				posts++
+			case "left":
+				lefts++
+			}
+		}
+		for _, pos := range ch.Positions {
+			lurking = lurking || pos.Handle == "lurker"
+		}
+	}
+	return posts, lefts, lurking
 }

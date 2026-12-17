@@ -61,9 +61,9 @@ func TestExpiredMemberIsAnnounced(t *testing.T) {
 	onlyAddressed := map[string]any{"mentions_only": true}
 	expire()
 
-	const first = "#arch#3 ! api not reachable (last seen 2m ago; still subscribed)"
+	const first = "#arch#3 ! api became unreachable"
 	assert.Equal(t, first, lead.call("read", onlyAddressed), "the line wakes the author of the pin")
-	assert.Equal(t, "#ops#2 ! api not reachable (last seen 2m ago; still subscribed)", qa.call("read", onlyAddressed),
+	assert.Equal(t, "#ops#2 ! api became unreachable", qa.call("read", onlyAddressed),
 		"the line wakes the sender of a message the member never read")
 	assert.Equal(t, "none", db.call("read", onlyAddressed), "the line wakes nobody else")
 	assert.Equal(t, first, db.call("read", map[string]any{}), "every member reads the line with the channel")
@@ -77,7 +77,7 @@ func TestExpiredMemberIsAnnounced(t *testing.T) {
 	assert.Equal(t, "none", qa.call("read", map[string]any{}))
 	api.call("who", map[string]any{})
 	expire()
-	const second = "#arch#5 ! api not reachable (last seen 2m ago; still subscribed)"
+	const second = "#arch#5 ! api became unreachable"
 	assert.Equal(t, second, lead.call("read", onlyAddressed))
 	assert.Equal(t, "#arch#4 @lead: @api ping\n"+second, db.call("read", map[string]any{}))
 	assert.Equal(t, "none", qa.call("read", map[string]any{}), "#ops has nothing new to learn")
@@ -88,18 +88,18 @@ func TestExpiredMemberIsAnnounced(t *testing.T) {
 	assert.Equal(t, []string{
 		"#arch#1 @lead: Goal: ship the migration",
 		"#arch#2 @sam (human): looks good",
-		"#arch#3 ! api not reachable (last seen 5m ago; still subscribed)",
+		"#arch#3 ! api became unreachable",
 		"#arch#4 @lead: @api ping",
-		"#arch#5 ! api not reachable (last seen 2m ago; still subscribed)",
+		"#arch#5 ! api became unreachable",
 		"#ops#1 @qa: @api which port does staging use?",
-		"#ops#2 ! api not reachable (last seen 5m ago; still subscribed)",
+		"#ops#2 ! api became unreachable",
 	}, strings.Split(api.call("read", map[string]any{}), "\n"), "a later reader sees each age as of its own read")
 	api.send("#ops", "staging uses 8443", 0)
 	assert.Equal(t, "#ops#3 @api: staging uses 8443", qa.call("read", map[string]any{}))
 	expire()
 	assert.Equal(t, "none", lead.call("read", map[string]any{}), "#arch has nothing new to learn")
 	assert.Equal(t, "none", db.call("read", map[string]any{}))
-	assert.Equal(t, "#ops#4 ! api not reachable (last seen 2m ago; still subscribed)", qa.call("read", map[string]any{}))
+	assert.Equal(t, "#ops#4 ! api became unreachable", qa.call("read", map[string]any{}))
 }
 
 // TestDepartureAnnouncementResumesAfterFailure verifies that an expiry cut
@@ -137,9 +137,9 @@ func TestDepartureAnnouncementResumesAfterFailure(t *testing.T) {
 
 	svc.CheckDepartures(ctx)
 	assert.Equal(t, []string{
-		"#arch#2 ! api not reachable (last seen 2m ago; still subscribed)",
+		"#arch#2 ! api became unreachable",
 		"#arch#3 @ops: migration 3 of 5 applied",
-		"#ops#2 ! api not reachable (last seen 2m ago; still subscribed)",
+		"#ops#2 ! api became unreachable",
 	}, strings.Split(lead.call("read", onlyAddressed), "\n"))
 
 	svc.CheckDepartures(ctx)
@@ -215,7 +215,7 @@ func TestDormancyIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check did not finish after #arch was released")
 	}
-	const line = "#arch#1 ! api not reachable (last seen 2m ago; still subscribed)"
+	const line = "#arch#1 ! api became unreachable"
 	assert.Equal(t, line, lead.call("read", map[string]any{}))
 	select {
 	case out := <-reading:
@@ -225,52 +225,81 @@ func TestDormancyIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	}
 }
 
-// TestResumedAgentIsNotAnnounced runs the departure check on one server while
-// the agent it finds unreachable calls again through the other, after the
-// dormancy is recorded but before the channel can be told. The agent's call
-// resumes it, so the channel gets no line saying it is not reachable.
-func TestResumedAgentIsNotAnnounced(t *testing.T) {
-	ctx := context.Background()
-	c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
-	const swarm = "resumed-before-line"
-	lead := c.newAgent(0, swarm, "lead")
-	api := c.newAgent(1, swarm, "api")
-	lead.call("join", map[string]any{"channels": []string{"#arch"}})
-	api.call("join", map[string]any{"channels": []string{"#arch"}})
-	present := func() bool {
-		doc, _ := getView(t, c.replicas[1].httpServer.URL, swarm, "", 0, http.StatusOK)
-		for _, a := range doc.Agents {
-			if a.Handle == "api" {
-				return true
+// TestDormancyNoticeFollowsTheDecision runs a dormant agent's call against
+// the departure check that tells its channel, in both orders. The check
+// records the dormancy first, then decides under the channel's lease whether
+// the dormancy still stands. A call that resumes the agent before that
+// decision leaves the channel without a line. A call after it does not
+// retract the line, which records an event, while the roster shows the agent
+// present again.
+func TestDormancyNoticeFollowsTheDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		beforeDecided bool
+	}{
+		{name: "resumed before the decision", beforeDecided: true},
+		{name: "resumed after the decision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+			const swarm = "dormancy-notice"
+			lead := c.newAgent(0, swarm, "lead")
+			api := c.newAgent(1, swarm, "api")
+			lead.call("join", map[string]any{"channels": []string{"#arch"}})
+			api.call("join", map[string]any{"channels": []string{"#arch"}})
+			present := func() bool {
+				doc, _ := getView(t, c.replicas[1].httpServer.URL, swarm, "", 0, http.StatusOK)
+				for _, a := range doc.Agents {
+					if a.Handle == "api" {
+						return true
+					}
+				}
+				return false
 			}
-		}
-		return false
-	}
+			marked := func() bool {
+				raw, err := c.rdb.HGet(ctx, "map:chorus:"+swarm+":state:content", "agent:api").Result()
+				return err == nil && strings.Contains(raw, `"gone":"expired"`)
+			}
+			c.advanceClock(90 * time.Second)
+			lead.call("read", map[string]any{})
+			c.advanceClock(60 * time.Second)
 
-	c.advanceClock(90 * time.Second)
-	lead.call("read", map[string]any{})
-	c.advanceClock(60 * time.Second)
-	sem, err := semaphore.New(c.rdb, "chorus:"+swarm+":pub:#arch", 1)
-	require.NoError(t, err)
-	lease, err := sem.Acquire(ctx)
-	require.NoError(t, err)
-	checked := make(chan struct{})
-	go func() {
-		defer close(checked)
-		c.replicas[0].svc.CheckDepartures(ctx)
-	}()
-	require.Eventually(t, func() bool { return !present() }, 5*time.Second, 10*time.Millisecond,
-		"the dormancy is recorded while the channel cannot be written")
+			if !tc.beforeDecided {
+				beforeNextRedisCommand(c, "pulse:stream:chorus:"+swarm+":chan:arch", func() {
+					require.True(t, marked(), "the dormancy is recorded before the decision")
+					api.call("read", map[string]any{})
+				})
+				c.replicas[0].svc.CheckDepartures(ctx)
+				assert.Equal(t, "#arch#1 ! api became unreachable", lead.call("read", map[string]any{}),
+					"a later resume does not retract the notice")
+				assert.True(t, present(), "the roster shows the resumed agent")
+				return
+			}
 
-	assert.Equal(t, "none", api.call("read", map[string]any{}))
-	require.True(t, present(), "the call resumed the agent")
-	require.NoError(t, lease.Release(ctx))
-	select {
-	case <-checked:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the check did not finish after #arch was released")
+			sem, err := semaphore.New(c.rdb, "chorus:"+swarm+":pub:#arch", 1)
+			require.NoError(t, err)
+			lease, err := sem.Acquire(ctx)
+			require.NoError(t, err)
+			checked := make(chan struct{})
+			go func() {
+				defer close(checked)
+				c.replicas[0].svc.CheckDepartures(ctx)
+			}()
+			require.Eventually(t, marked, 5*time.Second, 10*time.Millisecond,
+				"the dormancy is recorded while the channel cannot be written")
+			assert.Equal(t, "none", api.call("read", map[string]any{}))
+			require.False(t, marked(), "the call cleared the dormancy")
+			require.NoError(t, lease.Release(ctx))
+			select {
+			case <-checked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the check did not finish after #arch was released")
+			}
+			assert.Equal(t, "none", lead.call("read", map[string]any{}), "a resumed agent is not announced")
+			assert.True(t, present())
+		})
 	}
-	assert.Equal(t, "none", lead.call("read", map[string]any{}), "a resumed agent is not announced")
 }
 
 // TestExpiryYieldsToARefreshedRegistration verifies that nothing is announced
@@ -402,7 +431,7 @@ func TestRetriedDepartureWritesOneLine(t *testing.T) {
 	svc.CheckDepartures(ctx)
 
 	assert.Equal(t, []string{
-		"#arch#2 ! api not reachable (last seen 2m ago; still subscribed)",
+		"#arch#2 ! api became unreachable",
 		"#arch#3 @ops: @api can you review the migration?",
 	}, strings.Split(lead.call("read", map[string]any{}), "\n"))
 }
@@ -692,7 +721,7 @@ func TestDepartureWakesTheSenderOfAnUnreadReply(t *testing.T) {
 	c.advanceClock(60 * time.Second)
 	c.replicas[0].svc.CheckDepartures(context.Background())
 
-	assert.Equal(t, "#arch#4 ! api not reachable (last seen 2m ago; still subscribed)", db.call("read", onlyAddressed))
+	assert.Equal(t, "#arch#4 ! api became unreachable", db.call("read", onlyAddressed))
 	assert.Equal(t, "none", lead.call("read", onlyAddressed))
 }
 
@@ -717,7 +746,7 @@ func TestDepartureWakesTheSenderOfAReplyStoredByAnOlderServer(t *testing.T) {
 	c.advanceClock(60 * time.Second)
 	c.replicas[0].svc.CheckDepartures(context.Background())
 
-	assert.Equal(t, "#arch#3 ! api not reachable (last seen 2m ago; still subscribed)", db.call("read", onlyAddressed))
+	assert.Equal(t, "#arch#3 ! api became unreachable", db.call("read", onlyAddressed))
 }
 
 // TestLeaveAfterDormancyIsAnnounced verifies that a dormant agent can leave
@@ -737,7 +766,7 @@ func TestLeaveAfterDormancyIsAnnounced(t *testing.T) {
 	bob.call("read", map[string]any{})
 	c.advanceClock(60 * time.Second)
 	c.replicas[0].svc.CheckDepartures(t.Context())
-	assert.Equal(t, "#work#1 ! alice not reachable (last seen 2m ago; still subscribed)", bob.call("read", map[string]any{}))
+	assert.Equal(t, "#work#1 ! alice became unreachable", bob.call("read", map[string]any{}))
 
 	assert.Equal(t, "left #work", alice.call("leave", join))
 	assert.Equal(t, "#work#2 ! alice left #work", bob.call("read", map[string]any{}))

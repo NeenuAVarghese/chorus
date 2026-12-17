@@ -48,10 +48,9 @@ type Service interface {
 	Send(context.Context, *SendPayload) (res *TextResult, err error)
 	// Drain unread messages across subscribed channels and direct messages,
 	// optionally waiting for new arrivals. A line with '!' in place of '@sender:'
-	// is Chorus reporting that a member stopped being reachable or left, not a
-	// message from it: '#arch#15 ! api not reachable (last seen 8m ago; still
-	// subscribed)' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the
-	// member's tasks stay as pinned.
+	// is Chorus recording that a member became unreachable or left, not a message
+	// from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'.
+	// Chorus changes nothing else: the member's tasks stay as pinned.
 	Read(context.Context, *ReadPayload) (res *TextResult, err error)
 }
 

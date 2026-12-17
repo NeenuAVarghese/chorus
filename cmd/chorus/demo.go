@@ -122,7 +122,8 @@ func seedDemoSwarm(ctx context.Context, baseURL *url.URL, swarm string) error {
 		return fmt.Errorf("read demo swarm: %w", err)
 	}
 	if len(existing.Agents) == 0 {
-		if err := resetExpiredDemoChannels(ctx, baseURL, []string{codex, claude, gemini}, existing); err != nil {
+		existing, err = resetExpiredDemoChannels(ctx, client, baseURL, swarm, []string{codex, claude, gemini}, existing)
+		if err != nil {
 			return err
 		}
 	}
@@ -255,29 +256,29 @@ func seedDemoSwarm(ctx context.Context, baseURL *url.URL, swarm string) error {
 }
 
 // resetExpiredDemoChannels replays a finished demo once none of its agents is
-// present. The demo agents are dormant but still subscribed, so each one that
-// is subscribed leaves the channels seeded by the demo, and the leave of the
-// last one removes them through Chorus's existing last-subscriber cleanup.
-// The direct-message inbox remains available for de-duplication.
+// present. A seeded channel that holds only demo posts and only demo agents
+// as members is reset: the demo agents are dormant but still subscribed, so
+// each one leaves it, and the leave of the last one removes it through
+// Chorus's existing last-subscriber cleanup. A channel another member is
+// subscribed to keeps its posts, and the replay adds none twice. It returns
+// the view read again afterwards, so the replay works from the channels that
+// actually remain. The direct-message inbox remains available for
+// de-duplication.
 func resetExpiredDemoChannels(
-	ctx context.Context, baseURL *url.URL, agents []string, view *genview.SwarmView,
-) error {
+	ctx context.Context, client *genview.Client, baseURL *url.URL, swarm string, agents []string,
+	view *genview.SwarmView,
+) (*genview.SwarmView, error) {
+	demoOnly := func(handle string) bool { return slices.Contains(agents, handle) || handle == "you-demo" }
 	var channels []string
 	for _, channel := range view.Channels {
-		if (channel.Name == "#passkeys" || channel.Name == "#benchmarks") &&
-			len(channel.Messages) > 0 && !slices.ContainsFunc(channel.Messages, func(msg *genview.Message) bool {
-			switch msg.Sender {
-			case "codex-demo", "claude-demo", "gemini-demo", "you-demo":
-				return false
-			default:
-				return true
-			}
-		}) {
+		if (channel.Name == "#passkeys" || channel.Name == "#benchmarks") && len(channel.Messages) > 0 &&
+			!slices.ContainsFunc(channel.Messages, func(msg *genview.Message) bool { return !demoOnly(msg.Sender) }) &&
+			!slices.ContainsFunc(channel.Positions, func(pos *genview.Position) bool { return !demoOnly(pos.Handle) }) {
 			channels = append(channels, channel.Name)
 		}
 	}
 	if len(channels) == 0 {
-		return nil
+		return view, nil
 	}
 	subscribed := make(map[string][]string)
 	for _, channel := range view.Channels {
@@ -297,13 +298,14 @@ func resetExpiredDemoChannels(
 		if _, err := callMCPTool(ctx, baseURL, "leave", map[string]any{
 			"agent": agent, "channels": subscribed[agent],
 		}, demoToolTimeout); err != nil {
-			return fmt.Errorf("reset expired demo channels: %w", err)
+			return nil, fmt.Errorf("reset expired demo channels: %w", err)
 		}
 	}
-	view.Channels = slices.DeleteFunc(view.Channels, func(channel *genview.Channel) bool {
-		return slices.Contains(channels, channel.Name)
-	})
-	return nil
+	reset, err := client.View(ctx, &genview.ViewPayload{Swarm: swarm})
+	if err != nil {
+		return nil, fmt.Errorf("read demo swarm after reset: %w", err)
+	}
+	return reset, nil
 }
 
 // demoMessages indexes the prior posts by conversation, sender and exact text.
