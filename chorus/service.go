@@ -298,20 +298,31 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 		topic = *p.Topic
 	}
 	// The subscriptions are written under the same registration lease as the
-	// registration itself; see registerParticipant.
+	// registration itself; see registerParticipant. The terminal claim this
+	// join verified is recorded under that lease too, so its backlog is
+	// committed only while that claim still holds.
 	var out string
-	subscribe := func(ctx context.Context, sw *swarmHandle) (err error) {
-		out, err = sw.joinChannels(ctx, p.Agent, p.Channels, topic, p.Tail)
-		return err
+	var guard commitGuard
+	subscribe := func(ctx context.Context, sw *swarmHandle, claim terminalClaim) (err error) {
+		guard = s.verifiedClaimGuard(ctx, sw, p.Agent, claim)
+		if out, err = sw.joinChannels(ctx, p.Agent, p.Channels, topic, p.Tail); err != nil {
+			return err
+		}
+		return nil
 	}
 	sw, err := s.registerMCPAgent(ctx, p.Agent, p.Swarm, p.Model, p.Role, subscribe)
 	if err != nil {
 		return nil, err
 	}
 	// Drain only after registration and subscriptions have succeeded. The
-	// ordinary read path owns the limit and the positions it delivers.
-	backlog, err := sw.drainUnread(ctx)(ctx, p.Agent, "", defaultReadLimit, false)
-	if err != nil {
+	// ordinary read path owns the limit and the positions it delivers. The
+	// join has already subscribed, so a claim that stops holding leaves its
+	// answer and says that reading is unavailable.
+	backlog, err := sw.drainUnread(ctx, guard)(ctx, p.Agent, "", defaultReadLimit, false)
+	switch {
+	case errors.Is(err, errReadNotDelivered):
+		out += "\n" + readingUnavailableLine
+	case err != nil:
 		return nil, err
 	}
 	return sw.withWatchHint(ctx, p.Agent, formatJoinOutput(out, backlog)), nil
@@ -364,7 +375,7 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 		return nil, errPinRequiresChannel
 	}
 
-	caller, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
+	caller, err := s.resolveTerminalReader(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -374,7 +385,7 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 	if p.ReplyTo != nil {
 		replyTo = *p.ReplyTo
 	}
-	out, err := sw.publish(ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch)
+	out, err := sw.publish(ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch, caller.commit)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +401,7 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 		finishSpan(span, err)
 	}()
 
-	caller, err := s.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
+	caller, err := s.resolveTerminalReader(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +411,7 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 	if p.From != nil {
 		from = *p.From
 	}
-	out, err := sw.readUnread(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, caller.watch)
+	out, err := sw.readUnread(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, caller.watch, caller.commit)
 	if err != nil {
 		return nil, err
 	}
@@ -572,11 +583,9 @@ func (s *Service) swarmHasRegisteredAgent(ctx context.Context, name string, agen
 // another swarm only after it leaves or the swarm forgets it: a stale client
 // of the earlier session can then never find its calls answered by another
 // swarm while the earlier registration is kept.
-func (s *Service) checkAgentSwarmAvailable(ctx context.Context, agent, swarmName string) (*swarmHandle, error) {
-	boundSwarm, err := agentBinding(ctx, s.rdb, agent)
-	if err != nil {
-		return nil, err
-	}
+func (s *Service) checkAgentSwarmAvailable(
+	ctx context.Context, agent, swarmName, boundSwarm string,
+) (*swarmHandle, error) {
 	if boundSwarm != "" && boundSwarm != swarmName {
 		other, err := s.swarm(ctx, boundSwarm)
 		if err != nil {

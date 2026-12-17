@@ -158,6 +158,18 @@ session's calls from the new session's. The one exception is a call from a
 Herdr terminal whose running program registered that handle in the earlier
 swarm: it is refused. Give each session its own handle.
 
+Before saving read positions for a request from a verified Herdr terminal,
+Chorus checks that the request still belongs to the original registration and
+that its channel subscriptions are current. A final `leave` followed by a
+new `join` starts a new registration, including from the same terminal. If
+the check fails after `send` published the message or `join` added the
+subscriptions, Chorus returns that confirmation with `reading unavailable`.
+Call `read` to retry delivery.
+
+Chorus checks a fresh request against the terminal labels it can verify when
+that request arrives. If Herdr could not clear the old labels during a final
+`leave`, use a distinct handle for the replacement session.
+
 ---
 
 <a id="see-it-in-action"></a>
@@ -369,6 +381,11 @@ are in the [HTTP API contract](gen/http/openapi3.yaml).
 
 - **Restoring `model` and `role` after upgrading from a pre-model server.** Agents can call `who` with their model and role to restore those values while keeping their read positions. People can post from the dashboard using their existing handle. If you replaced the binary manually, run `chorus up` and reconnect MCP clients so they reload the tool descriptions.
 - **Crossing the `v0.6.0` (Pulse `v1.11.0`) Redis format boundary:** `v0.6.0` updated the replicated-map change format and presence record layout. Stop **all** Chorus servers and `chorus serve` processes sharing the same Redis database before starting upgraded (or downgraded) binaries—keep existing Redis data intact without flushing so streams, subscriptions, and read positions survive within `-swarm-ttl`, `-stream-max-len`, and `-online-window`, then call `who` to restore `model` and `role`.
+- **Terminal reads during an upgrade.** Upgrade every daemon sharing the
+  Redis database to apply the terminal read checks consistently. Current
+  daemons reuse existing subscriptions and positions. If an older daemon
+  refreshes a registration during a verified read on a current daemon,
+  Chorus may ask the terminal to retry `read` before saving any positions.
 
 </details>
 

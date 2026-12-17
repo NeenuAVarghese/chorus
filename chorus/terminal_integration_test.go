@@ -38,6 +38,8 @@ type terminalInventory struct {
 	records map[string]hcdriver.Terminal
 	// unavailable models a stopped Herdr core while the Chorus server stays up.
 	unavailable bool
+	// failRelease leaves the old labels in place when a participant leaves.
+	failRelease bool
 }
 
 // presenceTerminals observes the same records used by the real watch handler.
@@ -51,6 +53,7 @@ type pausedTerminalLookup struct {
 	*terminalInventory
 	started chan struct{}
 	resume  chan struct{}
+	signal  sync.Once
 }
 
 // pausedRegistrationRefresh can hold a driver's refresh before it reaches
@@ -1017,6 +1020,9 @@ func (f *terminalInventory) Terminals(context.Context, bool) ([]hcdriver.Termina
 func (f *terminalInventory) SetLabels(_ context.Context, address string, updates map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if bound, exists := updates["chorus.bound"]; exists && bound == "" && f.failRelease {
+		return errors.New("Herdr could not release the terminal labels")
+	}
 	terminal := f.records[address]
 	terminal.Labels = make(map[string]string, len(terminal.Labels)+len(updates))
 	maps.Copy(terminal.Labels, f.records[address].Labels)
@@ -1033,7 +1039,7 @@ func (f *terminalInventory) SetLabels(_ context.Context, address string, updates
 
 // Terminal resumes its lookup when the test releases the paused request.
 func (f *pausedTerminalLookup) Terminal(ctx context.Context, address string) (hcdriver.Terminal, bool, error) {
-	close(f.started)
+	f.signal.Do(func() { close(f.started) })
 	select {
 	case <-f.resume:
 		return f.terminalInventory.Terminal(ctx, address)

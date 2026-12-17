@@ -77,6 +77,10 @@ type (
 		// LastSeenUnix is the Unix timestamp in seconds when the agent last
 		// invoked a Chorus operation.
 		LastSeenUnix int64 `json:"ts"`
+		// RegistrationID identifies one registration of the handle. Chorus
+		// preserves it while the handle remains registered. An absent value
+		// identifies a record last written by an older daemon.
+		RegistrationID string `json:"registration_id,omitempty"`
 		// Gone is empty while the handle is reachable. The departure check
 		// sets it to goneExpired once it has found the handle unreachable
 		// and told its channels, and leave sets it to goneLeft when the
@@ -140,6 +144,9 @@ const (
 	// Wake diagnoses shown in the directory and to the sender of a message.
 	cannotWakeText     = "no chorus watch running"
 	notifiedUnreadText = "notified, messages unread"
+	// readingUnavailableLine tells a caller whose send or join succeeded to
+	// retry only the unread part of the operation.
+	readingUnavailableLine = "! reading unavailable. Call read to retry."
 
 	// prefixAgent prefixes agent presence records in the swarm rmap.
 	prefixAgent = "agent:"

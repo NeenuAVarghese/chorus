@@ -108,7 +108,7 @@ var _ = Service("chorus", func() {
 	})
 
 	Method("join", func() {
-		Description("Subscribe to channels and return their topics, members, pins, and recent context. A new subscription starts at the channel head. For existing subscriptions and direct messages, deliver up to 20 unread messages per target from the saved positions. If more messages are waiting, the result asks the caller to read again. The last line explains how Chorus can wake this session.")
+		Description("Subscribe to channels and return their topics, members, pins, and recent context. A new subscription starts at the channel head. For existing subscriptions and direct messages, deliver up to 20 unread messages per target from the saved positions. If reading is unavailable after the subscriptions are saved, return the joined channels and ask the caller to retry read. If more messages are waiting, the result asks the caller to read again. The last line explains how Chorus can wake this session.")
 		Payload(func() {
 			Attribute("agent", String, "Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
@@ -156,7 +156,7 @@ var _ = Service("chorus", func() {
 			Required("agent", "swarm", "channels", "model")
 		})
 		Result(TextResult)
-		Tool("join", "Join #channels in a swarm and advertise your role. Read any messages under '--- unread ---', then call read if the result says more are waiting. The last line tells you how to listen while idle. Call join first when starting a session.", func() {
+		Tool("join", "Join #channels in a swarm and advertise your role. Read any messages under '--- unread ---'. If the result says reading is unavailable or more messages are waiting, call read. The last line tells you how to listen while idle. Call join first when starting a session.", func() {
 			ToolContent("content")
 			DestructiveHint(false)
 		})
@@ -191,7 +191,7 @@ var _ = Service("chorus", func() {
 	})
 
 	Method("send", func() {
-		Description("Send a message to @agent or #channel, atomically return any unread messages for the caller, and optionally wait for a reply. The message is always stored. The result names each handle the message addresses (the recipient, an @mention, or the author of the message replied to) that it will not wake: a dormant agent (still subscribed, not reachable), a handle that left, a present handle that is not subscribed to the channel, and a handle the swarm has no record of.")
+		Description("Send a message to @agent or #channel, return unread messages for the caller, and optionally wait for a reply. A sent line confirms that the message was stored. If reading is unavailable after storage, keep the sent line and ask the caller to retry read. The result names each handle the message addresses (the recipient, an @mention, or the author of the message replied to) that it will not wake: a dormant agent (still subscribed, not reachable), a handle that left, a present handle that is not subscribed to the channel, and a handle the swarm has no record of.")
 		Payload(func() {
 			Attribute("agent", String, "Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
@@ -223,7 +223,7 @@ var _ = Service("chorus", func() {
 			Required("agent", "to", "text")
 		})
 		Result(TextResult)
-		Tool("send", "Send a message to @agent or #channel and atomically return any unread messages under '--- unread ---'. The message is always stored. A line after 'sent' names an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Leave wait_sec=0 when continuing local work; set wait_sec (e.g. 60) when asking a question or handing off work and waiting for a reply. Set pin=true on a #channel message to pin or update the channel's collaboration manifest.", func() {
+		Tool("send", "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If the result says reading is unavailable, call read. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Leave wait_sec=0 when continuing local work; set wait_sec (e.g. 60) when asking a question or handing off work and waiting for a reply. Set pin=true on a #channel message to pin or update the channel's collaboration manifest.", func() {
 			ToolContent("content")
 			DestructiveHint(false)
 		})

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,9 @@ type terminalClaim struct {
 	assigned *hcdriver.AssignedTerminal
 	// unavailable leaves a blocking watch eligible to verify its owner later.
 	unavailable bool
+	// labeled reports that Herdr verified the request's terminal as the
+	// running owner of the labels for the request's swarm and handle.
+	labeled bool
 }
 
 // resolvedTerminalAgent pairs a live registration with what Chorus verified
@@ -35,6 +39,10 @@ type resolvedTerminalAgent struct {
 	swarm *swarmHandle
 	// watch identifies a blocking caller whose terminal this request can verify.
 	watch *watchProgram
+	// commit saves the request's read positions only while the terminal claim
+	// verified here still holds (see Service.claimedCommit). It is nil for a
+	// request without a verified claim, which commits as before.
+	commit commitGuard
 }
 
 // watchProgram holds the local terminal identity for one blocking request.
@@ -112,11 +120,11 @@ func (s *Service) claimTerminal(
 		return terminalClaim{}, nil
 	}
 	ctx, span := s.tracer.Start(ctx, "chorus.hc.bind")
-	owner, _, err := claim(ctx, address, swarm, handle)
+	owner, labeled, err := claim(ctx, address, swarm, handle)
 	if refusal := finishTerminalClaim(span, err); refusal != nil {
 		return terminalClaim{}, refusal
 	}
-	return terminalClaim{assigned: owner, unavailable: err != nil}, nil
+	return terminalClaim{assigned: owner, unavailable: err != nil, labeled: labeled && err == nil}, nil
 }
 
 // checkTerminalLeave protects the live terminal's subscription from another
@@ -136,6 +144,24 @@ func (s *Service) checkTerminalLeave(ctx context.Context, swarm, handle string) 
 func (s *Service) resolveTerminalAgent(
 	ctx context.Context, handle string, blocking bool,
 ) (resolvedTerminalAgent, error) {
+	return s.resolveTerminalCaller(ctx, handle, blocking, nil)
+}
+
+// resolveTerminalReader captures the terminal proof while its registration
+// is locked. Watch collection keeps its existing announcement-only contract.
+func (s *Service) resolveTerminalReader(
+	ctx context.Context, handle string, blocking bool,
+) (resolvedTerminalAgent, error) {
+	return s.resolveTerminalCaller(ctx, handle, blocking, s.verifiedClaimGuard)
+}
+
+// resolveTerminalCaller resolves the registration and obtains the terminal
+// claim. A caller that saves read positions captures its commit proof before
+// the lease is released.
+func (s *Service) resolveTerminalCaller(
+	ctx context.Context, handle string, blocking bool,
+	capture func(context.Context, *swarmHandle, string, terminalClaim) commitGuard,
+) (resolvedTerminalAgent, error) {
 	if s.terminalBindings == nil || requestTerminal(ctx) == "" {
 		sw, err := s.resolveMCPAgentSwarm(ctx, handle)
 		return resolvedTerminalAgent{swarm: sw}, err
@@ -154,6 +180,9 @@ func (s *Service) resolveTerminalAgent(
 		return resolvedTerminalAgent{}, err
 	}
 	caller := resolvedTerminalAgent{swarm: sw}
+	if capture != nil {
+		caller.commit = capture(ctx, sw, handle, claim)
+	}
 	if !blocking || claim.assigned == nil && !claim.unavailable {
 		return caller, nil
 	}
@@ -234,6 +263,118 @@ func (s *Service) verifyBoundProcess(ctx context.Context, swarm, handle string) 
 	verified, err := s.terminalBindings.VerifyBoundProcess(ctx, swarm, handle)
 	finishSpan(span, err)
 	return verified, err
+}
+
+// verifiedClaimGuard captures the requesting program and the registration
+// it holds. PID-only and unclaimed requests keep their existing behavior.
+// Once a claim has been accepted, an unavailable proof prevents delivery.
+// The caller holds handle's registration lease.
+func (s *Service) verifiedClaimGuard(
+	ctx context.Context, sw *swarmHandle, handle string, claim terminalClaim,
+) commitGuard {
+	if !claim.labeled {
+		return nil
+	}
+	address := requestTerminal(ctx)
+	owner, matched, err := s.ownerIdentity(ctx, address, sw.name, handle)
+	if err == nil && matched && owner == "" {
+		return nil
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errClaimUnverified, err)
+	} else if !matched {
+		err = terminalRegistrationEnded(sw.name, handle)
+	} else {
+		var id string
+		id, err = sw.registrationIdentity(ctx, handle)
+		if err == nil {
+			return s.claimedCommit(sw, address, handle, owner, id)
+		}
+	}
+	return func(context.Context, []cursorUpdate, func(context.Context)) error {
+		return fmt.Errorf("%w: %w", errReadNotDelivered, err)
+	}
+}
+
+// claimedCommit saves the batch only for the registration and program that
+// the request originally verified. It holds the same lease as join and leave
+// from that check through the saves. Selection and blocking waits happen
+// without the lease. A failed check returns no lines and saves no positions.
+func (s *Service) claimedCommit(
+	sw *swarmHandle, address, handle, owner, id string,
+) commitGuard {
+	return func(ctx context.Context, positions []cursorUpdate, commit func(context.Context)) error {
+		ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errReadNotDelivered, err)
+		}
+		defer release()
+		bound, err := agentBinding(ctx, s.rdb, handle)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errReadNotDelivered, err)
+		}
+		if bound != sw.name {
+			return terminalRegistrationEnded(sw.name, handle)
+		}
+		if err := sw.state.Sync(ctx); err != nil {
+			return fmt.Errorf("%w: sync before committing read positions: %w", errReadNotDelivered, err)
+		}
+		raw, _ := sw.state.Get(agentMapKey(handle))
+		model, _ := sw.state.Get(modelMapKey(handle))
+		record, valid := parseAgentRecord(raw)
+		if !valid || record.ended() || record.RegistrationID != id || isHTTPParticipant(model) {
+			return terminalRegistrationEnded(sw.name, handle)
+		}
+		current, _, err := s.ownerIdentity(ctx, address, sw.name, handle)
+		if err != nil {
+			return fmt.Errorf("%w: %w: %w", errReadNotDelivered, errClaimUnverified, err)
+		}
+		if current != owner {
+			return terminalRegistrationEnded(sw.name, handle)
+		}
+		if err := sw.verifyReadTargets(ctx, handle, positions); err != nil {
+			return fmt.Errorf("%w: %w", errReadNotDelivered, err)
+		}
+		commit(ctx)
+		return nil
+	}
+}
+
+// terminalRegistrationEnded refuses the old request without directing it to
+// read messages from a replacement registration.
+func terminalRegistrationEnded(swarm, handle string) error {
+	return fmt.Errorf("%w: %w: this terminal's registration as %q in swarm %q ended or changed",
+		errReadNotDelivered, errInvalidCallerState, handle, swarm)
+}
+
+// verifyReadTargets checks that every selected channel is still subscribed and
+// that the saved positions belong to the same stream lifetimes. The caller
+// holds the agent's lease, so leave cannot remove its subscriptions in between.
+func (s *swarmHandle) verifyReadTargets(ctx context.Context, handle string, positions []cursorUpdate) error {
+	subs, _ := s.state.GetValues(subMapKey(handle))
+	for _, position := range positions {
+		if strings.HasPrefix(position.target, "#") && !slices.Contains(subs, position.target) {
+			return fmt.Errorf("%w: %q is no longer subscribed to %s", errInvalidCallerState, handle, position.target)
+		}
+		generation, _, err := s.replayTargetPosition(ctx, position.target, "0-0")
+		if err != nil {
+			return err
+		}
+		if generation != position.generation {
+			return fmt.Errorf("%w: %s changed while selecting its unread messages", errInvalidCallerState, position.target)
+		}
+	}
+	return nil
+}
+
+// ownerIdentity asks Herdr which program owns the labels for swarm and handle
+// in the terminal at address. Herdr failures are recorded on the span and
+// returned.
+func (s *Service) ownerIdentity(ctx context.Context, address, swarm, handle string) (string, bool, error) {
+	ctx, span := s.tracer.Start(ctx, "chorus.hc.owner_identity")
+	owner, matched, err := s.terminalBindings.OwnerIdentity(ctx, address, swarm, handle)
+	finishSpan(span, err)
+	return owner, matched, err
 }
 
 // releaseTerminal cleans up daemon-made bindings after a final departure is
