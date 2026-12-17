@@ -4210,7 +4210,6 @@
     resolveIdentity,
     handleBadge,
     svgIcon,
-    mentionsHandle,
     matchesSearch,
     composerTarget,
     currentUserHandle,
