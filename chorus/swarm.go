@@ -1224,6 +1224,15 @@ func (s *swarmHandle) announceDeparture(ctx context.Context, handle, channel, go
 	if err := s.state.Sync(ctx); err != nil {
 		return fmt.Errorf("sync swarm state before announcing in %s: %w", channel, err)
 	}
+	// A call resumes a dormant agent without this lease, so the agent may
+	// have resumed while this waited for the channel. Only a dormancy that
+	// still stands is announced.
+	if gone == goneExpired {
+		raw, _ := s.state.Get(agentMapKey(handle))
+		if rec, valid := parseAgentRecord(raw); !valid || rec.Gone != goneExpired || rec.Forgetting {
+			return nil
+		}
+	}
 	return s.appendDeparture(ctx, handle, channel, gone, lastSeen)
 }
 

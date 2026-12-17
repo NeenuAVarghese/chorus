@@ -122,7 +122,7 @@ func seedDemoSwarm(ctx context.Context, baseURL *url.URL, swarm string) error {
 		return fmt.Errorf("read demo swarm: %w", err)
 	}
 	if len(existing.Agents) == 0 {
-		if err := resetExpiredDemoChannels(ctx, baseURL, swarm, codex, existing); err != nil {
+		if err := resetExpiredDemoChannels(ctx, baseURL, []string{codex, claude, gemini}, existing); err != nil {
 			return err
 		}
 	}
@@ -254,11 +254,13 @@ func seedDemoSwarm(ctx context.Context, baseURL *url.URL, swarm string) error {
 	return nil
 }
 
-// resetExpiredDemoChannels replays a finished demo after its profiles expire.
-// Use Chorus's existing last-subscriber cleanup for channels seeded by the
-// demo. The direct-message inbox remains available for de-duplication.
+// resetExpiredDemoChannels replays a finished demo once none of its agents is
+// present. The demo agents are dormant but still subscribed, so each one that
+// is subscribed leaves the channels seeded by the demo, and the leave of the
+// last one removes them through Chorus's existing last-subscriber cleanup.
+// The direct-message inbox remains available for de-duplication.
 func resetExpiredDemoChannels(
-	ctx context.Context, baseURL *url.URL, swarm, worker string, view *genview.SwarmView,
+	ctx context.Context, baseURL *url.URL, agents []string, view *genview.SwarmView,
 ) error {
 	var channels []string
 	for _, channel := range view.Channels {
@@ -277,15 +279,26 @@ func resetExpiredDemoChannels(
 	if len(channels) == 0 {
 		return nil
 	}
-	if _, err := callMCPTool(ctx, baseURL, "join", map[string]any{
-		"agent": worker, "swarm": swarm, "channels": channels, "model": "GPT-6.1-Sol",
-	}, demoToolTimeout); err != nil {
-		return fmt.Errorf("open expired demo channels: %w", err)
+	subscribed := make(map[string][]string)
+	for _, channel := range view.Channels {
+		if !slices.Contains(channels, channel.Name) {
+			continue
+		}
+		for _, position := range channel.Positions {
+			if slices.Contains(agents, position.Handle) {
+				subscribed[position.Handle] = append(subscribed[position.Handle], channel.Name)
+			}
+		}
 	}
-	if _, err := callMCPTool(ctx, baseURL, "leave", map[string]any{
-		"agent": worker, "channels": channels,
-	}, demoToolTimeout); err != nil {
-		return fmt.Errorf("reset expired demo channels: %w", err)
+	for _, agent := range agents {
+		if len(subscribed[agent]) == 0 {
+			continue
+		}
+		if _, err := callMCPTool(ctx, baseURL, "leave", map[string]any{
+			"agent": agent, "channels": subscribed[agent],
+		}, demoToolTimeout); err != nil {
+			return fmt.Errorf("reset expired demo channels: %w", err)
+		}
 	}
 	view.Channels = slices.DeleteFunc(view.Channels, func(channel *genview.Channel) bool {
 		return slices.Contains(channels, channel.Name)

@@ -225,6 +225,54 @@ func TestDormancyIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	}
 }
 
+// TestResumedAgentIsNotAnnounced runs the departure check on one server while
+// the agent it finds unreachable calls again through the other, after the
+// dormancy is recorded but before the channel can be told. The agent's call
+// resumes it, so the channel gets no line saying it is not reachable.
+func TestResumedAgentIsNotAnnounced(t *testing.T) {
+	ctx := context.Background()
+	c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+	const swarm = "resumed-before-line"
+	lead := c.newAgent(0, swarm, "lead")
+	api := c.newAgent(1, swarm, "api")
+	lead.call("join", map[string]any{"channels": []string{"#arch"}})
+	api.call("join", map[string]any{"channels": []string{"#arch"}})
+	present := func() bool {
+		doc, _ := getView(t, c.replicas[1].httpServer.URL, swarm, "", 0, http.StatusOK)
+		for _, a := range doc.Agents {
+			if a.Handle == "api" {
+				return true
+			}
+		}
+		return false
+	}
+
+	c.advanceClock(90 * time.Second)
+	lead.call("read", map[string]any{})
+	c.advanceClock(60 * time.Second)
+	sem, err := semaphore.New(c.rdb, "chorus:"+swarm+":pub:#arch", 1)
+	require.NoError(t, err)
+	lease, err := sem.Acquire(ctx)
+	require.NoError(t, err)
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		c.replicas[0].svc.CheckDepartures(ctx)
+	}()
+	require.Eventually(t, func() bool { return !present() }, 5*time.Second, 10*time.Millisecond,
+		"the dormancy is recorded while the channel cannot be written")
+
+	assert.Equal(t, "none", api.call("read", map[string]any{}))
+	require.True(t, present(), "the call resumed the agent")
+	require.NoError(t, lease.Release(ctx))
+	select {
+	case <-checked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the check did not finish after #arch was released")
+	}
+	assert.Equal(t, "none", lead.call("read", map[string]any{}), "a resumed agent is not announced")
+}
+
 // TestExpiryYieldsToARefreshedRegistration verifies that nothing is announced
 // when a registration is refreshed between the moment a server judges it run
 // out and the moment that server records the expiry, as a blocking read on
