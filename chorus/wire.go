@@ -83,9 +83,14 @@ type (
 		// dormant: it is still registered and subscribed, and its next call
 		// clears the mark. A person or local service marked goneExpired, and
 		// any handle marked goneLeft, is no longer registered: the next join
-		// or who replaces the record with a fresh registration. goneForgetting
-		// marks a record the swarm is deleting; it is never shown.
+		// or who replaces the record with a fresh registration.
 		Gone string `json:"gone,omitempty"`
+		// Forgetting is set, with Gone, while the swarm deletes what it kept
+		// about the handle (see swarmHandle.dropRegistration). Such a handle
+		// is not listed, counted, or reported as having left, and a call
+		// cannot resume it. Gone keeps a value older servers accept, so a
+		// reader that knows nothing of this field sees an ended registration.
+		Forgetting bool `json:"forgetting,omitempty"`
 		// Untold is true from the write that records an agent's expiry until
 		// every channel the agent is subscribed to has been told. The expiry
 		// and this flag are one write, so a server that stops in between
@@ -627,14 +632,16 @@ func parseLiveAgentRecord(
 // forgets it: being unreachable makes it dormant, not gone, so a timer never
 // decides that an agent left. A person or a local service is registered
 // only while it is reachable, since it is registered only while it posts.
-// moved reports that the handle's binding names another swarm: a server
-// older than dormancy moved it there after it expired here and left this
-// record behind. The binding is authoritative, so such a record is not
-// registered here, whatever this server's clock says about its last call.
+// elsewhere reports that the handle's binding does not name this swarm: it
+// names another one, or none. Every registration binds its handle first, so
+// such a record was left behind, for example by a server older than dormancy
+// that moved the handle to another swarm after it expired here. The binding
+// is authoritative: such a record is not registered here, whatever this
+// server's clock says about its last call.
 func parseRegisteredRecord(
-	now time.Time, onlineWindow time.Duration, raw, model string, watching, moved bool,
+	now time.Time, onlineWindow time.Duration, raw, model string, watching, elsewhere bool,
 ) (agentRecord, bool) {
-	if moved {
+	if elsewhere {
 		return agentRecord{}, false
 	}
 	if isHTTPParticipant(model) {
@@ -650,7 +657,7 @@ func parseRegisteredRecord(
 // ended reports a record whose registration is over: the handle left its last
 // channel, or the swarm is forgetting it.
 func (r agentRecord) ended() bool {
-	return r.Gone == goneLeft || r.Gone == goneForgetting
+	return r.Gone == goneLeft || r.Forgetting
 }
 
 // parseSeq parses a positive integer sequence number. An empty or

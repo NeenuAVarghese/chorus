@@ -237,6 +237,10 @@ func TestJoinFinishesAnInterruptedForget(t *testing.T) {
 	c.advanceClock(2 * time.Hour)
 	failNextRedisCommand(c, "sub:api")
 	lead.callExpectingError("who", map[string]any{})
+	raw, err := c.rdb.HGet(t.Context(), "map:chorus:"+swarm+":state:content", "agent:api").Result()
+	require.NoError(t, err)
+	assert.Contains(t, raw, `"gone":"expired"`, "a reader that knows nothing of forgetting sees an ended registration")
+	assert.Contains(t, raw, `"forgetting":true`)
 
 	doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
 	assert.False(t, slices.ContainsFunc(doc.Departed, func(member viewDeparted) bool { return member.Handle == "api" }),
@@ -575,42 +579,61 @@ func TestForgettingTheLastDormantMemberRemovesItsChannel(t *testing.T) {
 
 // TestMovedHandleLeavesItsOldSwarm verifies a record a server older than
 // dormancy left behind: the handle expired in one swarm and moved to another,
-// leaving its record and subscription in the first. On a server that had not
+// leaving its record and subscription in the first. Its binding then names
+// the other swarm, or none once it also left there. On a server that had not
 // opened the first swarm, the first view, send and leave already ignore that
 // record: the handle is neither listed nor promised the message, and it keeps
-// no channel alive. The next who forgets the record.
+// no channel alive. The periodic check forgets the record.
 func TestMovedHandleLeavesItsOldSwarm(t *testing.T) {
-	c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
-	const swarm = "moved-from"
-	lead := c.newAgent(0, swarm, "lead")
-	api := c.newAgent(0, swarm, "api")
-	lead.call("join", map[string]any{"channels": []string{"#work"}})
-	api.call("join", map[string]any{"channels": []string{"#work"}})
-	lead.call("send", map[string]any{"to": "#work", "text": "Goal: ship", "pin": true})
-	c.advanceClock(3 * time.Minute)
-	require.NoError(t, c.rdb.HSet(t.Context(), "chorus:agents", "api", "moved-to").Err())
+	for _, tc := range []struct {
+		name  string
+		bound string
+	}{
+		{name: "bound elsewhere", bound: "moved-to"},
+		{name: "unbound"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+			const swarm = "moved-from"
+			lead := c.newAgent(0, swarm, "lead")
+			api := c.newAgent(0, swarm, "api")
+			lead.call("join", map[string]any{"channels": []string{"#work"}})
+			api.call("join", map[string]any{"channels": []string{"#work"}})
+			lead.call("send", map[string]any{"to": "#work", "text": "Goal: ship", "pin": true})
+			c.advanceClock(3 * time.Minute)
+			if tc.bound != "" {
+				require.NoError(t, c.rdb.HSet(t.Context(), "chorus:agents", "api", tc.bound).Err())
+			} else {
+				require.NoError(t, c.rdb.HDel(t.Context(), "chorus:agents", "api").Err())
+			}
 
-	// The second server opens the swarm for this first view.
-	base := c.replicas[1].httpServer.URL
-	doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
-	assert.False(t, slices.ContainsFunc(doc.Departed, func(member viewDeparted) bool { return member.Handle == "api" }),
-		"the moved handle is not listed")
-	require.Len(t, doc.Channels, 1)
-	require.Len(t, doc.Channels[0].Positions, 1)
-	assert.Equal(t, "lead", doc.Channels[0].Positions[0].Handle)
-	second := c.newAgent(1, swarm, "lead")
-	out := second.call("send", map[string]any{"to": "#work", "text": "@api ping"})
-	assert.Equal(t, []string{"! unknown handle: @api (no record in this swarm)"}, noticeLines(out))
-	c.replicas[1].svc.CheckDepartures(t.Context())
-	kept, err := c.rdb.HExists(t.Context(), "map:chorus:"+swarm+":state:content", "agent:api").Result()
-	require.NoError(t, err)
-	assert.False(t, kept, "the periodic check forgets the moved handle")
-	second.call("leave", map[string]any{"channels": []string{"#work"}})
-	assert.Contains(t, second.call("join", map[string]any{"channels": []string{"#work"}, "tail": 0}),
-		"joined #work (head #0)", "the moved handle kept neither #work nor its pin")
-	bound, err := c.rdb.HGet(t.Context(), "chorus:agents", "api").Result()
-	require.NoError(t, err)
-	assert.Equal(t, "moved-to", bound, "the binding to the other swarm stays")
+			// The second server opens the swarm for this first view.
+			base := c.replicas[1].httpServer.URL
+			doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+			assert.False(t, slices.ContainsFunc(doc.Departed, func(member viewDeparted) bool { return member.Handle == "api" }),
+				"the moved handle is not listed")
+			require.Len(t, doc.Channels, 1)
+			require.Len(t, doc.Channels[0].Positions, 1)
+			assert.Equal(t, "lead", doc.Channels[0].Positions[0].Handle)
+			second := c.newAgent(1, swarm, "lead")
+			out := second.call("send", map[string]any{"to": "#work", "text": "@api ping"})
+			assert.Equal(t, []string{"! unknown handle: @api (no record in this swarm)"}, noticeLines(out))
+			c.replicas[1].svc.CheckDepartures(t.Context())
+			kept, err := c.rdb.HExists(t.Context(), "map:chorus:"+swarm+":state:content", "agent:api").Result()
+			require.NoError(t, err)
+			assert.False(t, kept, "the periodic check forgets the moved handle")
+			second.call("leave", map[string]any{"channels": []string{"#work"}})
+			assert.Contains(t, second.call("join", map[string]any{"channels": []string{"#work"}, "tail": 0}),
+				"joined #work (head #0)", "the moved handle kept neither #work nor its pin")
+			bound, err := c.rdb.HGet(t.Context(), "chorus:agents", "api").Result()
+			if tc.bound == "" {
+				assert.ErrorIs(t, err, redis.Nil)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.bound, bound, "the binding to the other swarm stays")
+		})
+	}
 }
 
 // TestPersonPostingElsewhereKeepsTheirChannel verifies that a person who

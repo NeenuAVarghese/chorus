@@ -99,7 +99,7 @@ func (sw *swarmHandle) dashboardViewerClaimed(
 		}
 		if _, registered := parseRegisteredRecord(
 			now, sw.onlineWindow, raw, snap[modelMapKey(handle)], sw.hasActiveWatch(handle),
-			sw.movedAway(bindings, handle),
+			sw.boundElsewhere(bindings, handle),
 		); registered {
 			return true
 		}

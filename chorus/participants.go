@@ -134,7 +134,7 @@ func (s *Service) claimParticipant(
 	// before the handle registers again, so nothing it was deleting survives
 	// into the new registration.
 	if raw, ok := sw.state.Get(agentMapKey(handle)); ok {
-		if rec, _ := parseAgentRecord(raw); rec.Gone == goneForgetting {
+		if rec, _ := parseAgentRecord(raw); rec.Forgetting {
 			if err := sw.dropRegistration(ctx, handle, raw); err != nil {
 				return nil, err
 			}

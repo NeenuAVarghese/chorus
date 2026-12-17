@@ -191,13 +191,6 @@ const (
 	// goneLeft marks a handle that left its last channel.
 	goneLeft = "left"
 
-	// goneForgetting marks a record the swarm has decided to forget while it
-	// deletes what it kept about the handle (see dropRegistration). It is
-	// internal: such a handle is not listed, counted, or reported as having
-	// left, a call cannot resume it, and the next check or a join of the
-	// handle finishes the deletion first.
-	goneForgetting = "forgetting"
-
 	// signalledNotReadingAfter is how long chorus watch may signal new
 	// messages to an agent before the agent counts as signalled but not
 	// reading: long enough for an agent that was told to read to finish its
@@ -391,10 +384,10 @@ func (s *swarmHandle) rosterBindings(ctx context.Context, snap map[string]string
 	return s.bindings(ctx, handles)
 }
 
-// movedAway reports whether bindings binds handle to a swarm other than s.
-func (s *swarmHandle) movedAway(bindings map[string]string, handle string) bool {
-	bound := bindings[handle]
-	return bound != "" && bound != s.name
+// boundElsewhere reports whether bindings, read for handle, binds it to a
+// swarm other than s or to none.
+func (s *swarmHandle) boundElsewhere(bindings map[string]string, handle string) bool {
+	return bindings[handle] != s.name
 }
 
 // registeredHandles returns the handles registered in s, in no order.
@@ -419,7 +412,7 @@ func (s *swarmHandle) registeredHandles() []string {
 // requireChannelMember verifies that agent has joined channel, returning a
 // caller precondition error (errInvalidCallerState) listing the channel's
 // current members when not subscribed.
-func (s *swarmHandle) requireChannelMember(agent, channel string) error {
+func (s *swarmHandle) requireChannelMember(ctx context.Context, agent, channel string) error {
 	subs, _ := s.state.GetValues(subMapKey(agent))
 	if slices.Contains(subs, channel) {
 		return nil
@@ -432,7 +425,11 @@ func (s *swarmHandle) requireChannelMember(agent, channel string) error {
 			errInvalidCallerState, channel, s.name,
 		)
 	}
-	subsByAgent := s.channelSubscriptions(snap, now, nil)
+	bindings, err := s.rosterBindings(ctx, snap)
+	if err != nil {
+		return err
+	}
+	subsByAgent := s.channelSubscriptions(snap, now, bindings)
 	var members []string
 	for h, chs := range subsByAgent {
 		if slices.Contains(chs, channel) {
@@ -941,8 +938,8 @@ func (s *swarmHandle) joinChannel(
 // registered handle ("sub:<agent>") present in snap. A dormant agent keeps
 // its subscriptions, so it counts as a member of its channels: it keeps its
 // read position, and a channel it is still subscribed to is not removed when
-// another member leaves. bindings comes from swarmHandle.bindings; nil, for
-// a member list in an error message, takes every record at its word.
+// another member leaves. bindings comes from swarmHandle.bindings, read for
+// the swarm's roster.
 func (s *swarmHandle) channelSubscriptions(
 	snap map[string]string, now time.Time, bindings map[string]string,
 ) map[string][]string {
@@ -954,7 +951,7 @@ func (s *swarmHandle) channelSubscriptions(
 		}
 		if _, registered := parseRegisteredRecord(
 			now, s.onlineWindow, snap[agentMapKey(handle)], snap[modelMapKey(handle)], s.hasActiveWatch(handle),
-			s.movedAway(bindings, handle),
+			s.boundElsewhere(bindings, handle),
 		); !registered {
 			continue
 		}
@@ -1006,13 +1003,19 @@ func (s *swarmHandle) dropSuperseded(ctx context.Context) error {
 	return s.forgetSupersededHandles(ctx, s.supersededHandles(bindings))
 }
 
-// supersededHandles returns, sorted, the agents in s whose binding in
-// bindings names another swarm.
+// supersededHandles returns, sorted, the agents in s that have not ended
+// and whose binding in bindings names another swarm or none. An agent that
+// left keeps its record, unbound, until the swarm TTL, so the swarm can still
+// say when it left.
 func (s *swarmHandle) supersededHandles(bindings map[string]string) []string {
 	var superseded []string
 	for _, k := range s.state.Keys() {
 		handle, ok := strings.CutPrefix(k, prefixAgent)
-		if !ok || !s.movedAway(bindings, handle) {
+		if !ok || !s.boundElsewhere(bindings, handle) {
+			continue
+		}
+		raw, _ := s.state.Get(k)
+		if rec, valid := parseAgentRecord(raw); !valid || rec.ended() {
 			continue
 		}
 		if model, _ := s.state.Get(modelMapKey(handle)); !isHTTPParticipant(model) {
@@ -1033,8 +1036,8 @@ func (s *swarmHandle) forgetSupersededHandles(ctx context.Context, superseded []
 	return errors.Join(errs...)
 }
 
-// forgetSuperseded forgets handle, whose binding names another swarm, under
-// the handle's registration lease. It checks the binding again under that
+// forgetSuperseded forgets handle, whose binding names another swarm or none,
+// under the handle's registration lease. It checks the binding again under that
 // lease, so a handle that registers here again in the meantime is kept.
 func (s *swarmHandle) forgetSuperseded(ctx context.Context, handle string) error {
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
@@ -1043,7 +1046,7 @@ func (s *swarmHandle) forgetSuperseded(ctx context.Context, handle string) error
 	}
 	defer release()
 	bound, err := agentBinding(ctx, s.rdb, handle)
-	if err != nil || bound == "" || bound == s.name {
+	if err != nil || bound == s.name {
 		return err
 	}
 	if err := s.state.Sync(ctx); err != nil {
@@ -1110,7 +1113,7 @@ func (s *swarmHandle) departuresDue(
 			if _, live := parseLiveAgentRecord(now, s.onlineWindow, raw, s.hasActiveWatch(handle)); !live {
 				expired = append(expired, handle)
 			}
-		case rec.Gone == goneForgetting, now.Sub(time.Unix(rec.LastSeenUnix, 0)) > s.swarmTTL && !rec.Untold:
+		case rec.Forgetting, now.Sub(time.Unix(rec.LastSeenUnix, 0)) > s.swarmTTL && !rec.Untold:
 			forgotten = append(forgotten, handle)
 		case rec.Untold:
 			expired = append(expired, handle)
@@ -1351,7 +1354,7 @@ func (s *swarmHandle) forget(ctx context.Context, handle string, now time.Time) 
 	raw, _ := s.state.Get(key)
 	rec, valid := parseAgentRecord(raw)
 	due := rec.Gone != "" && now.Sub(time.Unix(rec.LastSeenUnix, 0)) > s.swarmTTL
-	if !valid || !due && rec.Gone != goneForgetting {
+	if !valid || !due && !rec.Forgetting {
 		return nil
 	}
 	return s.dropRegistration(ctx, handle, raw)
@@ -1359,7 +1362,7 @@ func (s *swarmHandle) forget(ctx context.Context, handle string, now time.Time) 
 
 // dropRegistration deletes what the swarm kept about handle, whose record
 // reads raw. One conditional write decides first: it marks the record as
-// being forgotten (goneForgetting) only while it still reads raw. A call that resumes the dormant agent at the
+// being forgotten (agentRecord.Forgetting) only while it still reads raw. A call that resumes the dormant agent at the
 // same moment either lands before that write, and nothing is dropped, or
 // after it, and is refused (see touchAgent), so no call is answered for a
 // registration whose read positions are being deleted. Then it removes each
@@ -1371,8 +1374,8 @@ func (s *swarmHandle) forget(ctx context.Context, handle string, now time.Time) 
 // marked record and finishes. The caller holds handle's registration lease
 // with synchronized state.
 func (s *swarmHandle) dropRegistration(ctx context.Context, handle, raw string) error {
-	if rec, _ := parseAgentRecord(raw); rec.Gone != goneForgetting {
-		rec.Gone, rec.Untold = goneForgetting, false
+	if rec, _ := parseAgentRecord(raw); !rec.Forgetting {
+		rec.Gone, rec.Untold, rec.Forgetting = cmp.Or(rec.Gone, goneExpired), false, true
 		encoded, err := encodeAgentRecord(rec)
 		if err != nil {
 			return err
@@ -1683,13 +1686,16 @@ func (s *swarmHandle) finishLeave(
 }
 
 // recordLeft finishes the departure of a handle that has no subscribed channel
-// left: it deletes the role and model the handle declared, removes the binding
-// of the handle to this swarm, and records the handle as one that left at the
-// Unix time left, so the swarm can still tell a sender that mentions it when
-// it went. Every step can be repeated. The record is written last, so a
-// failure before it leaves a handle that still reads as registered, and the
-// record of the leave in progress makes the next periodic check run recordLeft
-// again. The caller holds the handle's registration lease.
+// left: it deletes the role and model the handle declared, records the handle
+// as one that left at the Unix time left, so the swarm can still tell a sender
+// that mentions it when it went, and then removes the binding of the handle
+// to this swarm. Every step can be repeated. A failure before the record is
+// written leaves a handle that still reads as registered, and the record of
+// the leave in progress makes the next periodic check run recordLeft again.
+// The binding goes after the record because a registered handle is always
+// bound (see parseRegisteredRecord); a failure in between leaves a binding to
+// a handle that left, which no caller counts. The caller holds the handle's
+// registration lease.
 func (s *swarmHandle) recordLeft(ctx context.Context, agent string, left int64) error {
 	if _, err := s.changeWatch(ctx, agent, "forget"); err != nil {
 		return err
@@ -1700,9 +1706,6 @@ func (s *swarmHandle) recordLeft(ctx context.Context, agent string, left int64) 
 	if _, err := s.state.Delete(ctx, modelMapKey(agent)); err != nil {
 		return fmt.Errorf("delete model of departed agent %q: %w", agent, err)
 	}
-	if err := unbindParticipant(ctx, s.rdb, agent, s.name); err != nil {
-		return err
-	}
 	encoded, err := encodeAgentRecord(agentRecord{LastSeenUnix: left, Gone: goneLeft})
 	if err != nil {
 		return err
@@ -1711,6 +1714,9 @@ func (s *swarmHandle) recordLeft(ctx context.Context, agent string, left int64) 
 	// handle's next call.
 	if _, err := s.state.SetAndWait(ctx, agentMapKey(agent), encoded); err != nil {
 		return fmt.Errorf("record departure of %q: %w", agent, err)
+	}
+	if err := unbindParticipant(ctx, s.rdb, agent, s.name); err != nil {
+		return err
 	}
 	s.onLeft(ctx, s.name, agent)
 	return nil
@@ -1831,7 +1837,7 @@ func (s *swarmHandle) publish(
 	owner *watchProgram,
 ) (string, error) {
 	if strings.HasPrefix(target, "#") {
-		if err := s.requireChannelMember(sender, target); err != nil {
+		if err := s.requireChannelMember(ctx, sender, target); err != nil {
 			return "", err
 		}
 	}
@@ -2069,10 +2075,10 @@ func (s *swarmHandle) acquireTargetLease(ctx context.Context, target string) (co
 // handleState returns what the swarm knows about the handle registered exactly
 // as handle; known is false when it holds no record of it. A record that is
 // not live and not yet marked gone counts as expired: sweep records that state
-// only later. bindings comes from swarmHandle.bindings: an agent bound to
-// another swarm is not known here (see parseRegisteredRecord). nil, for a
-// caller that asks only whether the handle is present, takes the record at
-// its word.
+// only later. bindings comes from swarmHandle.bindings, read at least for
+// handle: a handle that has not left and whose binding does not name this
+// swarm is not known here (see parseRegisteredRecord), and neither is one the
+// swarm is forgetting.
 func (s *swarmHandle) handleState(
 	now time.Time, handle string, bindings map[string]string,
 ) (st handleState, known bool) {
@@ -2087,7 +2093,7 @@ func (s *swarmHandle) handleState(
 		agent:    !isHTTPParticipant(model),
 		lastSeen: time.Unix(rec.LastSeenUnix, 0),
 	}
-	if rec.Gone == goneForgetting || st.agent && rec.Gone != goneLeft && s.movedAway(bindings, handle) {
+	if rec.Forgetting || rec.Gone != goneLeft && s.boundElsewhere(bindings, handle) {
 		return handleState{}, false
 	}
 	_, st.present = parseLiveAgentRecord(now, s.onlineWindow, raw, s.hasActiveWatch(handle))
@@ -2318,7 +2324,7 @@ func (s *swarmHandle) readOrWait(
 	lease *watchLease,
 ) (batch unreadBatch, err error) {
 	if from != "" {
-		if err := s.requireChannelMember(agent, from); err != nil {
+		if err := s.requireChannelMember(ctx, agent, from); err != nil {
 			return unreadBatch{}, err
 		}
 	}
