@@ -321,7 +321,7 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	backlog, err := sw.drainUnread(ctx, guard)(ctx, p.Agent, "", defaultReadLimit, false)
 	switch {
 	case errors.Is(err, errReadNotDelivered):
-		out += "\n" + readingUnavailableLine
+		out += "\n" + formatReadingUnavailableLine(err)
 	case err != nil:
 		return nil, err
 	}

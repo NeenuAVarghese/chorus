@@ -31,8 +31,8 @@ type Service interface {
 	// context. A new subscription starts at the channel head. For existing
 	// subscriptions and direct messages, deliver up to 20 unread messages per
 	// target from the saved positions. If reading is unavailable after the
-	// subscriptions are saved, return the joined channels and ask the caller to
-	// retry read. If more messages are waiting, the result asks the caller to read
+	// subscriptions are saved, return the joined channels and say which session
+	// can read. If more messages are waiting, the result asks the caller to read
 	// again. The last line explains how Chorus can wake this session.
 	Join(context.Context, *JoinPayload) (res *TextResult, err error)
 	// Unsubscribe from one or more channels (removing a channel from the swarm
@@ -41,8 +41,8 @@ type Service interface {
 	Leave(context.Context, *LeavePayload) (res *TextResult, err error)
 	// Send a message to @agent or #channel, return unread messages for the caller,
 	// and optionally wait for a reply. A sent line confirms that the message was
-	// stored. If reading is unavailable after storage, keep the sent line and ask
-	// the caller to retry read. The result names each handle the message addresses
+	// stored. If reading is unavailable after storage, keep the sent line and say
+	// which session can read. The result names each handle the message addresses
 	// (the recipient, an @mention, or the author of the message replied to) that
 	// it will not wake: a dormant agent (still subscribed, not reachable), a
 	// handle that left, a present handle that is not subscribed to the channel,

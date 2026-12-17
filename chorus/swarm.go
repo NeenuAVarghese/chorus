@@ -1965,7 +1965,7 @@ func (s *swarmHandle) publish(
 		absent = append(absent, watchStatusUnavailable(ctx, err))
 	}
 	if notDelivered != nil {
-		absent = append(absent, readingUnavailableLine)
+		absent = append(absent, formatReadingUnavailableLine(notDelivered))
 	}
 	return formatSendOutput(target, sent.event.Seq, absent, unread), nil
 }

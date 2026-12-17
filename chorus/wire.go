@@ -8,6 +8,7 @@ package chorus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -144,9 +145,6 @@ const (
 	// Wake diagnoses shown in the directory and to the sender of a message.
 	cannotWakeText     = "no chorus watch running"
 	notifiedUnreadText = "notified, messages unread"
-	// readingUnavailableLine tells a caller whose send or join succeeded to
-	// retry only the unread part of the operation.
-	readingUnavailableLine = "! reading unavailable. Call read to retry."
 
 	// prefixAgent prefixes agent presence records in the swarm rmap.
 	prefixAgent = "agent:"
@@ -481,6 +479,15 @@ func formatNotReachableLine(handle string, age time.Duration, saved bool) string
 		line += "; saved for its next read"
 	}
 	return line + ")"
+}
+
+// formatReadingUnavailableLine preserves a completed send or join while
+// directing unread recovery to the session that still owns the handle.
+func formatReadingUnavailableLine(err error) string {
+	if errors.Is(err, errInvalidCallerState) {
+		return "! reading unavailable. Read from the session currently registered for this handle."
+	}
+	return "! reading unavailable. Call read to retry."
 }
 
 // formatNotInChannelLine tells a sender that handle is present in the swarm

@@ -34,13 +34,45 @@ func TestClaimedReadKeepsReplacementMessagesUnread(t *testing.T) {
 			} else {
 				inventory.failRelease = true
 			}
-			peer.send("@api", "Waiting before the handoff", 0)
-			beforeNextRedisCommand(c, "pulse:stream:chorus:"+swarm+":dm:api:lifecycle", func() {
+			replace := func() {
 				api.call("leave", map[string]any{"channels": []string{"#work"}})
 				api.call("who", map[string]any{})
 				peer.send("@api", "Waiting after the handoff", 0)
-			})
-			claimant.callExpectingError("read", map[string]any{})
+			}
+			const stream = "pulse:stream:chorus:" + swarm + ":dm:api:lifecycle"
+			if sameProcess {
+				peer.send("@api", "Waiting before the handoff", 0)
+				beforeNextRedisCommand(c, stream, replace)
+				claimant.callExpectingError("read", map[string]any{})
+			} else {
+				startedAt := c.currentTime().Unix()
+				c.advanceClock(30 * time.Second)
+				finished := make(chan struct{})
+				go func() {
+					defer close(finished)
+					claimant.callExpectingError("read", map[string]any{"wait_sec": 8})
+				}()
+				require.Eventually(t, func() bool {
+					view, _ := getView(t, c.replicas[0].httpServer.URL, swarm, "", 0, http.StatusOK)
+					for _, agent := range view.Agents {
+						if agent.Handle == "api" {
+							return agent.LastSeen > startedAt
+						}
+					}
+					return false
+				}, 3*time.Second, 10*time.Millisecond, "the read verified its original registration")
+				// Install the pause after the producer has stored its message
+				// and just before the head update wakes the waiting reader.
+				beforeNextRedisCommand(c, "head:@api", func() {
+					beforeNextRedisCommand(c, stream, replace)
+				})
+				peer.send("@api", "Waiting before the handoff", 0)
+				select {
+				case <-finished:
+				case <-time.After(9 * time.Second):
+					t.Fatal("the old read did not return")
+				}
+			}
 			out := api.call("read", map[string]any{})
 			assert.Contains(t, out, "Waiting before the handoff")
 			assert.Contains(t, out, "Waiting after the handoff")
@@ -79,8 +111,30 @@ func TestClaimedJoinKeepsItsReceiptWhenReadingIsUnavailable(t *testing.T) {
 	out := claimant.call("join", map[string]any{"channels": []string{"#joined"}})
 	assert.Contains(t, out, "joined #joined")
 	assert.Contains(t, out, "reading unavailable")
+	assert.Contains(t, out, "Call read to retry")
 	assert.NotContains(t, out, "Waiting for the join")
 	assert.Contains(t, c.newAgent(1, swarm, "api").call("read", map[string]any{}), "Waiting for the join")
+}
+
+// TestClaimedJoinReportsTheCurrentReader verifies that a terminal replaced
+// after its accepted join keeps the join receipt without an instruction to
+// issue a new read as the old session.
+func TestClaimedJoinReportsTheCurrentReader(t *testing.T) {
+	const swarm = "join-replaced-reader"
+	c, inventory, claimant, peer := terminalReadCluster(t, swarm)
+	api := c.newAgent(1, swarm, "api")
+	peer.send("@api", "Unread at replacement", 0)
+	inventory.failRelease = true
+	beforeNextRedisCommand(c, "pulse:stream:chorus:"+swarm+":dm:api:lifecycle", func() {
+		api.call("leave", map[string]any{"channels": []string{"#work", "#joined"}})
+		api.call("who", map[string]any{})
+	})
+	out := claimant.call("join", map[string]any{"channels": []string{"#joined"}})
+	assert.Contains(t, out, "joined #joined")
+	assert.Contains(t, out, "Read from the session currently registered")
+	assert.NotContains(t, out, "Call read to retry")
+	assert.NotContains(t, out, "Unread at replacement")
+	assert.Contains(t, api.call("read", map[string]any{}), "Unread at replacement")
 }
 
 // TestClaimedSendKeepsItsReceiptAndEarlierUnread verifies a failed check at

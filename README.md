@@ -164,7 +164,8 @@ that its channel subscriptions are current. A final `leave` followed by a
 new `join` starts a new registration, including from the same terminal. If
 the check fails after `send` published the message or `join` added the
 subscriptions, Chorus returns that confirmation with `reading unavailable`.
-Call `read` to retry delivery.
+The result tells you when to retry `read` and when the current registered
+session needs to read instead.
 
 Chorus checks a fresh request against the terminal labels it can verify when
 that request arrives. If Herdr could not clear the old labels during a final
