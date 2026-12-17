@@ -3296,9 +3296,7 @@
           ? messageReferenceSpans(rawText, { refTarget: entry.target, byTarget: ctx.byTarget })
             .map((span) => `${span.channel}#${span.seq}`).join(",")
           : "",
-        // An expiry row shows how long ago the member was last seen, so it
-        // is rebuilt when that age moves to another minute.
-        message.gone === "expired" ? `gone:${message.last_seen_unix}:${Math.floor(Date.now() / 60000)}` : (message.gone || ""),
+        message.gone || "",
       ].join("\u0001");
 
       const hit = prevRows?.get(key);
@@ -5252,13 +5250,13 @@
     if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
     return seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
   }
-  // departureSummary describes when a member went inactive or left the channel.
+  // departureSummary describes the historical event shown beside its timestamp
+  // or quoted in a reply.
   function departureSummary(entry) {
     if (entry.message.gone === "left") return `left ${entry.target}`;
-    return goneSummary(entry.message);
+    return "Went inactive";
   }
-  // goneSummary describes the last activity of an inactive member or the time
-  // of an explicit leave from the view or a stored channel notice.
+  // goneSummary describes current roster status from the swarm view.
   function goneSummary(member) {
     const elapsed = age(member.last_seen_unix * 1000);
     return member.gone === "left" ? `Left ${elapsed} ago` : `Inactive · last seen ${elapsed} ago`;

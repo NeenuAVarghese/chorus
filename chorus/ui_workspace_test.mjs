@@ -3564,24 +3564,27 @@ test('Timeline and Plan toggles execute in O(1) without rebuilding stream rows, 
   assert.ok(rowsAfter241[239] === rowsBefore[239], 'live append must preserve existing row #240 node');
 });
 
-test('a member that expired or left shows as one quiet line in the stream and stays out of the discussion map', async () => {
-  const lastSeenUnix = Math.floor(Date.now() / 1000) - 8 * 60;
+test('a member that went inactive or left shows as one historical line outside the discussion map', async () => {
+  const now = Date.now();
+  const lastSeenUnix = Math.floor(now / 1000) - 8 * 60;
+  const inactiveAt = now - 2 * 60_000;
   const initialView = {
     swarm: 'passkey-rollout',
     agents: [
       { handle: 'lead', model: 'claude-sonnet-4-6', channels: ['#passkeys'], last_seen_unix: lastSeenUnix + 480, watching_on_this_server: true },
       { handle: 'qa', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: lastSeenUnix + 480, watching_on_this_server: true },
+      { handle: 'api', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: lastSeenUnix + 480, watching_on_this_server: true },
     ],
     channels: [{
       name: '#passkeys',
       head_seq: 5,
       positions: [],
       messages: [
-        { seq: 1, sender: 'lead', sent_at_ms: 1000, text: 'Who owns the store?' },
-        { seq: 2, sender: 'api', model: 'gpt-5.4', sent_at_ms: 2000, text: 'I do.' },
-        { seq: 3, sender: 'api', model: 'gpt-5.4', sent_at_ms: 3000, text: 'api expired', gone: 'expired', last_seen_unix: lastSeenUnix },
-        { seq: 4, sender: 'db', model: 'gpt-5.4', sent_at_ms: 4000, text: 'db left #passkeys', gone: 'left', last_seen_unix: lastSeenUnix },
-        { seq: 5, sender: 'qa', sent_at_ms: 5000, reply_to: 3, text: 'I can take the store.' },
+        { seq: 1, sender: 'lead', sent_at_ms: inactiveAt - 2000, text: 'Who owns the store?' },
+        { seq: 2, sender: 'api', model: 'gpt-5.4', sent_at_ms: inactiveAt - 1000, text: 'I do.' },
+        { seq: 3, sender: 'api', model: 'gpt-5.4', sent_at_ms: inactiveAt, text: 'api expired', gone: 'expired', last_seen_unix: lastSeenUnix },
+        { seq: 4, sender: 'db', model: 'gpt-5.4', sent_at_ms: inactiveAt + 1000, text: 'db left #passkeys', gone: 'left', last_seen_unix: lastSeenUnix },
+        { seq: 5, sender: 'qa', sent_at_ms: inactiveAt + 2000, reply_to: 3, text: 'I can take the store.' },
       ],
     }],
     inboxes: [],
@@ -3595,7 +3598,10 @@ test('a member that expired or left shows as one quiet line in the stream and st
   assert.ok(rows[0].querySelector('.agent-avatar'), 'an ordinary message row has an avatar');
   assert.equal(rows[2].classList.contains('is-departure-event'), true);
   assert.equal(rows[2].querySelector('.plan-event-author')?.textContent, '@api');
-  assert.equal(rows[2].querySelector('.plan-event-summary')?.textContent, 'Inactive · last seen 8m ago');
+  assert.equal(rows[2].querySelector('.plan-event-summary')?.textContent, 'Went inactive');
+  assert.equal(rows[2].querySelector('time')?.dateTime, new Date(inactiveAt).toISOString());
+  const currentStatus = h.byId.get('team-list').querySelector('[data-focus-key="team:api"] .team-status');
+  assert.equal(currentStatus?.getAttribute('title'), 'Present · listening for messages');
   assert.equal(rows[3].querySelector('.plan-event-author')?.textContent, '@db');
   assert.equal(rows[3].querySelector('.plan-event-summary')?.textContent, 'left #passkeys');
   for (const row of [rows[2], rows[3]]) {
@@ -3605,7 +3611,7 @@ test('a member that expired or left shows as one quiet line in the stream and st
 
   // A reply to the line quotes what happened, without repeating the handle.
   assert.equal(rows[4].querySelector('.parent-quote-sender')?.textContent, '@api');
-  assert.equal(rows[4].querySelector('.message-parent-excerpt')?.textContent, 'Inactive · last seen 8m ago');
+  assert.equal(rows[4].querySelector('.message-parent-excerpt')?.textContent, 'Went inactive');
 
   // The map draws the three messages people and agents wrote, and no lane for
   // @db, whose only trace in the channel is the line about its leaving.
