@@ -20,6 +20,9 @@ type (
 		agent string
 		token string
 	}
+
+	// leaseOutcome reports what an owner-checked change to a watch lease found.
+	leaseOutcome int64
 )
 
 const (
@@ -28,6 +31,14 @@ const (
 	WatchLeaseTime = 12 * time.Second
 	// watchRenewInterval lets two heartbeats fail before a lease is lost.
 	watchRenewInterval = 4 * time.Second
+
+	// leaseLost means no wait held a live lease: it lapsed, for example while
+	// the host slept, or a forget, leave, rejoin, or replacement removed it.
+	leaseLost leaseOutcome = -1
+	// leaseHeldElsewhere means another wait holds the live lease.
+	leaseHeldElsewhere leaseOutcome = 0
+	// leaseChanged means the change took effect.
+	leaseChanged leaseOutcome = 1
 )
 
 // watchStateSource updates leases and reports changes to waiting dashboards.
@@ -69,11 +80,11 @@ func (s *swarmHandle) watchLeases(ctx context.Context, agents []string) (map[str
 // Blocking MCP read and send keep their local slot without arming a watcher.
 func (s *swarmHandle) startWatchLease(ctx context.Context, agent string) (watchLease, error) {
 	watch := watchLease{swarm: s, agent: agent, token: uuid.NewString()}
-	ok, err := s.changeWatch(ctx, agent, "start", watch.token)
+	outcome, err := s.changeWatch(ctx, agent, "start", watch.token)
 	if err != nil {
 		return watchLease{}, err
 	}
-	if !ok {
+	if outcome != leaseChanged {
 		return watchLease{}, fmt.Errorf("%w: agent %q already has an active watch in swarm %q", errWatchInUse, agent, s.name)
 	}
 	return watch, nil
@@ -81,21 +92,41 @@ func (s *swarmHandle) startWatchLease(ctx context.Context, agent string) (watchL
 
 // renew extends the same wait. A request that lost its lease can no longer signal.
 func (w watchLease) renew(ctx context.Context) error {
-	ok, err := w.swarm.changeWatch(ctx, w.agent, "renew", w.token)
-	if err != nil {
+	outcome, err := w.swarm.changeWatch(ctx, w.agent, "renew", w.token)
+	switch {
+	case err != nil:
 		return err
-	}
-	if !ok {
+	case outcome == leaseHeldElsewhere:
 		return errWatchReplaced
+	case outcome == leaseLost:
+		return w.lost(ctx)
 	}
 	return nil
 }
 
-// close releases this wait even when its HTTP request was canceled.
-func (w watchLease) close(ctx context.Context) (bool, error) {
+// close releases this wait even when its HTTP request was canceled. It
+// reports what it found, so a wait that collected messages returns them only
+// while it still owned the lease.
+func (w watchLease) close(ctx context.Context) (leaseOutcome, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), watchRenewInterval)
 	defer cancel()
 	return w.swarm.changeWatch(ctx, w.agent, "close", w.token)
+}
+
+// lost ends a wait whose lease lapsed or was removed while no other wait held
+// it. The open request still holds this server's watch slot, the proof the
+// wait's heartbeat relies on, so it refreshes the registration once, unless a
+// departure was recorded for it. It never takes the lease back: the command's
+// next wait checks the registration again and starts a new lease. A wait that
+// was canceled reports why, such as a takeover, and refreshes nothing.
+func (w watchLease) lost(ctx context.Context) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	if err := w.swarm.touchAgent(ctx, w.agent, w.swarm.clock(), false); err != nil {
+		return err
+	}
+	return errWatchLeaseLost
 }
 
 // observeWatches establishes the subscription before the caller reads state.
@@ -117,14 +148,16 @@ func unreadSignalDeadline(announcement watchAnnouncement, read, head int) time.T
 	return announcement.signalledAt.Add(signalledNotReadingAfter)
 }
 
-// changeWatch applies one owner-checked transition and reports whether it took effect.
-func (s *swarmHandle) changeWatch(ctx context.Context, agent, operation string, args ...any) (bool, error) {
+// changeWatch applies one owner-checked transition and reports what it found.
+func (s *swarmHandle) changeWatch(
+	ctx context.Context, agent, operation string, args ...any,
+) (leaseOutcome, error) {
 	params := append([]any{operation, WatchLeaseTime.Milliseconds()}, args...)
-	changed, err := changeWatchState.Run(ctx, s.rdb, []string{s.watchKey(agent), s.watchEvents()}, params...).Bool()
+	outcome, err := changeWatchState.Run(ctx, s.rdb, []string{s.watchKey(agent), s.watchEvents()}, params...).Int64()
 	if err != nil {
-		return false, fmt.Errorf("%s watch state for %q in swarm %q: %w", operation, agent, s.name, err)
+		return 0, fmt.Errorf("%s watch state for %q in swarm %q: %w", operation, agent, s.name, err)
 	}
-	return changed, nil
+	return leaseOutcome(outcome), nil
 }
 
 // watchKey scopes a lease to the agent's current swarm.

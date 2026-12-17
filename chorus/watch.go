@@ -136,6 +136,9 @@ func watchCallerError(err error) error {
 	if errors.Is(err, errWatchInUse) {
 		return genwatch.MakeWatchInUse(err)
 	}
+	if errors.Is(err, errWatchLeaseLost) {
+		return genwatch.MakeWatchLeaseLost(err)
+	}
 	if errors.Is(err, errInvalidCallerState) {
 		return genwatch.MakeInvalidCaller(err)
 	}

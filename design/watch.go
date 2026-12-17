@@ -79,12 +79,16 @@ var _ = Service("watch", func() {
 		Error("invalid_pattern", ErrorResult, "The agent handle or channel filter is malformed.")
 		Error("invalid_caller", ErrorResult, "The agent is not registered, is not subscribed to the channel, or already has a blocking watch.")
 		Error("watch_in_use", ErrorResult, "A blocking wait already owns the agent's watch.")
+		Error("watch_lease_lost", ErrorResult, "The wait's lease lapsed or was removed while no other wait held it, for example while the computer slept. The command starts a new wait, which checks the agent's registration again.", func() {
+			Temporary()
+		})
 		HTTP(func() {
 			POST("/watch/signal/collect")
 			Response(StatusOK)
 			Response("invalid_pattern", StatusBadRequest)
 			Response("invalid_caller", StatusConflict)
 			Response("watch_in_use", StatusConflict)
+			Response("watch_lease_lost", StatusConflict)
 		})
 	})
 

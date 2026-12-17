@@ -487,6 +487,7 @@ func (s *Service) swarm(ctx context.Context, name string) (*swarmHandle, error) 
 
 	created, err := openSwarm(
 		ctx, s.rdb, name, s.swarmTTL, s.streamMaxLen, s.onlineWindow, s.clock, s.releaseTerminal,
+		s.verifyBoundProcess,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("open swarm %q: %w", name, err)

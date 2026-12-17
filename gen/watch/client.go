@@ -32,6 +32,7 @@ func NewClient(collect, confirm goa.Endpoint) *Client {
 //   - "invalid_pattern" (type *goa.ServiceError): The agent handle or channel filter is malformed.
 //   - "invalid_caller" (type *goa.ServiceError): The agent is not registered, is not subscribed to the channel, or already has a blocking watch.
 //   - "watch_in_use" (type *goa.ServiceError): A blocking wait already owns the agent's watch.
+//   - "watch_lease_lost" (type *goa.ServiceError): The wait's lease lapsed or was removed while no other wait held it, for example while the computer slept. The command starts a new wait, which checks the agent's registration again.
 //   - error: internal error
 func (c *Client) Collect(ctx context.Context, p *CollectPayload) (res *CollectResult, err error) {
 	var ires any

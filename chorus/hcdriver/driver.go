@@ -150,7 +150,7 @@ func (d *driver) applyUpdate(ctx context.Context, inventory *terminalInventory, 
 		target = &terminalInventory{terminals: make(map[string]Terminal)}
 	}
 	for _, term := range update.Terminals {
-		if !d.tracked(term) {
+		if !d.bindings.tracked(term) {
 			target.remove(term.Address)
 			d.prune(ctx, term)
 			continue
@@ -170,9 +170,9 @@ func sameTerminalProgram(a, b Terminal) bool {
 }
 
 // tracked limits observation to a running local Chorus terminal.
-func (d *driver) tracked(term Terminal) bool {
+func (b *Bindings) tracked(term Terminal) bool {
 	return swarmName.MatchString(term.Labels[swarmLabel]) && handleName.MatchString(term.Labels[handleLabel]) &&
-		d.bindings.running(term)
+		b.running(term)
 }
 
 // prune checks managed labels that no longer point to a running program.

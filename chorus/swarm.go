@@ -49,6 +49,9 @@ type (
 		clock func() time.Time
 		// onLeft lets the daemon release a terminal after a final leave is saved.
 		onLeft func(context.Context, string, string)
+		// verifyTerminal asks Herdr whether the process bound to a handle's
+		// terminal still runs, before that handle's expiry is recorded.
+		verifyTerminal func(context.Context, string, string) (bool, error)
 		// watchMu guards watching.
 		watchMu sync.Mutex
 		// watching tracks agent handles with an active blocking watch on this swarm handle.
@@ -204,21 +207,23 @@ func openSwarm(
 	onlineWindow time.Duration,
 	clock func() time.Time,
 	onLeft func(context.Context, string, string),
+	verifyTerminal func(context.Context, string, string) (bool, error),
 ) (*swarmHandle, error) {
 	state, err := rmap.Join(ctx, swarmStateMapName(name), rdb, rmap.WithSlidingTTL(swarmTTL))
 	if err != nil {
 		return nil, fmt.Errorf("join swarm %q state map: %w", name, err)
 	}
 	return &swarmHandle{
-		name:         name,
-		rdb:          rdb,
-		state:        state,
-		swarmTTL:     swarmTTL,
-		streamMaxLen: streamMaxLen,
-		onlineWindow: onlineWindow,
-		clock:        clock,
-		onLeft:       onLeft,
-		watching:     make(map[string]*activeWatch),
+		name:           name,
+		rdb:            rdb,
+		state:          state,
+		swarmTTL:       swarmTTL,
+		streamMaxLen:   streamMaxLen,
+		onlineWindow:   onlineWindow,
+		clock:          clock,
+		onLeft:         onLeft,
+		verifyTerminal: verifyTerminal,
+		watching:       make(map[string]*activeWatch),
 	}, nil
 }
 
@@ -391,6 +396,11 @@ var errWatchProgramEnded = fmt.Errorf("%w: the assigned watch terminal ended", e
 
 // errWatchReplaced ends an unverified read when the assigned terminal takes over.
 var errWatchReplaced = fmt.Errorf("%w: another watch took over for this agent", errInvalidCallerState)
+
+// errWatchLeaseLost ends a wait whose lease lapsed or was removed while no
+// other wait held it, as when the host slept longer than the lease time. The
+// command starts a new wait, which checks the caller's registration again.
+var errWatchLeaseLost = errors.New("the watch lost its lease while Chorus could not renew it, for example while the computer slept")
 
 // errWatchInUse identifies a live wait that a reconnecting CLI can wait out.
 var errWatchInUse = fmt.Errorf("%w: watch in use", errInvalidCallerState)
@@ -946,7 +956,8 @@ func (s *swarmHandle) departuresDue(
 // expire records that handle's registration
 // ran out and tells its channels. It holds the handle's registration lease, the one
 // join and who hold while they register, so it never marks a handle that is
-// registering at the same moment.
+// registering at the same moment. A handle whose bound terminal process Herdr
+// still verifies is refreshed instead (see keepRunningTerminal).
 //
 // The expiry is decided first and announced second. One conditional write
 // replaces the record that was judged with one that says "expired, channels
@@ -979,6 +990,9 @@ func (s *swarmHandle) expire(
 	case rec.Gone == "":
 		if _, live := parseLiveAgentRecord(now, s.onlineWindow, raw, s.hasActiveWatch(handle)); live {
 			return nil
+		}
+		if kept, err := s.keepRunningTerminal(ctx, handle, now, s.verifyTerminal); err != nil || kept {
+			return err
 		}
 		model, _ := s.state.Get(modelMapKey(handle))
 		rec.Gone, rec.Untold = goneExpired, !isHTTPParticipant(model)
@@ -2027,10 +2041,16 @@ func (s *swarmHandle) readOrWait(
 				return unreadBatch{}, err
 			}
 			defer func() {
-				closed, closeErr := lease.close(ctx)
+				outcome, closeErr := lease.close(ctx)
 				err = errors.Join(err, closeErr)
-				if len(batch.lines) > 0 && !closed && err == nil {
+				if len(batch.lines) == 0 || err != nil {
+					return
+				}
+				switch outcome {
+				case leaseHeldElsewhere:
 					err = errWatchReplaced
+				case leaseLost:
+					err = lease.lost(ctx)
 				}
 			}()
 		}
