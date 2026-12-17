@@ -51,16 +51,17 @@ const (
 	// watchReconnectBackoff is the delay between reconnect attempts when a
 	// blocking "chorus watch" stream is interrupted by a daemon restart.
 	watchReconnectBackoff = 200 * time.Millisecond
-	// watchReconnectWindow bounds how long a blocking "chorus watch" waits for
-	// the server to come back up after a transport disconnect before failing.
-	// It covers a full restart by "chorus up" or an update: stopping the old
-	// server and waiting for the new one to answer can each take up to
-	// daemonReadyTimeout.
-	watchReconnectWindow = 2 * daemonReadyTimeout
 	// serveArgsFile names the file under ~/.chorus that records the server
 	// flags "chorus up" last started Chorus with, as a JSON array of strings.
 	serveArgsFile = "chorus.args"
 )
+
+// watchReconnectWindow bounds how long a blocking "chorus watch" waits for the
+// server to come back up after a transport disconnect before failing. It
+// covers a full restart by "chorus up" or an update: stopping the old server
+// and waiting for the new one to answer can each take up to
+// daemonReadyTimeout. It is a variable only so tests can shorten it.
+var watchReconnectWindow = 2 * daemonReadyTimeout
 
 // runUp is the one command a new user runs after installing Chorus. It
 // registers Chorus with the coding agents on this machine (the same global
@@ -391,6 +392,15 @@ func runWatch(args []string, out io.Writer) error {
 			}
 			if wait == 0 || callerError {
 				return err
+			}
+			if watchLeaseLost(err) {
+				// The server answered and ended a wait whose lease lapsed, for
+				// example while the computer slept. A lost lease takes at least
+				// the lease time or a new join, so the next wait starts at once.
+				// -wait still bounds the command, and no earlier disconnect
+				// counts against the reconnect window any more.
+				retryDeadline = time.Time{}
+				continue
 			}
 			now := time.Now()
 			if retryDeadline.IsZero() {

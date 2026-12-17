@@ -116,3 +116,11 @@ func watchInUse(err error) bool {
 	var serviceErr *goa.ServiceError
 	return errors.As(err, &serviceErr) && serviceErr.Name == "watch_in_use"
 }
+
+// watchLeaseLost identifies a wait the server ended because its lease lapsed
+// or was removed while no other wait held it. The server refreshed the
+// registration, so the command starts a new wait.
+func watchLeaseLost(err error) bool {
+	var serviceErr *goa.ServiceError
+	return errors.As(err, &serviceErr) && serviceErr.Name == "watch_lease_lost"
+}
