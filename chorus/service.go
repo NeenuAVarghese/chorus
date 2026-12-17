@@ -408,29 +408,41 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 }
 
 // CheckDepartures runs one departure check in every swarm this server has
-// open. It records expired registrations and tells their channels. It also finishes
-// announcements and leaves that an earlier failure left unfinished, and
-// forgets the handles that departed longer ago than the swarm TTL (the work of
-// swarmHandle.sweep).
+// open. It marks agents that stopped being reachable as dormant and tells
+// their channels. It also finishes announcements and leaves that an earlier
+// failure left unfinished, forgets the handles last seen longer ago than the
+// swarm TTL, and forgets agents whose handle is bound to another swarm (the
+// work of swarmHandle.sweep).
 //
 // The server's composition root calls it on a timer, so a member that drops
 // out is announced even while nobody calls join or who, which run the same
 // check for their own swarm. Several servers may call it at the same time: a
-// departure is settled under the departed handle's registration lease. A swarm
-// with nothing to settle costs no Redis call and produces no span. A failure
+// departure is settled under the departed handle's registration lease. One
+// Redis call reads every binding for the whole pass; a swarm with nothing to
+// settle costs nothing more and produces no span. A failure
 // is recorded on the span of the swarm it happened in; the next call starts
 // again from the stored state, so there is nothing for the caller to handle.
 func (s *Service) CheckDepartures(ctx context.Context) {
 	now := s.clock()
+	// One read of every binding serves the whole pass.
+	bindings, bindingsErr := s.rdb.HGetAll(ctx, agentSwarmHashKey).Result()
 	for _, sw := range s.openSwarms() {
+		var superseded []string
+		if bindingsErr == nil {
+			superseded = sw.supersededHandles(bindings)
+		}
 		expired, leaving, forgotten := sw.departuresDue(now)
-		if len(expired)+len(leaving)+len(forgotten) == 0 {
+		if bindingsErr == nil && len(superseded)+len(expired)+len(leaving)+len(forgotten) == 0 {
 			continue
 		}
 		spanCtx, span := s.tracer.Start(
 			ctx, "chorus.check_departures", trace.WithAttributes(attribute.String("chorus.swarm", sw.name)),
 		)
-		finishSpan(span, sw.settleDepartures(spanCtx, now, expired, leaving, forgotten))
+		err := sw.forgetSupersededHandles(spanCtx, superseded)
+		if bindingsErr != nil {
+			err = fmt.Errorf("read swarm bindings: %w", bindingsErr)
+		}
+		finishSpan(span, errors.Join(err, sw.settleDepartures(spanCtx, now, expired, leaving, forgotten)))
 	}
 }
 
@@ -549,7 +561,7 @@ func (s *Service) swarmHasRegisteredAgent(ctx context.Context, name string, agen
 			return false
 		}
 		model, _ := state.Get(modelMapKey(agent))
-		_, registered := parseRegisteredRecord(now, s.onlineWindow, raw, model, false)
+		_, registered := parseRegisteredRecord(now, s.onlineWindow, raw, model, false, false)
 		return registered
 	}), nil
 }

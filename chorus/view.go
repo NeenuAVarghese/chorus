@@ -448,16 +448,20 @@ func (v *viewService) build(
 	snap := sw.state.Map()
 	now := sw.clock()
 	var attention *genview.DashboardAttention
+	bindings, err := sw.rosterBindings(ctx, snap)
+	if err != nil {
+		return nil, err
+	}
 	// A browser can only resolve the person's handle once it has the roster.
 	// Always return that roster, even if the requested handle is unavailable.
-	if viewer != nil && !strings.EqualFold(*viewer, "all") && !sw.dashboardViewerClaimed(snap, *viewer, now) {
+	if viewer != nil && !strings.EqualFold(*viewer, "all") && !sw.dashboardViewerClaimed(snap, *viewer, now, bindings) {
 		attention = &genview.DashboardAttention{Viewer: *viewer, Conversations: []*genview.ConversationAttention{}}
 	}
 
 	// Phase 1: present participants with their subscriptions, and the agents
-	// that expired or left.
-	subsByAgent := sw.channelSubscriptions(snap, now)
-	present, gone, err := sw.members(ctx, snap, now)
+	// that are dormant or left.
+	subsByAgent := sw.channelSubscriptions(snap, now, bindings)
+	present, gone, err := sw.members(ctx, snap, now, bindings)
 	if err != nil {
 		return nil, err
 	}

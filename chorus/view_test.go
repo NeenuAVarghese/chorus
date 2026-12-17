@@ -465,6 +465,29 @@ func TestSwarmListKeepsSwarmsWithDormantMembers(t *testing.T) {
 	assert.Equal(t, []string{"busy-swarm"}, listSwarms(t, base))
 }
 
+// TestViewChangesWhenADormantAgentLeaves verifies that the view's change tag
+// covers agents that are not present: a dormant agent with no channel that
+// leaves changes only its departed entry, and a dashboard waiting with the
+// earlier tag still receives the new view.
+func TestViewChangesWhenADormantAgentLeaves(t *testing.T) {
+	cluster := newTestCluster(t, 1, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+	const swarm = "tag-departed"
+	base := cluster.replicas[0].httpServer.URL
+	solo := cluster.newAgent(0, swarm, "solo")
+	solo.call("who", map[string]any{})
+	observer := cluster.newAgent(0, swarm, "observer")
+	cluster.advanceClock(3 * time.Minute)
+	observer.call("who", map[string]any{})
+	dormant, tag := getView(t, base, swarm, "", 0, http.StatusOK)
+	require.Len(t, dormant.Departed, 1)
+	require.Equal(t, "expired", dormant.Departed[0].Gone)
+
+	solo.call("leave", map[string]any{"channels": []string{"#none"}})
+	left, _ := getView(t, base, swarm, tag, 0, http.StatusOK)
+	require.Len(t, left.Departed, 1)
+	assert.Equal(t, "left", left.Departed[0].Gone)
+}
+
 // TestSwarmListReadsLatestPresenceWithoutKeepingSwarmsOpen verifies that
 // listing a swarm this server never opened leaves no subscription to it
 // behind, and that GET /swarms decides from the presence stored in Redis even

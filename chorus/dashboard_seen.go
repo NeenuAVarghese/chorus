@@ -88,8 +88,10 @@ func (v *viewService) seen(ctx context.Context, swarm, viewer string, groups []*
 
 // dashboardViewerClaimed reports whether a registered agent, reachable or
 // dormant, or a reachable local service uses the viewer's name, including a
-// case variant of that name.
-func (sw *swarmHandle) dashboardViewerClaimed(snap map[string]string, viewer string, now time.Time) bool {
+// case variant of that name. bindings comes from swarmHandle.bindings.
+func (sw *swarmHandle) dashboardViewerClaimed(
+	snap map[string]string, viewer string, now time.Time, bindings map[string]string,
+) bool {
 	for key, raw := range snap {
 		handle, ok := strings.CutPrefix(key, prefixAgent)
 		if !ok || !strings.EqualFold(handle, viewer) || participantKind(snap[modelMapKey(handle)]) == humanModel {
@@ -97,6 +99,7 @@ func (sw *swarmHandle) dashboardViewerClaimed(snap map[string]string, viewer str
 		}
 		if _, registered := parseRegisteredRecord(
 			now, sw.onlineWindow, raw, snap[modelMapKey(handle)], sw.hasActiveWatch(handle),
+			sw.movedAway(bindings, handle),
 		); registered {
 			return true
 		}
@@ -218,7 +221,11 @@ func (sw *swarmHandle) acknowledgeDashboardMessages(
 		return fmt.Errorf("sync swarm before acknowledging dashboard messages: %w", err)
 	}
 	snap := sw.state.Map()
-	if sw.dashboardViewerClaimed(snap, viewer, sw.clock()) {
+	bindings, err := sw.rosterBindings(ctx, snap)
+	if err != nil {
+		return err
+	}
+	if sw.dashboardViewerClaimed(snap, viewer, sw.clock(), bindings) {
 		return errInvalidViewer
 	}
 	events, err := sw.snapshotTarget(ctx, group.Source)

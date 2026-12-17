@@ -11,6 +11,7 @@ import (
 	"github.com/goadesign/chorus/chorus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"goa.design/pulse/rmap"
 	"goa.design/pulse/semaphore"
 )
 
@@ -151,8 +152,8 @@ func TestDepartureAnnouncementResumesAfterFailure(t *testing.T) {
 // holder, so that no line can be written yet, the dormancy is already
 // recorded: the member is no longer listed as present, while its read keeps
 // waiting because the member is still registered. The line follows once the
-// channel is free, and a message for the member still reaches its read. A
-// line is thus never published about a member that is still reachable.
+// channel is free, and the member's read, still open, delivers it. A line is
+// thus never published about a member that is still reachable.
 func TestDormancyIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	ctx := context.Background()
 	c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
@@ -214,13 +215,13 @@ func TestDormancyIsRecordedBeforeItIsAnnounced(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check did not finish after #arch was released")
 	}
-	assert.Equal(t, "#arch#1 ! api not reachable (last seen 2m ago; still subscribed)", lead.call("read", map[string]any{}))
-	lead.send("#arch", "@api are you there?", 0)
+	const line = "#arch#1 ! api not reachable (last seen 2m ago; still subscribed)"
+	assert.Equal(t, line, lead.call("read", map[string]any{}))
 	select {
 	case out := <-reading:
-		assert.Contains(t, out, "@lead: @api are you there?", "the dormant member's read delivers the message")
+		assert.Equal(t, line, out, "the dormant member's open read delivers what its channel was told")
 	case <-time.After(5 * time.Second):
-		t.Fatal("a message for the dormant member did not reach its read")
+		t.Fatal("the dormant member's read did not deliver the line")
 	}
 }
 
@@ -692,4 +693,25 @@ func TestLeaveAfterDormancyIsAnnounced(t *testing.T) {
 
 	assert.Equal(t, "left #work", alice.call("leave", join))
 	assert.Equal(t, "#work#2 ! alice left #work", bob.call("read", map[string]any{}))
+}
+
+// TestCallResumesARecentDormantMark verifies that any call resumes a dormant
+// agent at once, even when the mark carries a recent last-seen time, as one
+// written by a server whose clock runs behind would: the refresh that is
+// otherwise written at most once per presence interval is not skipped.
+func TestCallResumesARecentDormantMark(t *testing.T) {
+	c := newTestCluster(t, 1, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+	const swarm = "recent-mark"
+	api := c.newAgent(0, swarm, "api")
+	api.call("join", map[string]any{"channels": []string{"#work"}})
+	state, err := rmap.Join(t.Context(), "chorus:"+swarm+":state", c.rdb)
+	require.NoError(t, err)
+	defer state.Close()
+	marked := fmt.Sprintf(`{"ts":%d,"gone":"expired"}`, c.currentTime().Unix())
+	_, err = state.SetAndWait(t.Context(), "agent:api", marked)
+	require.NoError(t, err)
+
+	c.advanceClock(time.Second)
+	assert.Equal(t, "none", api.call("read", map[string]any{}))
+	assertStoredRegistration(t, c, swarm, "api", c.currentTime().Unix(), "")
 }

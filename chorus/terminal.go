@@ -260,22 +260,19 @@ func finishTerminalClaim(span trace.Span, err error) error {
 }
 
 // keepRunningTerminal refreshes handle's registration, whose last call is
-// older than the online window, while verify confirms through Herdr that the
-// process Chorus bound to the handle's terminal still runs, so the handle
-// stays reachable. A host that sleeps stops its agents and this server
-// together, so the time it slept is no evidence that a program stopped. The
-// departure check passes the swarm's verifyTerminal before it marks a handle
-// unreachable. The caller holds the handle's registration lease with
-// synchronized state. When Herdr cannot answer, nothing is kept, so an
-// unreachable Herdr never keeps a program that ended reachable.
-func (s *swarmHandle) keepRunningTerminal(
-	ctx context.Context, handle string, now time.Time,
-	verify func(ctx context.Context, swarm, handle string) (bool, error),
-) (bool, error) {
+// older than the online window, while the swarm's verifyTerminal confirms
+// through Herdr that the process Chorus bound to the handle's terminal still
+// runs, so the handle stays reachable. A host that sleeps stops its agents
+// and this server together, so the time it slept is no evidence that a
+// program stopped. The departure check calls it before it marks a handle
+// unreachable, holding the handle's registration lease with synchronized
+// state. When Herdr cannot answer, nothing is kept, so an unreachable Herdr
+// never keeps a program that ended reachable.
+func (s *swarmHandle) keepRunningTerminal(ctx context.Context, handle string, now time.Time) (bool, error) {
 	if !s.terminalMayKeep(handle) {
 		return false, nil
 	}
-	if verified, err := verify(ctx, s.name, handle); err != nil || !verified {
+	if verified, err := s.verifyTerminal(ctx, s.name, handle); err != nil || !verified {
 		return false, nil
 	}
 	trace.SpanFromContext(ctx).AddEvent("registration kept", trace.WithAttributes(
@@ -296,7 +293,7 @@ func (s *swarmHandle) terminalMayKeep(handle string) bool {
 		return false
 	}
 	raw, _ := s.state.Get(agentMapKey(handle))
-	if rec, valid := parseAgentRecord(raw); !valid || rec.Gone == goneLeft {
+	if rec, valid := parseAgentRecord(raw); !valid || rec.ended() {
 		return false
 	}
 	// A failed leave can remove the last subscription before recording

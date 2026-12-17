@@ -250,7 +250,7 @@ func TestDashboardSeenFollowsAgentRegistration(t *testing.T) {
 			witness, _ := scopedDashboardView(t, base, swarm, "witness", "", http.StatusOK)
 			require.Len(t, witness.Conversations, 1)
 			if !tc.leave {
-				acknowledgeConversation(t, base, swarm, viewer, witness.Conversations[0], http.StatusBadRequest)
+				acknowledgeConversation(t, base, swarm, viewer, witness.Conversations[0], http.StatusConflict)
 				previous.call("leave", join)
 			}
 

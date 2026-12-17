@@ -130,6 +130,16 @@ func (s *Service) claimParticipant(
 	if err := sw.state.Sync(ctx); err != nil {
 		return nil, fmt.Errorf("sync registration for %q: %w", handle, err)
 	}
+	// A deletion of an earlier registration that stopped partway is finished
+	// before the handle registers again, so nothing it was deleting survives
+	// into the new registration.
+	if raw, ok := sw.state.Get(agentMapKey(handle)); ok {
+		if rec, _ := parseAgentRecord(raw); rec.Gone == goneForgetting {
+			if err := sw.dropRegistration(ctx, handle, raw); err != nil {
+				return nil, err
+			}
+		}
+	}
 	current, _ := sw.state.Get(modelMapKey(handle))
 	registered := sw.isRegistered(handle)
 	if registered && participantKind(current) != participantKind(model) {

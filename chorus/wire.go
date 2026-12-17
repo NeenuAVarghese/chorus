@@ -83,7 +83,8 @@ type (
 		// dormant: it is still registered and subscribed, and its next call
 		// clears the mark. A person or local service marked goneExpired, and
 		// any handle marked goneLeft, is no longer registered: the next join
-		// or who replaces the record with a fresh registration.
+		// or who replaces the record with a fresh registration. goneForgetting
+		// marks a record the swarm is deleting; it is never shown.
 		Gone string `json:"gone,omitempty"`
 		// Untold is true from the write that records an agent's expiry until
 		// every channel the agent is subscribed to has been told. The expiry
@@ -469,12 +470,6 @@ func formatNotReachableLine(handle string, age time.Duration, saved bool) string
 	return line + ")"
 }
 
-// formatMovedLine tells a sender that handle, which its message addresses,
-// is registered in another swarm, so nothing in this swarm reaches it.
-func formatMovedLine(handle string) string {
-	return fmt.Sprintf("! not present: @%s (registered in another swarm)", handle)
-}
-
 // formatNotInChannelLine tells a sender that handle is present in the swarm
 // but not subscribed to channel, so it never receives the channel's messages.
 func formatNotInChannelLine(handle, channel string) string {
@@ -632,17 +627,30 @@ func parseLiveAgentRecord(
 // forgets it: being unreachable makes it dormant, not gone, so a timer never
 // decides that an agent left. A person or a local service is registered
 // only while it is reachable, since it is registered only while it posts.
+// moved reports that the handle's binding names another swarm: a server
+// older than dormancy moved it there after it expired here and left this
+// record behind. The binding is authoritative, so such a record is not
+// registered here, whatever this server's clock says about its last call.
 func parseRegisteredRecord(
-	now time.Time, onlineWindow time.Duration, raw, model string, watching bool,
+	now time.Time, onlineWindow time.Duration, raw, model string, watching, moved bool,
 ) (agentRecord, bool) {
+	if moved {
+		return agentRecord{}, false
+	}
 	if isHTTPParticipant(model) {
 		return parseLiveAgentRecord(now, onlineWindow, raw, watching)
 	}
 	rec, valid := parseAgentRecord(raw)
-	if !valid || rec.Gone == goneLeft {
+	if !valid || rec.ended() {
 		return agentRecord{}, false
 	}
 	return rec, true
+}
+
+// ended reports a record whose registration is over: the handle left its last
+// channel, or the swarm is forgetting it.
+func (r agentRecord) ended() bool {
+	return r.Gone == goneLeft || r.Gone == goneForgetting
 }
 
 // parseSeq parses a positive integer sequence number. An empty or
