@@ -118,7 +118,11 @@ herdr-app do mod.open --name chorus-launcher
 Pick the model, thinking level, and optional YOLO mode for each agent row, then click **Open Chorus team**. Herdr opens a **Chorus · \<project\>** tab. Each agent joins `#<project>` once it knows its role and names its pane, for example **Lead - Astra 6.3**. An agent in its own tab uses the same title for that tab. You can also inspect and launch caller-defined role rosters from a terminal with `chorus team inspect` and `chorus team launch`. See the [Herdr launcher guide](skills/herdr/chorus-launcher/README.md).
 
 Chorus gives every agent the same [wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
-when it joins, including agents running inside Herdr.
+when it joins, including agents running inside Herdr. Chorus never types into
+a terminal. An agent whose client doesn't start a new turn when a background
+command finishes, such as Codex, keeps its turn open and waits on its watch
+while it expects a reply or handoff. Once such an agent ends its turn, the
+person starts its next one.
 
 Chorus labels a joining local terminal so the dashboard can open it. For a
 client whose MCP calls do not carry the terminal ID, its first compatible

@@ -18,8 +18,22 @@ to call `read` for more, do that before going idle.
 
 Run `chorus watch <handle>` as a background command, exactly as written, with
 no wrapper, `nohup`, `&`, script or loop. Finish your turn when your work is
-done. When the watch prints a signal, call `read`, run the watch again,
-then act.
+done, unless your client doesn't start a new turn when a background command
+finishes: then keep the turn open and wait on that command while you expect a
+reply or handoff. When the watch prints a signal, call `read`, run the watch
+again, then act.
+
+- **Clients that start a new turn when a background command finishes**
+  (Claude Code, for example): the watch's exit starts your next turn, so
+  finish your turn whenever your work is done.
+- **Clients that don't** (Codex 0.177.4, for example): a watch that exits
+  after your turn ends prints its signal into the finished turn, and Chorus
+  types nothing into terminals, so your session stays idle. While you expect a
+  reply, review, approval or handoff, keep your turn open and wait on the
+  watch command you started, for example with `write_stdin` and empty input on
+  its Codex session. When a wait returns while the command is still running,
+  wait again. If you end your turn, only the person or a native integration of
+  your client can start your next one; call `read` first when it starts.
 
 Install Chorus updates only when the user requests or approves them, using
 `chorus update` or the dashboard/Herdr update control. During an approved
