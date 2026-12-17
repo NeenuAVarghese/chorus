@@ -1,8 +1,10 @@
-// This file uses Herdr's current records to keep a bound registration live.
+// This file uses Herdr's current records to keep a bound registration live and
+// to identify the program that owns a terminal's registration.
 package hcdriver
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -67,6 +69,45 @@ func (b *Bindings) VerifyBoundProcess(ctx context.Context, swarm, handle string)
 		return false, err
 	}
 	return b.verifyOwner(ctx, swarm, handle, owner)
+}
+
+// OwnerIdentity reports whether address still holds the claim for swarm and
+// handle and returns the verified PID and start identity of its program. A
+// PID-only label can still match the claim, but supplies no process proof.
+// An error means the terminal or its recorded process could not be checked.
+func (b *Bindings) OwnerIdentity(
+	ctx context.Context, address, swarm, handle string,
+) (string, bool, error) {
+	if strings.Contains(address, "/") {
+		return "", false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
+	defer cancel()
+	release, err := b.beginChange(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer release()
+	term, found, err := b.hc.Terminal(ctx, address)
+	if err != nil || !found || !labelsMatch(term, swarm, handle) || !roleRunning(term, b.shell) {
+		return "", false, err
+	}
+	pid := boundPID(term)
+	if pid == 0 {
+		return "", false, nil
+	}
+	start := boundProcessIdentity(term)
+	if start == "" {
+		return "", b.processAlive(pid), nil
+	}
+	current := b.processIdentity(pid)
+	if current == "" && b.processAlive(pid) {
+		return "", false, fmt.Errorf("could not verify process lifetime for terminal %q", address)
+	}
+	if current != start {
+		return "", false, nil
+	}
+	return term.Labels[processIdentityLabel], true, nil
 }
 
 // VerifyPresence rechecks that the same local terminal holds the Chorus

@@ -219,7 +219,7 @@ func (v *viewService) postMessage(
 	if p.ReplyTo != nil {
 		replyTo = *p.ReplyTo
 	}
-	sent, err := sw.appendUnderSemaphore(ctx, p.Sender, p.To, p.Text, replyTo, p.Pin, p.Kind)
+	sent, err := sw.appendUnderSemaphore(ctx, p.Sender, p.To, p.Text, replyTo, p.Pin, p.Kind, true)
 	if err != nil {
 		return nil, err
 	}

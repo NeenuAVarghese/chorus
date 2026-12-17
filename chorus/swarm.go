@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/goadesign/chorus/chorus/hcdriver"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -103,6 +104,14 @@ type (
 
 	// getUnread either collects a batch or reads and consumes it in one call.
 	getUnread func(ctx context.Context, agent, from string, limit int, mentionsOnly bool) (unreadBatch, error)
+
+	// commitGuard runs commit, which saves a request's read positions, only
+	// while the terminal claim the request was verified against still holds
+	// (see Service.claimedCommit). It returns an error that wraps
+	// errReadNotDelivered, and runs nothing, when the claim no longer holds or
+	// cannot be checked. A request without a verified terminal claim has no
+	// guard and commits as before.
+	commitGuard func(ctx context.Context, positions []cursorUpdate, commit func(context.Context)) error
 
 	// joinedChannel buffers per-channel tail state during a multi-channel join
 	// before the caller's subscription and presence updates are committed to rmap.
@@ -462,6 +471,15 @@ var errWatchLeaseLost = errors.New("the watch lost its lease while Chorus could 
 // errWatchInUse identifies a live wait that a reconnecting CLI can wait out.
 var errWatchInUse = fmt.Errorf("%w: watch in use", errInvalidCallerState)
 
+// errReadNotDelivered marks a read whose positions were not saved because the
+// request's terminal claim no longer holds or could not be checked (see
+// Service.claimedCommit). No collected message was returned.
+var errReadNotDelivered = errors.New("reading unavailable")
+
+// errClaimUnverified marks a terminal claim Herdr could not check when the
+// read was to be saved. Nothing was read, so the same read can be retried.
+var errClaimUnverified = errors.New("could not verify the calling terminal; nothing was read; call read to retry")
+
 // acquireWatch begins a blocking read. An assigned replacement can take over
 // after Herdr verifies its ownership and the earlier read has no live owner.
 func (s *swarmHandle) acquireWatch(
@@ -542,7 +560,9 @@ func (s *swarmHandle) touchAgent(ctx context.Context, agent string, now time.Tim
 	}
 	dormant := rec.Gone != ""
 	if dormant || now.Unix()-rec.LastSeenUnix >= int64(s.presenceInterval().Seconds()) {
-		current, exists, updated, err := s.updatePresence(ctx, agent, raw, agentRecord{LastSeenUnix: now.Unix()})
+		rec.LastSeenUnix = now.Unix()
+		rec.Gone, rec.Untold = "", false
+		current, exists, updated, err := s.updatePresence(ctx, agent, raw, rec)
 		if err != nil {
 			return err
 		}
@@ -589,8 +609,12 @@ func (s *swarmHandle) updatePresence(
 }
 
 // registerPresence makes a declared participant visible to other callers.
-func (s *swarmHandle) registerPresence(ctx context.Context, agent string, now time.Time) error {
-	encoded, err := encodeAgentRecord(agentRecord{LastSeenUnix: now.Unix()})
+// An empty id starts a new registration; otherwise this is a repeat join.
+func (s *swarmHandle) registerPresence(ctx context.Context, agent, id string, now time.Time) error {
+	if id == "" {
+		id = uuid.NewString()
+	}
+	encoded, err := encodeAgentRecord(agentRecord{LastSeenUnix: now.Unix(), RegistrationID: id})
 	if err != nil {
 		return err
 	}
@@ -598,6 +622,36 @@ func (s *swarmHandle) registerPresence(ctx context.Context, agent string, now ti
 		return fmt.Errorf("register presence for %q: %w", agent, err)
 	}
 	return nil
+}
+
+// registrationIdentity reads the ID of a registered agent under its handle
+// lease. A legacy record acquires an ID before a verified caller can depend
+// on it. The conditional write preserves a concurrent presence refresh.
+func (s *swarmHandle) registrationIdentity(ctx context.Context, agent string) (string, error) {
+	key := agentMapKey(agent)
+	raw, _ := s.state.Get(key)
+	for {
+		record, valid := parseAgentRecord(raw)
+		if !valid || record.ended() {
+			return "", fmt.Errorf("%w: %q has no registration in swarm %q", errInvalidCallerState, agent, s.name)
+		}
+		if record.RegistrationID != "" {
+			return record.RegistrationID, nil
+		}
+		record.RegistrationID = uuid.NewString()
+		encoded, err := encodeAgentRecord(record)
+		if err != nil {
+			return "", err
+		}
+		current, _, updated, err := s.state.TestAndSetEx(ctx, key, raw, encoded)
+		if err != nil {
+			return "", fmt.Errorf("save registration identity for %q: %w", agent, err)
+		}
+		if updated {
+			return record.RegistrationID, nil
+		}
+		raw = current
+	}
 }
 
 // presenceInterval keeps presence fresh even with a shorter online window.
@@ -1844,6 +1898,7 @@ func (s *swarmHandle) publish(
 	pin bool,
 	waitSec int,
 	owner *watchProgram,
+	guard commitGuard,
 ) (string, error) {
 	if strings.HasPrefix(target, "#") {
 		if err := s.requireChannelMember(ctx, sender, target); err != nil {
@@ -1851,7 +1906,7 @@ func (s *swarmHandle) publish(
 		}
 	}
 	waitCtx := ctx
-	drain := s.drainUnread(ctx)
+	drain := s.drainUnread(ctx, guard)
 	if waitSec > 0 {
 		claimed, release, err := s.acquireWatch(ctx, sender, owner)
 		if err != nil {
@@ -1868,27 +1923,39 @@ func (s *swarmHandle) publish(
 	// Drain any pre-existing unread messages across sender's current
 	// subscriptions before acquiring the target semaphore so sender's cursor on
 	// an already-subscribed target is caught up to head prior to publication.
+	// A terminal claim that no longer holds refuses the send here, before
+	// anything is stored.
 	first, err := drain(ctx, sender, "", defaultReadLimit, false)
 	if err != nil {
 		return "", err
 	}
 	unread := first.lines
 
-	sent, err := s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent")
+	sent, err := s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent", guard == nil)
 	if err != nil {
 		return "", err
 	}
 
+	// The message is stored from here on, so a claim that stops holding
+	// leaves the receipt and says that reading is unavailable; an error would
+	// invite the sender to send the message again.
+	var notDelivered error
 	if remaining := defaultReadLimit - len(unread); remaining > 0 {
 		moreUnread, err := drain(ctx, sender, "", remaining, false)
-		if err != nil {
+		switch {
+		case errors.Is(err, errReadNotDelivered):
+			notDelivered = err
+		case err != nil:
 			return "", err
 		}
 		unread = append(unread, moreUnread.lines...)
 	}
-	if len(unread) == 0 && waitSec > 0 {
+	if notDelivered == nil && len(unread) == 0 && waitSec > 0 {
 		waited, err := s.waitForUnread(waitCtx, sender, "", waitSec, defaultReadLimit, true, drain, owner, nil)
-		if err != nil && !errors.Is(err, errWatchReplaced) && !errors.Is(err, errWatchProgramEnded) {
+		switch {
+		case errors.Is(err, errReadNotDelivered):
+			notDelivered = err
+		case err != nil && !errors.Is(err, errWatchReplaced) && !errors.Is(err, errWatchProgramEnded):
 			return "", err
 		}
 		unread = waited.lines
@@ -1897,14 +1964,17 @@ func (s *swarmHandle) publish(
 	if err != nil {
 		absent = append(absent, watchStatusUnavailable(ctx, err))
 	}
+	if notDelivered != nil {
+		absent = append(absent, formatReadingUnavailableLine(notDelivered))
+	}
 	return formatSendOutput(target, sent.event.Seq, absent, unread), nil
 }
 
 // appendUnderSemaphore acquires the 1-slot publication semaphore for target,
 // increments the target sequence number, appends the message event to the
-// target's Pulse stream, advances sender's own cursor when caught up so
-// concurrent watchers for sender never wake on self-sent messages, records any
-// channel @mentions, reply targets, or pinned manifest in rmap, and commits the
+// target's Pulse stream, advances an unguarded sender's own cursor when caught
+// up, records any channel @mentions, reply targets, or pinned manifest in
+// rmap, and commits the
 // updated head sequence to rmap via SetAndWait before releasing the semaphore.
 func (s *swarmHandle) appendUnderSemaphore(
 	ctx context.Context,
@@ -1914,6 +1984,7 @@ func (s *swarmHandle) appendUnderSemaphore(
 	replyTo int,
 	pin bool,
 	kind string,
+	advanceSender bool,
 ) (*publishedMessage, error) {
 	ctx, release, err := s.acquireTargetLease(ctx, target)
 	if err != nil {
@@ -1982,13 +2053,14 @@ func (s *swarmHandle) appendUnderSemaphore(
 		}
 	}
 
-	// Mark a local poster caught up through its own post. MCP senders keep
-	// any older unread messages unless they were already caught up.
-	curRaw, _ := s.state.Get(cursorMapKey(sender, target))
-	if (strings.HasPrefix(target, "#") || strings.EqualFold(target, "@"+sender)) &&
-		(kind != "agent" || parseSeq(curRaw) == seq-1) {
-		if _, err := s.state.Set(ctx, cursorMapKey(sender, target), strconv.Itoa(seq)); err != nil {
-			return nil, fmt.Errorf("advance sender cursor for %s: %w", target, err)
+	// Mark a local poster or a caught-up ordinary agent through its own
+	// post. A verified claim saves positions only through its guarded drain.
+	if advanceSender && (strings.HasPrefix(target, "#") || strings.EqualFold(target, "@"+sender)) {
+		curRaw, _ := s.state.Get(cursorMapKey(sender, target))
+		if kind != "agent" || parseSeq(curRaw) == seq-1 {
+			if _, err := s.state.Set(ctx, cursorMapKey(sender, target), strconv.Itoa(seq)); err != nil {
+				return nil, fmt.Errorf("advance sender cursor for %s: %w", target, err)
+			}
 		}
 	}
 
@@ -2313,8 +2385,9 @@ func (s *swarmHandle) readUnread(
 	limit int,
 	mentionsOnly bool,
 	owner *watchProgram,
+	guard commitGuard,
 ) (string, error) {
-	batch, err := s.readOrWait(ctx, agent, from, waitSec, limit, mentionsOnly, s.drainUnread(ctx), owner, nil)
+	batch, err := s.readOrWait(ctx, agent, from, waitSec, limit, mentionsOnly, s.drainUnread(ctx, guard), owner, nil)
 	if err != nil {
 		return "", err
 	}
@@ -2503,7 +2576,9 @@ func (s *swarmHandle) waitForUnread(
 
 // drainUnread creates the collector for an MCP join, read, or send. A takeover can
 // cancel selection. Once selected, the request commits the cursors and returns
-// those messages before the replacement gets the slot.
+// those messages before the replacement gets the slot. A request with a
+// verified terminal claim commits through guard: when the claim no longer
+// holds, nothing is saved and no collected line is returned.
 //
 // A failed save can still have reached Redis before its reply was lost, so
 // the result holds every target's messages up to and including the first
@@ -2511,29 +2586,45 @@ func (s *swarmHandle) waitForUnread(
 // next read, and the failure is recorded on the request's span. The failed
 // target's messages may repeat on the next read, but no message is skipped.
 // An error means collection failed and no position moved.
-func (s *swarmHandle) drainUnread(requestCtx context.Context) getUnread {
+func (s *swarmHandle) drainUnread(requestCtx context.Context, guard commitGuard) getUnread {
 	return func(ctx context.Context, agent, from string, limit int, mentionsOnly bool) (unreadBatch, error) {
 		batch, err := s.collectUnread(ctx, agent, from, limit, mentionsOnly)
-		if err != nil {
+		if err != nil || len(batch.cursors) == 0 {
+			return batch, err
+		}
+		if guard == nil {
+			return s.commitReadPositions(requestCtx, agent, batch), nil
+		}
+		var committed unreadBatch
+		if err := guard(requestCtx, batch.cursors, func(ctx context.Context) {
+			committed = s.commitReadPositions(ctx, agent, batch)
+		}); err != nil {
+			if !errors.Is(err, errInvalidCallerState) {
+				recordReadFailure(requestCtx, err)
+			}
 			return unreadBatch{}, err
 		}
-		for i, position := range batch.cursors {
-			key := cursorMapKey(agent, position.target)
-			if err := s.advanceReadPosition(requestCtx, key, position.through); err != nil {
-				recordReadFailure(requestCtx, fmt.Errorf("commit cursor %s: %w", key, err))
-				return batch.through(i + 1), nil
-			}
-		}
-		if len(batch.cursors) > 0 {
-			// Every position is already saved in Redis. If this replica's
-			// copy cannot catch up, a later read here may repeat these
-			// messages, but none can be lost.
-			if err := s.state.Sync(requestCtx); err != nil {
-				recordReadFailure(requestCtx, fmt.Errorf("sync committed read positions: %w", err))
-			}
-		}
-		return batch, nil
+		return committed, nil
 	}
+}
+
+// commitReadPositions saves the read positions batch reached for agent and
+// returns the part of batch they cover.
+func (s *swarmHandle) commitReadPositions(ctx context.Context, agent string, batch unreadBatch) unreadBatch {
+	for i, position := range batch.cursors {
+		key := cursorMapKey(agent, position.target)
+		if err := s.advanceReadPosition(ctx, key, position.through); err != nil {
+			recordReadFailure(ctx, fmt.Errorf("commit cursor %s: %w", key, err))
+			return batch.through(i + 1)
+		}
+	}
+	// Every position is already saved in Redis. If this replica's copy
+	// cannot catch up, a later read here may repeat these messages, but none
+	// can be lost.
+	if err := s.state.Sync(ctx); err != nil {
+		recordReadFailure(ctx, fmt.Errorf("sync committed read positions: %w", err))
+	}
+	return batch
 }
 
 // through keeps the first n targets' positions and the lines they delivered.

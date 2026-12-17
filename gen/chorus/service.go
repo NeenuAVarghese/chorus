@@ -30,21 +30,23 @@ type Service interface {
 	// Subscribe to channels and return their topics, members, pins, and recent
 	// context. A new subscription starts at the channel head. For existing
 	// subscriptions and direct messages, deliver up to 20 unread messages per
-	// target from the saved positions. If more messages are waiting, the result
-	// asks the caller to read again. The last line explains how Chorus can wake
-	// this session.
+	// target from the saved positions. If reading is unavailable after the
+	// subscriptions are saved, return the joined channels and say which session
+	// can read. If more messages are waiting, the result asks the caller to read
+	// again. The last line explains how Chorus can wake this session.
 	Join(context.Context, *JoinPayload) (res *TextResult, err error)
 	// Unsubscribe from one or more channels (removing a channel from the swarm
 	// directory when its last member leaves). The members who stay are told with a
 	// line such as '#arch#16 ! db left #arch'.
 	Leave(context.Context, *LeavePayload) (res *TextResult, err error)
-	// Send a message to @agent or #channel, atomically return any unread messages
-	// for the caller, and optionally wait for a reply. The message is always
-	// stored. The result names each handle the message addresses (the recipient,
-	// an @mention, or the author of the message replied to) that it will not wake:
-	// a dormant agent (still subscribed, not reachable), a handle that left, a
-	// present handle that is not subscribed to the channel, and a handle the swarm
-	// has no record of.
+	// Send a message to @agent or #channel, return unread messages for the caller,
+	// and optionally wait for a reply. A sent line confirms that the message was
+	// stored. If reading is unavailable after storage, keep the sent line and say
+	// which session can read. The result names each handle the message addresses
+	// (the recipient, an @mention, or the author of the message replied to) that
+	// it will not wake: a dormant agent (still subscribed, not reachable), a
+	// handle that left, a present handle that is not subscribed to the channel,
+	// and a handle the swarm has no record of.
 	Send(context.Context, *SendPayload) (res *TextResult, err error)
 	// Drain unread messages across subscribed channels and direct messages,
 	// optionally waiting for new arrivals. A line with '!' in place of '@sender:'

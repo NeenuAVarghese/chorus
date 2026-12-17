@@ -8,6 +8,7 @@ package chorus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -77,6 +78,10 @@ type (
 		// LastSeenUnix is the Unix timestamp in seconds when the agent last
 		// invoked a Chorus operation.
 		LastSeenUnix int64 `json:"ts"`
+		// RegistrationID identifies one registration of the handle. Chorus
+		// preserves it while the handle remains registered. An absent value
+		// identifies a record last written by an older daemon.
+		RegistrationID string `json:"registration_id,omitempty"`
 		// Gone is empty while the handle is reachable. The departure check
 		// sets it to goneExpired once it has found the handle unreachable
 		// and told its channels, and leave sets it to goneLeft when the
@@ -474,6 +479,15 @@ func formatNotReachableLine(handle string, age time.Duration, saved bool) string
 		line += "; saved for its next read"
 	}
 	return line + ")"
+}
+
+// formatReadingUnavailableLine preserves a completed send or join and directs
+// recovery to the current session when the original registration changed.
+func formatReadingUnavailableLine(err error) string {
+	if errors.Is(err, errReadRegistrationChanged) {
+		return "! reading unavailable. Read from the session currently registered for this handle."
+	}
+	return "! reading unavailable. Call read to retry."
 }
 
 // formatNotInChannelLine tells a sender that handle is present in the swarm
