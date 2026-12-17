@@ -218,15 +218,17 @@ func TestDashboardSeenDistinguishesHumanHandleSpellings(t *testing.T) {
 	assert.Empty(t, seen.Conversations)
 }
 
-// TestDashboardSeenAllowsInactiveAgentHandles verifies that a person can see
-// and acknowledge a conversation before posting under a now-available name.
-func TestDashboardSeenAllowsInactiveAgentHandles(t *testing.T) {
+// TestDashboardSeenFollowsAgentRegistration verifies that a person can see
+// and acknowledge a conversation before posting under an agent's name once
+// that agent left, but not while the agent is dormant: a dormant agent is
+// still registered and keeps its name until it leaves.
+func TestDashboardSeenFollowsAgentRegistration(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		leave bool
 	}{
 		{name: "left", leave: true},
-		{name: "expired"},
+		{name: "dormant"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTestCluster(t, 1, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
@@ -247,6 +249,10 @@ func TestDashboardSeenAllowsInactiveAgentHandles(t *testing.T) {
 			}
 			witness, _ := scopedDashboardView(t, base, swarm, "witness", "", http.StatusOK)
 			require.Len(t, witness.Conversations, 1)
+			if !tc.leave {
+				acknowledgeConversation(t, base, swarm, viewer, witness.Conversations[0], http.StatusConflict)
+				previous.call("leave", join)
+			}
 
 			t.Run("view", func(t *testing.T) {
 				view, _ := scopedDashboardView(t, base, swarm, viewer, "", http.StatusOK)

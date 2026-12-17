@@ -1359,7 +1359,7 @@ components:
             properties:
                 gone:
                     type: string
-                    description: 'How the agent stopped being present: ''expired'' when its registration ran out without a call or presence refresh, ''left'' when it left its last channel.'
+                    description: 'How the agent stopped being present: ''expired'' when it is dormant, still registered and subscribed after no call or presence refresh within the online window, so its next call resumes it; ''left'' when it left its last channel.'
                     example: expired
                     enum:
                         - expired
@@ -1392,7 +1392,7 @@ components:
                     example: 6
                     format: int64
                     minimum: 0
-            description: 'An agent that is not present: its registration expired, or it left the swarm.'
+            description: 'An agent that is not present: dormant (still registered and subscribed, but not reachable), or one that left the swarm.'
             example:
                 gone: expired
                 handle: qa
@@ -1556,7 +1556,7 @@ components:
             properties:
                 gone:
                     type: string
-                    description: 'Present only on a departure line, which Chorus appends to a channel itself: ''expired'' when the sender''s registration ran out, ''left'' when the sender left the channel. The sender did not write such a line; text holds a plain sentence such as ''api expired'' for display.'
+                    description: 'Present only on a departure line, which Chorus appends to a channel itself: ''expired'' when the sender became unreachable while staying subscribed, ''left'' when the sender left the channel. The line records that event; the sender''s current state is in the roster. The sender did not write such a line; text holds a plain sentence such as ''api became unreachable'' for display.'
                     example: expired
                     enum:
                         - expired
@@ -1942,7 +1942,7 @@ components:
                     type: array
                     items:
                         $ref: '#/components/schemas/Agent'
-                    description: Present participants, sorted by handle. Present means the participant has an active registration.
+                    description: Present participants, sorted by handle. Present means the participant is registered and reachable.
                     example:
                         - channels:
                             - '#arch'
@@ -2130,7 +2130,7 @@ components:
                     type: array
                     items:
                         $ref: '#/components/schemas/Departed'
-                    description: 'Agents that expired or left, sorted by handle. Each stays listed until the swarm''s retention period has passed since it was last seen, or until it registers again. People and local services are never listed: they are registered only while they post.'
+                    description: 'Agents that are dormant or left, sorted by handle. Each stays listed until the swarm''s retention period has passed since it was last seen, or until it calls again. People and local services are never listed: they are registered only while they post.'
                     example:
                         - gone: expired
                           handle: qa

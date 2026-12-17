@@ -200,39 +200,10 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	require.Equal(t, agent, view.Agents[0].Handle, "a recent registration still has time left")
 	assert.Equal(t, lastSeen, view.Agents[0].LastSeen)
 
-	// A host that sleeps stops the agent and Chorus together. The registration
-	// ran out by the clock while no refresher ran, but the bound child still
-	// runs, so its own first request, the refresher and the departure check
-	// all keep it.
+	// A host that sleeps stops the agent and Chorus together. The child's last
+	// call is far older than the window while no refresher ran, but the child
+	// still runs, so the refresher and the departure check keep it reachable.
 	live.Store(true)
-	c.advanceClock(time.Hour)
-	awake := &genwatch.CollectPayload{Agent: agent, MentionsOnly: true, Limit: 20}
-	expiredCaller := func(err error, msg string) {
-		t.Helper()
-		var serviceErr *goa.ServiceError
-		require.ErrorAs(t, err, &serviceErr, msg)
-		assert.Equal(t, "invalid_caller", serviceErr.Name, msg)
-		assert.Contains(t, serviceErr.Message, "unknown or expired agent", msg)
-	}
-	unclaimed := genwatchclient.NewClient(
-		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
-	)
-	_, err = unclaimed.Collect()(ctx, awake)
-	expiredCaller(err, "a request without its terminal's claim is refused as before")
-	otherClient := *server.Client()
-	otherClient.Transport = claimedTerminalTransport{RoundTripper: otherClient.Transport, address: "t2"}
-	other := genwatchclient.NewClient(
-		base.Scheme, base.Host, &otherClient, goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
-	)
-	_, err = other.Collect()(ctx, awake)
-	expiredCaller(err, "a request from another terminal keeps nothing")
-	processStart.Store("reused-start")
-	_, err = watcher.Collect()(ctx, awake)
-	expiredCaller(err, "another process under the bound PID keeps nothing")
-	processStart.Store("agent-start")
-	_, err = watcher.Collect()(ctx, awake)
-	require.NoError(t, err, "the bound process continues without joining again")
-	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
 	c.advanceClock(time.Hour)
 	require.NoError(t, service.RefreshTerminalRegistration(ctx, swarm, agent, current))
 	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
@@ -240,34 +211,37 @@ func TestWatchBoundChildKeepsItsRegistration(t *testing.T) {
 	service.CheckDepartures(ctx)
 	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
 
-	// Once the child no longer verifies, the departure check records the expiry,
-	// and a later verification does not undo it.
-	expiredAt := c.currentTime().Unix()
+	// Once the child no longer verifies, the departure check marks the agent
+	// dormant. It stays a member, and the child verifying again resumes it.
+	dormantAt := c.currentTime().Unix()
 	live.Store(false)
 	c.advanceClock(time.Hour)
 	service.CheckDepartures(ctx)
-	assertStoredRegistration(t, c, swarm, agent, expiredAt, "expired")
-	live.Store(true)
-	require.NoError(t, service.RefreshTerminalRegistration(ctx, swarm, agent, current))
-	service.CheckDepartures(ctx)
-	assertStoredRegistration(t, c, swarm, agent, expiredAt, "expired")
+	assertStoredRegistration(t, c, swarm, agent, dormantAt, "expired")
 	view, _ = getView(t, server.URL, swarm, "", 0, http.StatusOK)
 	assert.True(t, slices.ContainsFunc(view.Departed, func(member viewDeparted) bool {
 		return member.Handle == agent && member.Gone == "expired"
-	}), "a recorded expiry stays recorded even when the process can be verified again")
+	}), "the dormant agent is listed as not reachable")
+	live.Store(true)
+	require.NoError(t, service.RefreshTerminalRegistration(ctx, swarm, agent, current))
+	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
 
-	// When Herdr cannot answer, the request is refused and the expiry goes
-	// ahead rather than keep a program Chorus could not check.
-	worker.call("join", join)
-	rejoinedAt := c.currentTime().Unix()
+	// When Herdr cannot answer, nothing can keep the agent reachable, so the
+	// departure check marks it dormant. Its own next request resumes it
+	// without a join, with or without its terminal's claim.
 	hc.mu.Lock()
 	hc.unavailable = true
 	hc.mu.Unlock()
+	unverifiedAt := c.currentTime().Unix()
 	c.advanceClock(time.Hour)
-	_, err = watcher.Collect()(ctx, awake)
-	expiredCaller(err, "an unverified request after waking is refused as before")
 	service.CheckDepartures(ctx)
-	assertStoredRegistration(t, c, swarm, agent, rejoinedAt, "expired")
+	assertStoredRegistration(t, c, swarm, agent, unverifiedAt, "expired")
+	unclaimed := genwatchclient.NewClient(
+		base.Scheme, base.Host, server.Client(), goahttp.RequestEncoder, goahttp.ResponseDecoder, false,
+	)
+	_, err = unclaimed.Collect()(ctx, &genwatch.CollectPayload{Agent: agent, MentionsOnly: true, Limit: 20})
+	require.NoError(t, err, "the dormant agent's own request is accepted")
+	assertStoredRegistration(t, c, swarm, agent, c.currentTime().Unix(), "")
 }
 
 // assertStoredRegistration checks the registration record saved for handle:
@@ -785,19 +759,27 @@ func TestEitherLiveMatchingTerminalCanLeave(t *testing.T) {
 	}
 }
 
-// TestTerminalRebindsAfterItsAgentChangesSwarm follows one running terminal
-// whose agent expires, registers without a claim, then watches in another swarm.
-func TestTerminalRebindsAfterItsAgentChangesSwarm(t *testing.T) {
+// TestTerminalKeepsItsSwarmAfterItsHandleMoves follows one running terminal
+// whose agent stops being reachable. While the agent is dormant, its handle
+// cannot register in another swarm. Once the first swarm has forgotten the
+// handle and another session registered it in a second swarm, a call from the
+// terminal is refused instead of being answered in the second swarm, and its
+// labels stay. A join from the terminal moves it, keeping the original owner.
+func TestTerminalKeepsItsSwarmAfterItsHandleMoves(t *testing.T) {
 	inventory := &terminalInventory{records: map[string]hcdriver.Terminal{
 		"t1": testAgentTerminal("t1", 11), "t2": testAgentTerminal("t2", 22),
 	}}
 	bindings := hcdriver.NewBindings(inventory, "zsh", func(int) bool { return true }, unverifiedProcessIdentity)
 	cluster := newTestCluster(t, 1, []chorus.Option{
 		chorus.WithTerminalBindings(bindings), chorus.WithOnlineWindow(2 * time.Minute),
+		chorus.WithSwarmTTL(time.Hour),
 	})
+	ctx := t.Context()
+	svc := cluster.replicas[0].svc
 	client := cluster.replicas[0].httpServer.Client()
 	underlying := client.Transport
-	client.Transport = claimedTerminalTransport{RoundTripper: underlying, address: "t1"}
+	fromTerminal := claimedTerminalTransport{RoundTripper: underlying, address: "t1"}
+	client.Transport = fromTerminal
 	channels := map[string]any{"channels": []string{"#work"}}
 	cluster.newAgent(0, "first", "api").call("join", channels)
 	inventory.mu.Lock()
@@ -805,18 +787,32 @@ func TestTerminalRebindsAfterItsAgentChangesSwarm(t *testing.T) {
 	bound.Foreground = nil
 	inventory.records["t1"] = bound
 	inventory.mu.Unlock()
+	labels := func() map[string]string {
+		term, _, err := inventory.Terminal(ctx, "t1")
+		require.NoError(t, err)
+		return term.Labels
+	}
+
 	cluster.advanceClock(3 * time.Minute)
+	svc.CheckDepartures(ctx)
 	api := cluster.newAgent(0, "second", "api")
 	client.Transport = underlying
+	api.callExpectingError("join", channels)
+
+	cluster.advanceClock(2 * time.Hour)
+	svc.CheckDepartures(ctx)
 	api.call("join", channels)
-	client.Transport = claimedTerminalTransport{RoundTripper: underlying, address: "t1"}
+	client.Transport = fromTerminal
 	status, body := collectForTerminal(t, cluster.replicas[0].httpServer.URL, client)
-	assert.Equal(t, http.StatusOK, status)
-	assert.Contains(t, body, "none")
-	term, _, err := inventory.Terminal(t.Context(), "t1")
-	require.NoError(t, err)
-	assert.Equal(t, "second", term.Labels["chorus.swarm"])
-	assert.Equal(t, "11", term.Labels["chorus.bound"])
+	assert.NotEqual(t, http.StatusOK, status, body)
+	assert.Contains(t, body, `@api in this terminal registered in swarm \"first\"`)
+	assert.Equal(t, "first", labels()["chorus.swarm"], "a refused call leaves the labels")
+	api.callExpectingError("leave", channels)
+	assert.Contains(t, api.call("who", map[string]any{}), "#work [sub,", "the refused leave keeps the other session's subscription")
+
+	api.call("join", channels)
+	assert.Equal(t, "second", labels()["chorus.swarm"])
+	assert.Equal(t, "11", labels()["chorus.bound"])
 	client.Transport = claimedTerminalTransport{RoundTripper: underlying, address: "t2"}
 	api.callExpectingError("join", channels)
 }

@@ -3296,9 +3296,7 @@
           ? messageReferenceSpans(rawText, { refTarget: entry.target, byTarget: ctx.byTarget })
             .map((span) => `${span.channel}#${span.seq}`).join(",")
           : "",
-        // An expiry row shows how long ago the member was last seen, so it
-        // is rebuilt when that age moves to another minute.
-        message.gone === "expired" ? `gone:${message.last_seen_unix}:${Math.floor(Date.now() / 60000)}` : (message.gone || ""),
+        message.gone || "",
       ].join("\u0001");
 
       const hit = prevRows?.get(key);
@@ -3805,7 +3803,7 @@
   }
 
   // findParticipant builds the record of handle for its card: a present
-  // participant, an agent that expired or left, or a handle known only from
+  // participant, an agent that went inactive or left, or a handle known only from
   // the messages it sent or was sent.
   function findParticipant(handle, state, entries) {
     const reg = (state.view?.agents || []).find((a) => a.handle === handle);
@@ -4070,7 +4068,7 @@
       const wakeProblem = wakeProblemSummary(agent);
       if (wakeProblem) statusText += ` · ${wakeProblem}`;
     } else if (agent.gone) {
-      statusText = `Not present (${agent.gone}) · last seen ${age(agent.last_seen_unix * 1000)} ago`;
+      statusText = goneSummary(agent);
     } else if (latest) {
       statusText = `No longer registered · last post ${age(latest.message.sent_at_ms)} ago`;
     }
@@ -5252,19 +5250,16 @@
     if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
     return seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
   }
-  // departureSummary words a departure line (a message with gone set) after the
-  // member's handle: that it left the channel, or that its registration ran out
-  // and how long ago Chorus last heard from it.
+  // departureSummary describes the historical event shown beside its timestamp
+  // or quoted in a reply.
   function departureSummary(entry) {
     if (entry.message.gone === "left") return `left ${entry.target}`;
-    return goneSummary(entry.message);
+    return "Went inactive";
   }
-  // goneSummary words how a member stopped being present and how long ago
-  // Chorus last heard from it: "expired · last seen 8h ago". It takes a
-  // departed member of the view or a departure line; both carry gone and
-  // last_seen_unix.
+  // goneSummary describes current roster status from the swarm view.
   function goneSummary(member) {
-    return `${member.gone} · last seen ${age(member.last_seen_unix * 1000)} ago`;
+    const elapsed = age(member.last_seen_unix * 1000);
+    return member.gone === "left" ? `Left ${elapsed} ago` : `Inactive · last seen ${elapsed} ago`;
   }
   // wakeProblemSummary tells the viewer why a registered agent might need
   // a prompt when a message arrives.

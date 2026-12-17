@@ -76,6 +76,10 @@ var (
 	ErrHandleBound = errors.New("handle in use")
 	// ErrAssignedIdentity tells a launcher-managed program to retry its assigned identity.
 	ErrAssignedIdentity = errors.New("assigned terminal identity")
+	// ErrSwarmChanged means the program running in the calling terminal
+	// registered its handle in a different swarm than the one the request
+	// was resolved to: the handle now belongs to another session.
+	ErrSwarmChanged = errors.New("terminal registered in another swarm")
 )
 
 // NewBindings creates the label owner for one running Chorus daemon. The
@@ -105,7 +109,27 @@ func (b *Bindings) Bind(ctx context.Context, address, swarm, handle string) erro
 
 // Claim reports whether the calling address owns the requested labels. It
 // also returns the exact process when the launcher assigned its identity.
+// Join and who call it for a registration they have accepted: when the
+// terminal's running program carries the same handle in another swarm, that
+// earlier registration is over and the labels move to swarm.
 func (b *Bindings) Claim(ctx context.Context, address, swarm, handle string) (*AssignedTerminal, bool, error) {
+	return b.claim(ctx, address, swarm, handle, true)
+}
+
+// ClaimCall is Claim for any other call, which never moves a terminal to
+// another swarm: when the terminal's running program carries the same handle
+// in another swarm, it returns an ErrSwarmChanged error and changes nothing,
+// so a session whose handle was given to another swarm is refused instead of
+// being answered there.
+func (b *Bindings) ClaimCall(ctx context.Context, address, swarm, handle string) (*AssignedTerminal, bool, error) {
+	return b.claim(ctx, address, swarm, handle, false)
+}
+
+// claim implements Claim and ClaimCall; move says whether the terminal's
+// labels may move to swarm (see bindUnassigned).
+func (b *Bindings) claim(
+	ctx context.Context, address, swarm, handle string, move bool,
+) (*AssignedTerminal, bool, error) {
 	if strings.Contains(address, "/") {
 		return nil, false, nil
 	}
@@ -139,14 +163,15 @@ func (b *Bindings) Claim(ctx context.Context, address, swarm, handle string) (*A
 	if !found {
 		return nil, false, nil
 	}
-	labeled, err := b.bindUnassigned(ctx, term, terminals, swarm, handle)
+	labeled, err := b.bindUnassigned(ctx, term, terminals, swarm, handle, move)
 	return nil, labeled, err
 }
 
 // bindUnassigned reports whether the ordinary terminal owns the requested
-// labels. A subagent can join without taking its parent's binding.
+// labels. A subagent can join without taking its parent's binding. move says
+// whether a running program's labels may move to swarm from another swarm.
 func (b *Bindings) bindUnassigned(
-	ctx context.Context, term Terminal, terminals []Terminal, swarm, handle string,
+	ctx context.Context, term Terminal, terminals []Terminal, swarm, handle string, move bool,
 ) (bool, error) {
 	address := term.Address
 	if labelsMatch(term, swarm, handle) && b.running(term) {
@@ -173,6 +198,11 @@ func (b *Bindings) bindUnassigned(
 	if peer != "" {
 		return false, handleBoundError(swarm, handle, peer)
 	}
+	if !move {
+		if err := b.swarmChanged(term, swarm, handle); err != nil {
+			return false, err
+		}
+	}
 	if bound == "" && term.Labels[handleLabel] != "" {
 		return false, nil
 	}
@@ -182,8 +212,9 @@ func (b *Bindings) bindUnassigned(
 		return false, nil
 	}
 	if ownerAlive {
-		// The same handle can register in a new swarm after its first
-		// registration expires. Keep the original process ID as the owner.
+		// A join registered the handle in a new swarm after it left or was
+		// forgotten in the earlier one. Keep the original process ID as the
+		// owner.
 		if term.Labels[handleLabel] == handle {
 			err := b.hc.SetLabels(ctx, address, map[string]string{swarmLabel: swarm})
 			return err == nil, err
@@ -300,7 +331,9 @@ func (b *Bindings) claimAssignedTerminal(ctx context.Context, term Terminal, swa
 
 // CheckLeave allows a live terminal to leave for its own participant, even
 // when a launcher label caused two terminals to share the registration. An
-// unmatched caller is refused if a live peer owns the handle. Labels stay intact.
+// unmatched caller is refused if a live peer owns the handle, and so is a
+// terminal whose running program registered the handle in another swarm
+// (see swarmChanged). Labels stay intact.
 func (b *Bindings) CheckLeave(ctx context.Context, address, swarm, handle string) error {
 	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
 	defer cancel()
@@ -330,7 +363,26 @@ func (b *Bindings) CheckLeave(ctx context.Context, address, swarm, handle string
 	if !callerMatches && peer != "" {
 		return handleBoundError(swarm, handle, peer)
 	}
-	return nil
+	return b.swarmChanged(term, swarm, handle)
+}
+
+// swarmChanged returns an ErrSwarmChanged error when the program Chorus bound
+// to term still runs and carries handle in a swarm other than swarm: the
+// handle has since been registered elsewhere by another session, so a call
+// from this terminal must not act there. A terminal whose launcher owns its
+// identity, or one without Chorus labels for handle, is not judged here.
+func (b *Bindings) swarmChanged(term Terminal, swarm, handle string) error {
+	bound := term.Labels[boundLabel]
+	previous := term.Labels[swarmLabel]
+	if bound == "" || strings.HasSuffix(bound, assignedIdentitySuffix) || term.Labels[handleLabel] != handle ||
+		previous == "" || previous == swarm || !b.running(term) {
+		return nil
+	}
+	return fmt.Errorf(
+		"%w: @%s in this terminal registered in swarm %q, but @%s now belongs to swarm %q; "+
+			"call join with a distinct handle",
+		ErrSwarmChanged, handle, previous, handle, swarm,
+	)
 }
 
 // Release removes labels Chorus owns for the departed participant, including

@@ -58,10 +58,12 @@ type (
 		// replies published before this field was recorded.
 		ReplyToSender string `json:"reply_to_sender,omitempty"`
 		// Gone is goneExpired or goneLeft on a departure line: the message
-		// Chorus itself appends to a channel when Sender's registration ran
-		// out or Sender left the channel. It is empty on every message a
-		// participant sent. Text then holds the plain sentence ("api expired",
-		// "db left #arch") for readers that know nothing about this field.
+		// Chorus itself appends to a channel when Sender became unreachable
+		// while staying subscribed, or left the channel. The line records
+		// that event; it says nothing about Sender's state when it is read.
+		// It is empty on every message a participant sent. Text then holds
+		// the plain sentence ("api became unreachable", "db left #arch") for
+		// readers that know nothing about this field.
 		Gone string `json:"gone,omitempty"`
 		// LastSeenUnix is, on a departure line, the Unix time in seconds of
 		// the departed handle's last call. Readers render it as an age.
@@ -75,12 +77,21 @@ type (
 		// LastSeenUnix is the Unix timestamp in seconds when the agent last
 		// invoked a Chorus operation.
 		LastSeenUnix int64 `json:"ts"`
-		// Gone is empty while the handle is registered. Chorus sets it to
-		// goneExpired once it has recorded that the registration ran out, and
-		// to goneLeft when the agent leaves its last channel. A record with
-		// Gone set is the trace of a departed handle: it is never live, and
-		// the next join or who replaces it with a fresh registration.
+		// Gone is empty while the handle is reachable. The departure check
+		// sets it to goneExpired once it has found the handle unreachable
+		// and told its channels, and leave sets it to goneLeft when the
+		// handle leaves its last channel. An agent marked goneExpired is
+		// dormant: it is still registered and subscribed, and its next call
+		// clears the mark. A person or local service marked goneExpired, and
+		// any handle marked goneLeft, is no longer registered: the next join
+		// or who replaces the record with a fresh registration.
 		Gone string `json:"gone,omitempty"`
+		// Forgetting is set, with Gone, while the swarm deletes what it kept
+		// about the handle (see swarmHandle.dropRegistration). Such a handle
+		// is not listed, counted, or reported as having left, and a call
+		// cannot resume it. Gone keeps a value older servers accept, so a
+		// reader that knows nothing of this field sees an ended registration.
+		Forgetting bool `json:"forgetting,omitempty"`
 		// Untold is true from the write that records an agent's expiry until
 		// every channel the agent is subscribed to has been told. The expiry
 		// and this flag are one write, so a server that stops in between
@@ -163,12 +174,14 @@ const (
 )
 
 // formatDirectory renders the who answer for caller in Chorus's compact
-// line-oriented wire format: the participants that are present, the agents
-// that expired or left, every channel, and caller's own unread counts. Present
-// means registered, which the section's heading says; it does
-// not mean working. A member that has not read messages addressed to it shows
+// line-oriented wire format: the participants that are present, the dormant
+// agents (still registered and subscribed, but not reachable), the agents
+// that left, every channel, and caller's own unread counts. Present means
+// registered and reachable, which the section's heading says; it does not
+// mean working. A member that has not read messages addressed to it shows
 // how many and how old the oldest is, from backlogs (keyed by handle). The
-// departed section is left out when nobody departed. undecoded holds, for each
+// dormant and departed sections are left out when empty. departed holds both
+// kinds of absent agent, as members returns them. undecoded holds, for each
 // channel whose messages were read for those counts, the number of stored
 // entries that could not be decoded: each such channel gets a closing note
 // line, because a count can miss a message that was passed over.
@@ -181,9 +194,10 @@ const (
 //	@api (API Engineer) [1 unread mention, 14m ago]
 //	@db (Database Specialist) [3 unread mentions, oldest 2h ago]
 //	@lead (Tech Lead)
+//	not reachable (still subscribed):
+//	@qa (QA Engineer) [last seen 8h ago, 6 unread mentions, oldest 7h ago]
 //	departed:
 //	@ops [left, last seen 22m ago]
-//	@qa [expired, last seen 8h ago, 6 unread mentions, oldest 7h ago]
 //	channels:
 //	#arch [sub, 1 unread, head #2] - Schema and API contract decisions
 //	dm: 0 unread
@@ -232,10 +246,24 @@ func formatDirectory(
 		b.WriteByte('\n')
 	}
 
-	if len(departed) > 0 {
+	dormant := slices.DeleteFunc(slices.Clone(departed), func(member handleState) bool { return !member.dormant() })
+	left := slices.DeleteFunc(slices.Clone(departed), handleState.dormant)
+	if len(dormant) > 0 {
+		b.WriteString("not reachable (still subscribed):\n")
+	}
+	for _, member := range dormant {
+		writeHandle(&b, member.handle, snap)
+		fmt.Fprintf(&b, " [last seen %s ago", formatAge(now.Sub(member.lastSeen)))
+		if backlog := backlogs[member.handle]; backlog.count > 0 {
+			b.WriteString(", ")
+			b.WriteString(formatBacklog(now, backlog))
+		}
+		b.WriteString("]\n")
+	}
+	if len(left) > 0 {
 		b.WriteString("departed:\n")
 	}
-	for _, member := range departed {
+	for _, member := range left {
 		fmt.Fprintf(&b, "@%s [%s, last seen %s ago", member.handle, member.gone, formatAge(now.Sub(member.lastSeen)))
 		if backlog := backlogs[member.handle]; backlog.count > 0 {
 			b.WriteString(", ")
@@ -334,21 +362,23 @@ func formatChannelMembers(
 //   - Channel reply:   "#arch#16↩#15 @api: regenerating models"
 //   - Direct message:  "@lead->me#3: check the auth test"
 //   - Direct reply:    "@lead->me#3↩#2: sounds good"
-//   - Expiry:          "#arch#17 ! api expired (last seen 8m ago; not reachable)"
+//   - Unreachable:     "#arch#17 ! api became unreachable"
 //   - Leave:           "#arch#18 ! db left #arch"
 //
 // The last two are departure lines, which Chorus appends itself. "!" in place
 // of "@sender:" marks them as a notice from Chorus rather than something the
-// departed member said, and the age of an expiry is computed from now, the
-// time of the read.
+// member said. Each records an event in the channel's history; who and the
+// send result report a member's current state. An unreachable line is worded
+// from its handle, so a line stored by an older server, whose text says "api
+// expired", reads the same way.
 func formatMessageLine(now time.Time, target string, msg messageEvent) string {
 	var b strings.Builder
 	if msg.Gone != "" {
-		fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, msg.Text)
 		if msg.Gone == goneExpired {
-			age := now.Sub(time.Unix(msg.LastSeenUnix, 0))
-			fmt.Fprintf(&b, " (last seen %s ago; not reachable)", formatAge(age))
+			fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, formatDepartureText(msg.Sender, msg.Gone, target))
+			return b.String()
 		}
+		fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, msg.Text)
 		return b.String()
 	}
 	if strings.HasPrefix(target, "#") {
@@ -385,14 +415,16 @@ func formatMessageLine(now time.Time, target string, msg messageEvent) string {
 }
 
 // formatDepartureText returns the plain sentence stored as the text of a
-// departure line: "api expired" when handle's registration ran out, or
-// "db left #arch" when handle left channel. The handle carries no "@" so the
-// line never counts as a mention of the member it is about.
+// departure line: "api became unreachable" when handle stopped being
+// reachable while staying subscribed, or "db left #arch" when handle left
+// channel. The
+// handle carries no "@" so the line never counts as a mention of the member
+// it is about.
 func formatDepartureText(handle, gone, channel string) string {
 	if gone == goneLeft {
 		return handle + " left " + channel
 	}
-	return handle + " expired"
+	return handle + " became unreachable"
 }
 
 // formatSendOutput formats the acknowledgement for a sent message, followed by
@@ -400,7 +432,8 @@ func formatDepartureText(handle, gone, channel string) string {
 // messages drained during the same call:
 //
 //	sent #arch#14
-//	! not present: @api (expired, last seen 12m ago; saved for return)
+//	! not reachable: @api (last seen 12m ago; saved for its next read)
+//	! not present: @ops (left, last seen 2h ago)
 //	! unknown handle: @alice (no record in this swarm)
 //	--- unread ---
 //	#arch#13 @qa: tests pass
@@ -419,14 +452,26 @@ func formatSendOutput(target string, seq int, absent, unread []string) string {
 }
 
 // formatNotPresentLine tells a sender that handle, which its message
-// addresses, is no longer registered in the swarm: gone is goneExpired or
-// goneLeft and age is the time since the handle's last call. saved reports
-// whether the handle kept a read position on the target, so the message is
-// delivered if it returns.
-func formatNotPresentLine(handle, gone string, age time.Duration, saved bool) string {
-	line := fmt.Sprintf("! not present: @%s (%s, last seen %s ago", handle, gone, formatAge(age))
+// addresses, is no longer registered in the swarm: it left, and age is the
+// time since its leave. saved reports whether the handle kept a read
+// position on the target, so the message is delivered if it returns.
+func formatNotPresentLine(handle string, age time.Duration, saved bool) string {
+	line := fmt.Sprintf("! not present: @%s (%s, last seen %s ago", handle, goneLeft, formatAge(age))
 	if saved {
 		line += "; saved for return"
+	}
+	return line + ")"
+}
+
+// formatNotReachableLine tells a sender that handle, which its message
+// addresses, is a dormant agent: still registered, but not reachable since
+// its last call age ago. saved reports whether handle reads the target, so
+// its next read delivers the message: its own inbox, or a channel it is
+// subscribed to.
+func formatNotReachableLine(handle string, age time.Duration, saved bool) string {
+	line := fmt.Sprintf("! not reachable: @%s (last seen %s ago", handle, formatAge(age))
+	if saved {
+		line += "; saved for its next read"
 	}
 	return line + ")"
 }
@@ -567,8 +612,8 @@ func parseAgentRecord(raw string) (agentRecord, bool) {
 }
 
 // parseLiveAgentRecord decodes raw as an agentRecord and reports whether the
-// agent has a live registration: its record is not marked gone, and it is
-// watching or has been active within onlineWindow of now.
+// handle is reachable: its record is not marked gone, and it is watching or
+// has been active within onlineWindow of now.
 func parseLiveAgentRecord(
 	now time.Time, onlineWindow time.Duration, raw string, watching bool,
 ) (agentRecord, bool) {
@@ -580,6 +625,40 @@ func parseLiveAgentRecord(
 		return agentRecord{}, false
 	}
 	return rec, true
+}
+
+// parseRegisteredRecord decodes raw, the record of a handle whose declared
+// model is model, and reports whether the handle is still registered. An
+// agent stays registered until it leaves its last channel or the swarm
+// forgets it: being unreachable makes it dormant, not gone, so a timer never
+// decides that an agent left. A person or a local service is registered
+// only while it is reachable, since it is registered only while it posts.
+// elsewhere reports that the handle's binding does not name this swarm: it
+// names another one, or none. Every registration binds its handle first, so
+// such a record was left behind, for example by a server older than dormancy
+// that moved the handle to another swarm after it expired here. The binding
+// is authoritative: such a record is not registered here, whatever this
+// server's clock says about its last call.
+func parseRegisteredRecord(
+	now time.Time, onlineWindow time.Duration, raw, model string, watching, elsewhere bool,
+) (agentRecord, bool) {
+	if elsewhere {
+		return agentRecord{}, false
+	}
+	if isHTTPParticipant(model) {
+		return parseLiveAgentRecord(now, onlineWindow, raw, watching)
+	}
+	rec, valid := parseAgentRecord(raw)
+	if !valid || rec.ended() {
+		return agentRecord{}, false
+	}
+	return rec, true
+}
+
+// ended reports a record whose registration is over: the handle left its last
+// channel, or the swarm is forgetting it.
+func (r agentRecord) ended() bool {
+	return r.Gone == goneLeft || r.Forgetting
 }
 
 // parseSeq parses a positive integer sequence number. An empty or

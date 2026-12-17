@@ -69,20 +69,6 @@ func (b *Bindings) VerifyBoundProcess(ctx context.Context, swarm, handle string)
 	return b.verifyOwner(ctx, swarm, handle, owner)
 }
 
-// VerifyCallingTerminal reports whether address, the terminal a request came
-// from, is the one running terminal labeled for swarm and handle and whether
-// the process Chorus bound to it still runs. Caller resolution calls it when
-// the handle's registration ran out by the clock without a recorded departure,
-// which happens right after the computer wakes. Any other terminal is not
-// verified. An error means Herdr could not answer.
-func (b *Bindings) VerifyCallingTerminal(ctx context.Context, address, swarm, handle string) (bool, error) {
-	owner, err := b.labeledOwner(ctx, swarm, handle)
-	if err != nil || owner.Address != address {
-		return false, err
-	}
-	return b.verifyOwner(ctx, swarm, handle, owner)
-}
-
 // VerifyPresence rechecks that the same local terminal holds the Chorus
 // binding and that the bound process's start identity still matches.
 // The bound PID can belong to a child of the terminal's root shell.

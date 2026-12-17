@@ -2655,6 +2655,46 @@ test('auto-derives human handle without bottom-left footer, orders oldest-to-new
   assert.notEqual(longA, longB);
 });
 
+test('the person chooser excludes inactive agent names until they are released', async () => {
+  const initialView = {
+    swarm: 'passkey-rollout',
+    agents: [],
+    departed: [
+      { handle: 'Sam', gone: 'expired', last_seen_unix: 100, unread_mentions: 0 },
+      { handle: 'You', gone: 'expired', last_seen_unix: 100, unread_mentions: 0 },
+      { handle: 'person', gone: 'left', last_seen_unix: 100, unread_mentions: 0 },
+    ],
+    channels: [{
+      name: '#passkeys', head_seq: 1, positions: [],
+      messages: [{ seq: 1, sender: 'Sam', human: true, sent_at_ms: 1000, text: 'I approved the previous version.' }],
+    }],
+    inboxes: [],
+  };
+  const h = createWorkspaceHarness({
+    initialView,
+    handle: 'Sam',
+    initialStorage: [['chorus_handle:passkey-rollout', 'sam']],
+  });
+  await h.flush();
+  const { currentUserHandle } = h.window.ChorusUI;
+  assert.equal(currentUserHandle(), 'person', 'skips the saved variants and the reserved default');
+
+  const released = structuredClone(initialView);
+  released.departed[0].gone = 'left';
+  h.pushLiveView(released, '"name-released"');
+  await h.flush();
+  assert.equal(currentUserHandle(), 'sam', 'explicit leave releases the saved name');
+
+  h.pushLiveView(initialView, '"name-reserved"');
+  await h.flush();
+  const textarea = h.byId.get('send-text');
+  textarea.value = 'The next version is ready.';
+  await textarea.dispatch('input');
+  await textarea.dispatch('keydown', { key: 'Enter' });
+  await h.flush();
+  assert.deepEqual(h.posted.map((message) => message.sender), ['person']);
+});
+
 test('smooth scrolling glides on new messages, guards intermediate animation frames, cancels immediately on manual upward input, and re-enables at bottom', async () => {
   const initialView = {
     swarm: 'passkey-rollout',
@@ -3524,24 +3564,27 @@ test('Timeline and Plan toggles execute in O(1) without rebuilding stream rows, 
   assert.ok(rowsAfter241[239] === rowsBefore[239], 'live append must preserve existing row #240 node');
 });
 
-test('a member that expired or left shows as one quiet line in the stream and stays out of the discussion map', async () => {
-  const lastSeenUnix = Math.floor(Date.now() / 1000) - 8 * 60;
+test('a member that went inactive or left shows as one historical line outside the discussion map', async () => {
+  const now = Date.now();
+  const lastSeenUnix = Math.floor(now / 1000) - 8 * 60;
+  const inactiveAt = now - 2 * 60_000;
   const initialView = {
     swarm: 'passkey-rollout',
     agents: [
       { handle: 'lead', model: 'claude-sonnet-4-6', channels: ['#passkeys'], last_seen_unix: lastSeenUnix + 480, watching_on_this_server: true },
       { handle: 'qa', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: lastSeenUnix + 480, watching_on_this_server: true },
+      { handle: 'api', model: 'gpt-5.4', channels: ['#passkeys'], last_seen_unix: lastSeenUnix + 480, watching_on_this_server: true },
     ],
     channels: [{
       name: '#passkeys',
       head_seq: 5,
       positions: [],
       messages: [
-        { seq: 1, sender: 'lead', sent_at_ms: 1000, text: 'Who owns the store?' },
-        { seq: 2, sender: 'api', model: 'gpt-5.4', sent_at_ms: 2000, text: 'I do.' },
-        { seq: 3, sender: 'api', model: 'gpt-5.4', sent_at_ms: 3000, text: 'api expired', gone: 'expired', last_seen_unix: lastSeenUnix },
-        { seq: 4, sender: 'db', model: 'gpt-5.4', sent_at_ms: 4000, text: 'db left #passkeys', gone: 'left', last_seen_unix: lastSeenUnix },
-        { seq: 5, sender: 'qa', sent_at_ms: 5000, reply_to: 3, text: 'I can take the store.' },
+        { seq: 1, sender: 'lead', sent_at_ms: inactiveAt - 2000, text: 'Who owns the store?' },
+        { seq: 2, sender: 'api', model: 'gpt-5.4', sent_at_ms: inactiveAt - 1000, text: 'I do.' },
+        { seq: 3, sender: 'api', model: 'gpt-5.4', sent_at_ms: inactiveAt, text: 'api expired', gone: 'expired', last_seen_unix: lastSeenUnix },
+        { seq: 4, sender: 'db', model: 'gpt-5.4', sent_at_ms: inactiveAt + 1000, text: 'db left #passkeys', gone: 'left', last_seen_unix: lastSeenUnix },
+        { seq: 5, sender: 'qa', sent_at_ms: inactiveAt + 2000, reply_to: 3, text: 'I can take the store.' },
       ],
     }],
     inboxes: [],
@@ -3555,7 +3598,10 @@ test('a member that expired or left shows as one quiet line in the stream and st
   assert.ok(rows[0].querySelector('.agent-avatar'), 'an ordinary message row has an avatar');
   assert.equal(rows[2].classList.contains('is-departure-event'), true);
   assert.equal(rows[2].querySelector('.plan-event-author')?.textContent, '@api');
-  assert.equal(rows[2].querySelector('.plan-event-summary')?.textContent, 'expired · last seen 8m ago');
+  assert.equal(rows[2].querySelector('.plan-event-summary')?.textContent, 'Went inactive');
+  assert.equal(rows[2].querySelector('time')?.dateTime, new Date(inactiveAt).toISOString());
+  const currentStatus = h.byId.get('team-list').querySelector('[data-focus-key="team:api"] .team-status');
+  assert.equal(currentStatus?.getAttribute('title'), 'Present · listening for messages');
   assert.equal(rows[3].querySelector('.plan-event-author')?.textContent, '@db');
   assert.equal(rows[3].querySelector('.plan-event-summary')?.textContent, 'left #passkeys');
   for (const row of [rows[2], rows[3]]) {
@@ -3565,7 +3611,7 @@ test('a member that expired or left shows as one quiet line in the stream and st
 
   // A reply to the line quotes what happened, without repeating the handle.
   assert.equal(rows[4].querySelector('.parent-quote-sender')?.textContent, '@api');
-  assert.equal(rows[4].querySelector('.message-parent-excerpt')?.textContent, 'expired · last seen 8m ago');
+  assert.equal(rows[4].querySelector('.message-parent-excerpt')?.textContent, 'Went inactive');
 
   // The map draws the three messages people and agents wrote, and no lane for
   // @db, whose only trace in the channel is the line about its leaving.
@@ -3861,7 +3907,7 @@ test('the waiting row credits only addressed channel readers', async (t) => {
   }
 });
 
-test('the roster keeps unread mentions visible and folds other departed agents', async () => {
+test('the roster distinguishes inactive agents from former members across live updates', async () => {
   const now = Date.now();
   const nowUnix = Math.floor(now / 1000);
   const initialView = {
@@ -3882,7 +3928,7 @@ test('the roster keeps unread mentions visible and folds other departed agents',
         watching_on_this_server: true, unread_mentions: 0,
       },
     ],
-    // The server sorts by handle; the roster puts the most recent departure first.
+    // The view records inactive agents and former members in the same list.
     departed: [
       {
         handle: 'aux', gone: 'expired', last_seen_unix: nowUnix - 8 * 3600, role: 'QA Engineer', model: 'gpt-5.4',
@@ -3918,17 +3964,17 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   assert.equal(resolveIdentity('worker', 'Muse').provider, 'muse');
   assert.equal(resolveIdentity('ember', 'unrelated').provider, null);
   assert.equal(resolveIdentity('ember', 'human').provider, 'human');
-  assert.deepEqual(rows.map((row) => row.classList.contains('is-departed')), [false, false, false, true]);
+  assert.deepEqual(rows.map((row) => row.classList.contains('is-departed')), [false, false, false, false]);
   // The wake diagnosis stays visible beside the unread count's own line.
   assert.deepEqual(lines(rows[0]), ['1 unread mention · 14m', 'no Chorus watch running']);
   assert.deepEqual(lines(rows[1]), ['3 unread mentions · 2h', 'notified, messages unread']);
   assert.equal(rows[1].querySelector('.team-role').getAttribute('title'), '3 unread mentions · oldest 2h ago');
   assert.deepEqual(lines(rows[2]), ['Tech Lead']);
-  assert.deepEqual(lines(rows[3]), ['expired · last seen 8h ago', '6 unread mentions · 7h']);
+  assert.deepEqual(lines(rows[3]), ['Inactive · last seen 8h ago', '6 unread mentions · 7h']);
   assert.equal(status(rows[0]), 'Present · registered · no Chorus watch running');
   assert.equal(status(rows[1]), 'Present · listening for messages · notified, messages unread');
-  assert.equal(status(rows[3]), 'Not present (expired)');
-  assert.equal(toggle().textContent, '1 gone');
+  assert.equal(status(rows[3]), 'Inactive · last seen 8h ago');
+  assert.equal(toggle().textContent, '1 former member');
   assert.equal(toggle().getAttribute('aria-expanded'), 'false');
   assert.equal(team.querySelector('#team-departed').hidden, true);
 
@@ -3938,7 +3984,8 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   assert.equal(h.document.activeElement, toggle());
   assert.equal(team.querySelector('#team-departed').hidden, false);
   assert.deepEqual(handles(), ['@api', '@db', '@lead', '@aux', '@ops']);
-  assert.deepEqual(lines(teamRows()[4]), ['left · last seen 22m ago']);
+  assert.deepEqual(lines(teamRows()[4]), ['Left 22m ago']);
+  assert.equal(teamRows()[4].classList.contains('is-departed'), true);
 
   // The card of a present agent that is not listening says what present
   // means, and what the agent has not read.
@@ -3962,16 +4009,16 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   assert.equal(facts().Status, 'Present · listening for messages');
   assert.equal('Not read' in facts(), false);
 
-  // The card of a departed agent keeps its role and model.
+  // An inactive agent keeps its identity and unread state in the profile.
   h.window.ChorusUI.actions.inspectAgent('aux',
     h.byId.get('team-list').querySelector('[data-focus-key="team:aux"]'));
-  assert.equal(facts().Status, 'Not present (expired) · last seen 8h ago');
+  assert.equal(facts().Status, 'Inactive · last seen 8h ago');
   assert.equal(facts()['Not read'], '6 unread mentions · oldest 7h ago');
   assert.equal(facts().Model, 'gpt-5.4');
   assert.equal(details.querySelector('.agent-role')?.textContent, 'QA Engineer');
   h.window.ChorusUI.actions.inspectAgent('ops',
     h.byId.get('team-list').querySelector('[data-focus-key="team:ops"]'));
-  assert.equal(facts().Status, 'Not present (left) · last seen 22m ago');
+  assert.equal(facts().Status, 'Left 22m ago');
 
   // A quiet swarm sends nothing new, and the ages still move on: each poll
   // that ends unchanged redraws them.
@@ -3979,8 +4026,8 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   h.answerUnchanged();
   await h.flush();
   assert.deepEqual(lines(teamRows()[0]), ['1 unread mention · 15m', 'no Chorus watch running']);
-  assert.deepEqual(lines(teamRows()[4]), ['left · last seen 23m ago']);
-  assert.equal(facts().Status, 'Not present (left) · last seen 23m ago', 'the open card follows');
+  assert.deepEqual(lines(teamRows()[4]), ['Left 23m ago']);
+  assert.equal(facts().Status, 'Left 23m ago', 'the open card follows');
   assert.equal(toggle().getAttribute('aria-expanded'), 'true', 'a poll preserves the disclosure');
 
   toggle().focus();
@@ -3994,13 +4041,50 @@ test('the roster keeps unread mentions visible and folds other departed agents',
   delete noUnread.departed[0].oldest_unread_mention_ms;
   h.pushLiveView(noUnread, '"no-unread"');
   await h.flush();
-  assert.equal(toggle().textContent, '2 gone');
+  assert.equal(toggle().textContent, '1 former member');
   assert.equal(h.document.activeElement, toggle(), 'a poll preserves focus on the disclosure');
-  assert.deepEqual(handles(), ['@api', '@db', '@lead']);
+  assert.deepEqual(handles(), ['@api', '@db', '@lead', '@aux']);
+  assert.deepEqual(lines(teamRows()[3]), ['Inactive · last seen 8h ago']);
 
-  h.pushLiveView({ ...noUnread, departed: [] }, '"no-departures"');
+  h.window.ChorusUI.actions.inspectAgent('aux', team.querySelector('[data-focus-key="team:aux"]'));
+  const resumed = {
+    ...noUnread,
+    agents: [...noUnread.agents, {
+      handle: 'aux', role: 'QA Engineer', model: 'gpt-5.4', channels: ['#passkeys'],
+      last_seen_unix: nowUnix + 60, watching_on_this_server: true, unread_mentions: 0,
+    }],
+    departed: [noUnread.departed[1]],
+  };
+  h.pushLiveView(resumed, '"resumed"');
+  await h.flush();
+  assert.equal(handles().filter((handle) => handle === '@aux').length, 1);
+  assert.equal(facts().Status, 'Present · listening for messages');
+
+  h.pushLiveView({ ...resumed, departed: [] }, '"no-departures"');
   await h.flush();
   assert.equal(toggle(), null);
+});
+
+test('a retained quiet channel returned by the server opens with the plan and its inactive member', async () => {
+  const announcement = { seq: 1, sender: 'lead', sent_at_ms: 1000, text: 'Keep the login contract stable.' };
+  const initialView = {
+    swarm: 'passkey-rollout',
+    agents: [],
+    departed: [{ handle: 'lead', gone: 'expired', last_seen_unix: 100, unread_mentions: 0 }],
+    channels: [{
+      name: '#passkeys', head_seq: 1, pin: announcement, messages: [announcement],
+      positions: [{ handle: 'lead', read_seq: 1, behind: 0, mentioned: false }],
+    }],
+    inboxes: [],
+  };
+  const h = createWorkspaceHarness({ initialView });
+  await h.flush();
+
+  const team = h.byId.get('team-list');
+  assert.match(team.querySelector('.team-role')?.textContent || '', /^Inactive · last seen /);
+  assert.equal(team.querySelector('.team-departed-toggle'), null);
+  assert.ok(h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#passkeys"]'));
+  assert.match(h.byId.get('active-subtitle').textContent, /Keep the login contract stable/);
 });
 
 test('a channel whose history holds stored messages that could not be decoded says so in one quiet line above the oldest message', async () => {

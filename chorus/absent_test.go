@@ -3,6 +3,7 @@ package chorus_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -61,7 +62,7 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 	lead.call("read", map[string]any{})
 
 	const (
-		apiExpired  = "! not present: @api (expired, last seen 4m ago; saved for return)"
+		apiExpired  = "! not reachable: @api (last seen 4m ago; saved for its next read)"
 		ghostLine   = "! unknown handle: @ghost (no record in this swarm)"
 		opsNotInArc = "! not in #arch: @ops (present in swarm, not subscribed)"
 	)
@@ -84,7 +85,7 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 				ghostLine,
 				// @infra expired while subscribed elsewhere: it holds no read
 				// position in #arch, so nothing is promised for its return.
-				"! not present: @infra (expired, last seen 4m ago)",
+				"! not reachable: @infra (last seen 4m ago)",
 				opsNotInArc,
 			},
 		},
@@ -145,8 +146,8 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 		"#arch#4 @lead: @ops @infra @ghost @db @API @sam @all @lead status? mail user@api.com",
 		"#arch#5↩#2 @lead: any update on the draft?",
 		"#arch#6 @lead: merging at noon",
-		"#arch#7 ! api expired (last seen 4m ago; not reachable)",
-		"#arch#8 ! qa expired (last seen 4m ago; not reachable)",
+		"#arch#7 ! api became unreachable",
+		"#arch#8 ! qa became unreachable",
 		"#arch#9 @lead: @api still there?",
 	}, joinUnreadLines(t, rejoined))
 	assert.Equal(t, "none", api.call("read", map[string]any{}))
@@ -213,6 +214,88 @@ func TestForgettingResumesAfterFailure(t *testing.T) {
 	assert.Equal(t, []string{"! unknown handle: @api (no record in this swarm)"}, noticeLines(out))
 	joined := api.call("join", map[string]any{"channels": []string{"#arch"}, "tail": 0})
 	assert.Contains(t, joined, "joined #arch (head #3)")
+}
+
+// TestJoinFinishesAnInterruptedForget verifies a forget that stopped partway:
+// the handle is not shown, neither as not reachable nor as having left, and
+// its join finishes the deletion before registering it again, so it starts
+// fresh at the channel head.
+func TestJoinFinishesAnInterruptedForget(t *testing.T) {
+	c := newTestCluster(t, 1, []chorus.Option{
+		chorus.WithOnlineWindow(2 * time.Minute),
+		chorus.WithSwarmTTL(time.Hour),
+	})
+	const swarm = "forget-join"
+	base := c.replicas[0].httpServer.URL
+	lead := c.newAgent(0, swarm, "lead")
+	api := c.newAgent(0, swarm, "api")
+	lead.call("join", map[string]any{"channels": []string{"#arch"}})
+	api.call("join", map[string]any{"channels": []string{"#arch"}})
+	lead.send("#arch", "one", 0)
+	c.advanceClock(3 * time.Minute)
+	lead.call("who", map[string]any{})
+	c.advanceClock(2 * time.Hour)
+	failNextRedisCommand(c, "sub:api")
+	lead.callExpectingError("who", map[string]any{})
+	raw, err := c.rdb.HGet(t.Context(), "map:chorus:"+swarm+":state:content", "agent:api").Result()
+	require.NoError(t, err)
+	assert.Contains(t, raw, `"gone":"expired"`, "a reader that knows nothing of forgetting sees an ended registration")
+	assert.Contains(t, raw, `"forgetting":true`)
+
+	doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+	assert.False(t, slices.ContainsFunc(doc.Departed, func(member viewDeparted) bool { return member.Handle == "api" }),
+		"a handle being forgotten is not shown")
+	joined := api.call("join", map[string]any{"channels": []string{"#arch"}, "tail": 0})
+	assert.Contains(t, joined, "joined #arch (head #2)")
+	assert.NotContains(t, joined, "unread", "the join starts fresh at the head")
+}
+
+// TestForgettingAndResumingDecideOnce runs a dormant agent's call against the
+// swarm forgetting it after its retention period, in both orders. A call that
+// resumes the agent before the swarm marks it as being forgotten keeps its
+// registration and read position, and nothing is dropped. A call after that
+// mark is refused, and the swarm finishes forgetting the agent.
+func TestForgettingAndResumingDecideOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		resumeFirst bool
+	}{
+		{name: "resume first", resumeFirst: true},
+		{name: "forget first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCluster(t, 1, []chorus.Option{
+				chorus.WithOnlineWindow(2 * time.Minute),
+				chorus.WithSwarmTTL(time.Hour),
+			})
+			const swarm = "decide-once"
+			lead := c.newAgent(0, swarm, "lead")
+			api := c.newAgent(0, swarm, "api")
+			lead.call("join", map[string]any{"channels": []string{"#arch"}})
+			api.call("join", map[string]any{"channels": []string{"#arch"}})
+			lead.send("#arch", "one", 0)
+			c.advanceClock(3 * time.Minute)
+			lead.call("who", map[string]any{})
+			c.advanceClock(2 * time.Hour)
+
+			var resumed string
+			if tc.resumeFirst {
+				beforeNextRedisCommand(c, "agent:api", func() { resumed = api.call("read", map[string]any{}) })
+			} else {
+				beforeNextRedisCommand(c, "sub:api", func() { api.callExpectingError("read", map[string]any{}) })
+			}
+			lead.call("who", map[string]any{})
+
+			out := lead.call("send", map[string]any{"to": "#arch", "text": "@api ping"})
+			if tc.resumeFirst {
+				assert.Contains(t, resumed, "#arch#1 @lead: one", "the resumed call reads from its position")
+				assert.NotContains(t, strings.Join(noticeLines(out), "\n"), "unknown handle")
+				assert.Contains(t, api.call("read", map[string]any{}), "@lead: @api ping", "the registration and position stay")
+				return
+			}
+			assert.Equal(t, []string{"! unknown handle: @api (no record in this swarm)"}, noticeLines(out))
+		})
+	}
 }
 
 // TestLeaveWaitsForJoinOfSameHandle verifies that a handle's leave of its last
@@ -401,11 +484,12 @@ func TestChannelMembershipChangesWaitForChannelLease(t *testing.T) {
 	}
 }
 
-// TestChannelRemovalDropsPositionsOfExpiredMembers verifies that removing a
-// channel also removes the subscription and read position an expired member
-// kept for it. A later channel of the same name numbers its messages from 1
-// again, and the old position would hide them from the returning member.
-func TestChannelRemovalDropsPositionsOfExpiredMembers(t *testing.T) {
+// TestLeaveKeepsTheChannelOfADormantMember verifies that an agent that stopped
+// calling still counts as a member of its channels. When the last reachable
+// member leaves, the channel keeps its messages and the dormant member's read
+// position, and the dormant member's next call returns what it missed without
+// a join. Before dormancy, that leave removed the channel and its history.
+func TestLeaveKeepsTheChannelOfADormantMember(t *testing.T) {
 	c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
 	const swarm = "removal"
 	lead := c.newAgent(0, swarm, "lead")
@@ -421,13 +505,17 @@ func TestChannelRemovalDropsPositionsOfExpiredMembers(t *testing.T) {
 		lead.call("read", map[string]any{})
 	}
 
-	// @lead is the last present member: its leave removes #arch.
+	// @lead is the last reachable member, and @api is dormant.
 	lead.call("leave", map[string]any{"channels": []string{"#arch"}})
-	lead.call("join", map[string]any{"channels": []string{"#arch"}})
+	assert.Contains(t, lead.call("join", map[string]any{"channels": []string{"#arch"}, "tail": 0}),
+		"joined #arch (head #4)", "the channel and its messages stay")
 	lead.send("#arch", "new one", 0)
-	lead.send("#arch", "new two", 0)
 
-	assert.Contains(t, api.call("who", map[string]any{}), "#arch [unsub, head #2]")
+	missed := parseWireMessages(t, api.call("read", map[string]any{}))
+	require.NotEmpty(t, missed)
+	assert.Equal(t, 4, missed[0].seq, "the dormant member reads on from its position")
+	assert.Equal(t, "lead", missed[len(missed)-1].sender)
+	assert.Contains(t, api.call("who", map[string]any{}), "#arch [sub, 0 unread, head #")
 }
 
 // TestDepartedHandleForgottenAfterSwarmTTL verifies that the swarm keeps what
@@ -449,7 +537,7 @@ func TestDepartedHandleForgottenAfterSwarmTTL(t *testing.T) {
 	c.advanceClock(3 * time.Minute)
 	lead.call("who", map[string]any{})
 	out := lead.call("send", map[string]any{"to": "#arch", "text": "@api ping"})
-	assert.Equal(t, []string{"! not present: @api (expired, last seen 3m ago; saved for return)"}, noticeLines(out))
+	assert.Equal(t, []string{"! not reachable: @api (last seen 3m ago; saved for its next read)"}, noticeLines(out))
 
 	c.advanceClock(2 * time.Hour)
 	lead.call("who", map[string]any{})
@@ -457,6 +545,115 @@ func TestDepartedHandleForgottenAfterSwarmTTL(t *testing.T) {
 	assert.Equal(t, []string{"! unknown handle: @api (no record in this swarm)"}, noticeLines(out))
 	joined := api.call("join", map[string]any{"channels": []string{"#arch"}, "tail": 0})
 	assert.Contains(t, joined, "joined #arch (head #4)")
+}
+
+// TestForgettingTheLastDormantMemberRemovesItsChannel verifies that a channel
+// kept alive by its dormant member is removed, with its pin, once the swarm
+// forgets that member, while another channel in the same swarm stays.
+func TestForgettingTheLastDormantMemberRemovesItsChannel(t *testing.T) {
+	c := newTestCluster(t, 1, []chorus.Option{
+		chorus.WithOnlineWindow(2 * time.Minute),
+		chorus.WithSwarmTTL(time.Hour),
+	})
+	const swarm = "forget-channel"
+	lead := c.newAgent(0, swarm, "lead")
+	api := c.newAgent(0, swarm, "api")
+	carol := c.newAgent(0, swarm, "carol")
+	lead.call("join", map[string]any{"channels": []string{"#work"}})
+	api.call("join", map[string]any{"channels": []string{"#work"}})
+	carol.call("join", map[string]any{"channels": []string{"#live"}})
+	lead.call("send", map[string]any{"to": "#work", "text": "Goal: ship", "pin": true})
+	api.call("read", map[string]any{})
+
+	c.advanceClock(3 * time.Minute)
+	lead.call("leave", map[string]any{"channels": []string{"#work"}})
+	assert.Contains(t, carol.call("who", map[string]any{}), "#work [unsub, head #", "the dormant member keeps #work")
+
+	c.advanceClock(2 * time.Hour)
+	carol.call("who", map[string]any{})
+	who := carol.call("who", map[string]any{})
+	assert.NotContains(t, who, "#work", "forgetting the last member removes #work")
+	assert.Contains(t, who, "#live [sub, 0 unread, head #0]")
+	assert.NotContains(t, who, "api")
+}
+
+// TestMovedHandleLeavesItsOldSwarm verifies a record a server older than
+// dormancy left behind: the handle expired in one swarm and moved to another,
+// leaving its record and subscription in the first. Its binding then names
+// the other swarm, or none once it also left there. On a server that had not
+// opened the first swarm, the first view, send and leave already ignore that
+// record: the handle is neither listed nor promised the message, and it keeps
+// no channel alive. The periodic check forgets the record.
+func TestMovedHandleLeavesItsOldSwarm(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		bound string
+	}{
+		{name: "bound elsewhere", bound: "moved-to"},
+		{name: "unbound"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCluster(t, 2, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+			const swarm = "moved-from"
+			lead := c.newAgent(0, swarm, "lead")
+			api := c.newAgent(0, swarm, "api")
+			lead.call("join", map[string]any{"channels": []string{"#work"}})
+			api.call("join", map[string]any{"channels": []string{"#work"}})
+			lead.call("send", map[string]any{"to": "#work", "text": "Goal: ship", "pin": true})
+			c.advanceClock(3 * time.Minute)
+			if tc.bound != "" {
+				require.NoError(t, c.rdb.HSet(t.Context(), "chorus:agents", "api", tc.bound).Err())
+			} else {
+				require.NoError(t, c.rdb.HDel(t.Context(), "chorus:agents", "api").Err())
+			}
+
+			// The second server opens the swarm for this first view.
+			base := c.replicas[1].httpServer.URL
+			doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+			assert.False(t, slices.ContainsFunc(doc.Departed, func(member viewDeparted) bool { return member.Handle == "api" }),
+				"the moved handle is not listed")
+			require.Len(t, doc.Channels, 1)
+			require.Len(t, doc.Channels[0].Positions, 1)
+			assert.Equal(t, "lead", doc.Channels[0].Positions[0].Handle)
+			second := c.newAgent(1, swarm, "lead")
+			out := second.call("send", map[string]any{"to": "#work", "text": "@api ping"})
+			assert.Equal(t, []string{"! unknown handle: @api (no record in this swarm)"}, noticeLines(out))
+			c.replicas[1].svc.CheckDepartures(t.Context())
+			kept, err := c.rdb.HExists(t.Context(), "map:chorus:"+swarm+":state:content", "agent:api").Result()
+			require.NoError(t, err)
+			assert.False(t, kept, "the periodic check forgets the moved handle")
+			second.call("leave", map[string]any{"channels": []string{"#work"}})
+			assert.Contains(t, second.call("join", map[string]any{"channels": []string{"#work"}, "tail": 0}),
+				"joined #work (head #0)", "the moved handle kept neither #work nor its pin")
+			bound, err := c.rdb.HGet(t.Context(), "chorus:agents", "api").Result()
+			if tc.bound == "" {
+				assert.ErrorIs(t, err, redis.Nil)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.bound, bound, "the binding to the other swarm stays")
+		})
+	}
+}
+
+// TestPersonPostingElsewhereKeepsTheirChannel verifies that a person who
+// posts in another swarm after their presence ran out keeps what they posted
+// in the first: the cleanup of moved agents leaves people alone, so the
+// channel and pin they kept stay until retention removes them.
+func TestPersonPostingElsewhereKeepsTheirChannel(t *testing.T) {
+	c := newTestCluster(t, 1, []chorus.Option{chorus.WithOnlineWindow(2 * time.Minute)})
+	base := c.replicas[0].httpServer.URL
+	lead := c.newAgent(0, "first", "lead")
+	lead.call("join", map[string]any{"channels": []string{"#ops"}})
+	lead.call("send", map[string]any{"to": "#ops", "text": "Goal: on call", "pin": true})
+	postLocalMessage(t, base, "first", "sam", "human", "#ops", "I'll watch the queue", "")
+	lead.call("leave", map[string]any{"channels": []string{"#ops"}})
+
+	c.advanceClock(3 * time.Minute)
+	postLocalMessage(t, base, "second", "sam", "human", "#elsewhere", "hello", "")
+	observer := c.newAgent(0, "first", "observer")
+	observer.call("who", map[string]any{})
+	assert.Contains(t, observer.call("who", map[string]any{}), "#ops [unsub, head #3]")
 }
 
 // TestHandleReusedByAnotherKindStartsClean verifies that an agent registering

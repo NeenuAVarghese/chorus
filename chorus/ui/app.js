@@ -332,11 +332,13 @@
     return node;
   }
 
-  // isClaimedByNonHuman reports whether handle is registered to an MCP/service participant in view.
+  // isClaimedByNonHuman excludes names reserved by active or inactive agents
+  // and by registered local services. An explicit leave releases the name.
   function isClaimedByNonHuman(view, handle) {
     if (!view || !handle) return false;
     const lower = handle.toLowerCase();
-    return (view.agents || []).some((a) => a.handle.toLowerCase() === lower && a.model !== "human");
+    return (view.agents || []).some((a) => a.handle.toLowerCase() === lower && a.model !== "human")
+      || (view.departed || []).some((a) => a.gone === "expired" && a.handle.toLowerCase() === lower);
   }
 
   // isValidHumanCandidate reports whether handle is syntactically valid, not the
@@ -2660,7 +2662,7 @@
       mobileDot.hidden = unseen.size === 0 && !hasAnyQuestion;
     }
 
-    // 2. Roster: present participants and departed agents with unread mentions.
+    // 2. Roster: current participants and a disclosure for former members.
     // Label the section "Agents" when every listed entry is an agent, and
     // "Participants" when another human participant appears alongside them.
     const teamList = document.getElementById("team-list");
@@ -2753,17 +2755,18 @@
     }
   }
 
-  // renderTeam keeps departed agents with unread mentions visible and opens the
-  // rest of the departed roster in place when the viewer asks for it.
+  // renderTeam keeps inactive agents visible alongside active ones and folds
+  // former members without unread mentions into a disclosure.
   function renderTeam(list, present, departed) {
-    const rows = present.map((member) => teamRow(member, false));
-    const withoutUnread = [];
+    const rows = present.map(teamRow);
+    const formerWithoutUnread = [];
     for (const member of departed) {
-      if (member.unread_mentions > 0) rows.push(teamRow(member, true));
-      else withoutUnread.push(member);
+      if (member.gone === "expired" || member.unread_mentions > 0) rows.push(teamRow(member));
+      else formerWithoutUnread.push(member);
     }
-    if (withoutUnread.length > 0) {
+    if (formerWithoutUnread.length > 0) {
       const expanded = state.departedTeamOpen;
+      const label = `${formerWithoutUnread.length} former ${formerWithoutUnread.length === 1 ? "member" : "members"}`;
       rows.push(el("li", {},
         el("button", {
           type: "button",
@@ -2776,9 +2779,9 @@
             renderSidebar(effectivePersonHandle());
             window.ChorusStream?.syncAgentPopover?.(document.getElementById("agent-details"));
           },
-        }, svgIcon("chevronRight", "icon icon-xs"), `${withoutUnread.length} gone`),
+        }, svgIcon("chevronRight", "icon icon-xs"), label),
         el("ul", { id: "team-departed", className: "team-list", role: "list", hidden: !expanded },
-          expanded ? withoutUnread.map((member) => teamRow(member, true)) : [])));
+          expanded ? formerWithoutUnread.map(teamRow) : [])));
     }
     if (rows.length === 0) rows.push(el("li", { className: "team-empty" }, "No agents connected yet"));
     replaceSidebarKeepingFocus(list, rows);
@@ -2787,27 +2790,25 @@
   // teamRow builds one roster row. A present member shows its role, or its
   // model when it gave none. A member that has not read messages addressed to
   // it shows how many and how old the oldest is instead, so a mention nobody
-  // is reading stands out without a badge. A departed agent is dimmed and
-  // says how it went and when Chorus last heard from it. The dot reports
-  // registration and what could prevent a wake.
-  function teamRow(member, departed) {
+  // is reading stands out without a badge. Inactive members show their last
+  // activity. Members who left are dimmed and show when they left.
+  function teamRow(member) {
     const isHuman = member.model === "human";
     const identity = resolveIdentity(member.handle, member.model || "", isHuman);
+    const left = member.gone === "left";
     const listening = Boolean(member.watching_on_this_server);
-    const wakeProblem = !departed ? window.ChorusStream?.wakeProblemSummary?.(member) || "" : "";
+    const wakeProblem = member.gone ? "" : window.ChorusStream.wakeProblemSummary(member);
     const unread = window.ChorusStream?.unreadMentionsSummary?.(member, true) || "";
     const unreadTitle = window.ChorusStream?.unreadMentionsSummary?.(member) || "";
     const showProblem = Boolean(wakeProblem) && (Boolean(unread) || member.wake_problem === "signalled_not_reading");
     const about = member.role || (member.model && !isHuman ? member.model : "");
-    const gone = departed ? window.ChorusStream?.goneSummary?.(member) || member.gone : "";
-    const statusTitle = (departed
-      ? `Not present (${member.gone})`
-      : isHuman
-        ? "Human participant"
-        : listening
-          ? "Present · listening for messages"
-          : "Present · registered") + (wakeProblem ? ` · ${wakeProblem}` : "");
-    const statusClass = departed ? "is-gone" : isHuman ? "is-human" : (listening ? "is-online" : "is-idle");
+    const membershipStatus = member.gone ? window.ChorusStream.goneSummary(member) : "";
+    const statusTitle = (membershipStatus || (isHuman
+      ? "Human participant"
+      : listening
+        ? "Present · listening for messages"
+        : "Present · registered")) + (wakeProblem ? ` · ${wakeProblem}` : "");
+    const statusClass = left ? "is-gone" : isHuman ? "is-human" : (listening ? "is-online" : "is-idle");
 
     const avatar = el("span", { className: `team-avatar ${agentColorClass(member.handle, member.model)}`, "aria-hidden": "true" });
     if (identity.iconUrl && !isHuman) {
@@ -2834,13 +2835,13 @@
           el("span", { className: "team-handle" }, `@${member.handle}`),
           el("span", { className: `team-status ${statusClass}`, title: statusTitle },
             el("span", { className: "team-status-dot", "aria-hidden": "true" }))),
-        gone ? el("span", { className: "team-role", title: gone }, gone) : null,
+        membershipStatus ? el("span", { className: "team-role", title: membershipStatus }, membershipStatus) : null,
         unread
           ? el("span", { className: "team-role is-unread", title: unreadTitle }, unread)
-          : about && !departed && !showProblem ? el("span", { className: "team-role", title: about }, about) : null,
+          : about && !membershipStatus && !showProblem ? el("span", { className: "team-role", title: about }, about) : null,
         showProblem ? el("span", { className: "team-role", title: wakeProblem }, wakeProblem) : null));
     actions.bindMemberPreview(member.handle, button);
-    return el("li", { className: `team-item${departed ? " is-departed" : ""}` }, button);
+    return el("li", { className: `team-item${left ? " is-departed" : ""}` }, button);
   }
 
   // prefersReducedMotion reports whether the OS/user requests reduced motion.

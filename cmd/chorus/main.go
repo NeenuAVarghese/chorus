@@ -41,7 +41,7 @@ type (
 		swarmTTL time.Duration
 		// streamMaxLen is the maximum number of messages retained per stream.
 		streamMaxLen int
-		// onlineWindow is the inactivity duration after which an agent's registration expires.
+		// onlineWindow is the inactivity duration after which an idle agent is no longer reachable.
 		onlineWindow time.Duration
 		// origins is a comma-separated list of allowed Origin header values.
 		origins string
@@ -352,7 +352,7 @@ func parseServerFlags(args []string) (serverConfig, error) {
 	fs.IntVar(&cfg.redisDB, "redis-db", 0, "Redis database index")
 	fs.DurationVar(&cfg.swarmTTL, "swarm-ttl", defaultSwarmTTL, "Sliding TTL for swarm state and streams")
 	fs.IntVar(&cfg.streamMaxLen, "stream-max-len", defaultStreamMaxLen, "Maximum retained messages per channel or DM stream")
-	fs.DurationVar(&cfg.onlineWindow, "online-window", defaultOnlineWindow, "Inactivity window before agent registration expires")
+	fs.DurationVar(&cfg.onlineWindow, "online-window", defaultOnlineWindow, "Inactivity window before an idle agent is no longer reachable")
 	fs.StringVar(&cfg.origins, "origins", "", "Comma-separated list of allowed HTTP Origin header values")
 	if err := fs.Parse(args); err != nil {
 		return serverConfig{}, err

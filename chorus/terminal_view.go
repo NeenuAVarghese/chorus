@@ -100,7 +100,7 @@ func (v *viewService) ObserveTerminal(
 	changes := sw.state.Subscribe()
 	defer sw.state.Unsubscribe(changes)
 	ownerPresent := func() bool {
-		member, _ := sw.handleState(sw.clock(), p.Handle)
+		member, _ := sw.handleState(sw.clock(), p.Handle, map[string]string{p.Handle: bound})
 		return member.agent && member.present
 	}
 	if !ownerPresent() {

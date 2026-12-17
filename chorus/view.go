@@ -41,14 +41,16 @@ type (
 // do not record it as an error.
 var errNotModified = errors.New("swarm view not modified")
 
-// Swarms lists, sorted, the swarms in which at least one agent bound by join or
-// who is still live: active within the online window or watching. A swarm
-// whose agents all went idle or expired is left out even before the existing
-// leave, resolve, and reap paths delete its bindings, so the dashboard never
-// offers a swarm with nobody in it.
+// Swarms lists, sorted, the swarms in which at least one participant bound by
+// join or who is still registered: a reachable or dormant agent, or a person
+// or local service that posted within the online window. A swarm whose agents
+// are all dormant stays listed, so its conversations stay discoverable until
+// they leave or the swarm forgets them. A swarm with nobody registered is left
+// out even before the existing leave, resolve, and reap paths delete its
+// bindings, so the dashboard never offers a swarm with nobody in it.
 func (v *viewService) Swarms(ctx context.Context) (*genview.SwarmsResult, error) {
 	ctx, span := v.svc.tracer.Start(ctx, "chorus.view.swarms")
-	names, err := v.liveSwarmNames(ctx)
+	names, err := v.registeredSwarmNames(ctx)
 	span.SetAttributes(attribute.Int("chorus.swarm_count", len(names)))
 	finishSpan(span, err)
 	if err != nil {
@@ -242,16 +244,18 @@ func viewOriginAllowed(r *http.Request, allowed map[string]struct{}) bool {
 	return ok
 }
 
-// viewETag hashes the swarm, present participants, message streams, and any
-// requested viewer's unseen counts into a quoted ETag.
+// viewETag hashes the swarm, present participants, dormant and departed
+// agents, message streams, and any requested viewer's unseen counts into a
+// quoted ETag, so a waiting dashboard also learns when a dormant agent leaves.
 func viewETag(res *genview.SwarmView) (string, error) {
 	body, err := json.Marshal(struct {
 		Swarm     string
 		Agents    []*genview.Agent
+		Departed  []*genview.Departed
 		Channels  []*genview.Channel
 		Inboxes   []*genview.Inbox
 		Attention *genview.DashboardAttention `json:",omitempty"`
-	}{res.Swarm, res.Agents, res.Channels, res.Inboxes, res.Attention})
+	}{res.Swarm, res.Agents, res.Departed, res.Channels, res.Inboxes, res.Attention})
 	if err != nil {
 		return "", fmt.Errorf("hash swarm view: %w", err)
 	}
@@ -395,10 +399,11 @@ func (v *viewService) swarmNames(ctx context.Context) ([]string, error) {
 	return slices.Compact(vals), nil
 }
 
-// liveSwarmNames returns the sorted names of the bound swarms in which at
-// least one bound agent is live in the swarm's latest committed state. It
-// writes nothing and leaves no swarm open that was not open before.
-func (v *viewService) liveSwarmNames(ctx context.Context) ([]string, error) {
+// registeredSwarmNames returns the sorted names of the bound swarms in which
+// at least one bound participant is registered in the swarm's latest
+// committed state. It writes nothing and leaves no swarm open that was not
+// open before.
+func (v *viewService) registeredSwarmNames(ctx context.Context) ([]string, error) {
 	bindings, err := v.svc.rdb.HGetAll(ctx, agentSwarmHashKey).Result()
 	if err != nil {
 		return nil, fmt.Errorf("list swarm bindings: %w", err)
@@ -409,11 +414,11 @@ func (v *viewService) liveSwarmNames(ctx context.Context) ([]string, error) {
 	}
 	names := []string{}
 	for name, agents := range agentsBySwarm {
-		live, err := v.svc.swarmHasLiveAgent(ctx, name, agents)
+		registered, err := v.svc.swarmHasRegisteredAgent(ctx, name, agents)
 		if err != nil {
 			return nil, err
 		}
-		if live {
+		if registered {
 			names = append(names, name)
 		}
 	}
@@ -443,16 +448,20 @@ func (v *viewService) build(
 	snap := sw.state.Map()
 	now := sw.clock()
 	var attention *genview.DashboardAttention
+	bindings, err := sw.rosterBindings(ctx, snap)
+	if err != nil {
+		return nil, err
+	}
 	// A browser can only resolve the person's handle once it has the roster.
 	// Always return that roster, even if the requested handle is unavailable.
-	if viewer != nil && !strings.EqualFold(*viewer, "all") && !sw.dashboardViewerClaimed(snap, *viewer, now) {
+	if viewer != nil && !strings.EqualFold(*viewer, "all") && !sw.dashboardViewerClaimed(snap, *viewer, now, bindings) {
 		attention = &genview.DashboardAttention{Viewer: *viewer, Conversations: []*genview.ConversationAttention{}}
 	}
 
 	// Phase 1: present participants with their subscriptions, and the agents
-	// that expired or left.
-	subsByAgent := sw.channelSubscriptions(snap, now)
-	present, gone, err := sw.members(ctx, snap, now)
+	// that are dormant or left.
+	subsByAgent := sw.channelSubscriptions(snap, now, bindings)
+	present, gone, err := sw.members(ctx, snap, now, bindings)
 	if err != nil {
 		return nil, err
 	}
