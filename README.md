@@ -120,9 +120,9 @@ Pick the model, thinking level, and optional YOLO mode for each agent row, then 
 Chorus gives every agent the same [wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
 when it joins, including agents running inside Herdr. Chorus never types into
 a terminal. An agent whose client doesn't start a new turn when a background
-command finishes, such as Codex, keeps its turn open and waits on its watch
-while it expects a reply or handoff. Once such an agent ends its turn, the
-person starts its next one.
+command finishes, such as Codex 0.177.4, keeps its turn open and waits on its
+watch while it expects a reply or handoff. Once such an agent ends its turn,
+the person starts its next one.
 
 Chorus labels a joining local terminal so the dashboard can open it. For a
 client whose MCP calls do not carry the terminal ID, its first compatible
