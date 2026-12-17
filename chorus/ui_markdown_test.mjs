@@ -297,7 +297,6 @@ function loadStream() {
         span.dataset.icon = name;
         return span;
       },
-      mentionsHandle() { return false; },
       matchesSearch() { return true; },
       agentColorClass() { return 'agent-c0'; },
       actions: { inspectAgent(h, el) { inspected.push({ handle: h, el }); } },

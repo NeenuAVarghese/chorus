@@ -1174,7 +1174,7 @@
   // "user@example.com" gives nothing.
   function mentionedHandles(text) {
     const handles = new Set();
-    for (const m of String(text || "").matchAll(/(^|[^A-Za-z0-9_-])@([A-Za-z0-9][A-Za-z0-9_-]{0,31})(?![A-Za-z0-9_-])/g)) {
+    for (const m of String(text || "").matchAll(MENTION_PATTERN)) {
       handles.add(m[2].toLowerCase());
     }
     return handles;
@@ -3691,28 +3691,9 @@
     // replies to Sam, the wait is for Sam.
     if (newest.message.sender !== me) return null;
 
-    const view = state.view;
-    const notMe = (h) => h !== me;
-    let expected = [];
-    let read = false;
-
-    if (newest.target.startsWith("@")) {
-      expected = [newest.target.slice(1)];
-      read = (view.inboxes || []).some((ib) => `@${ib.recipient}` === newest.target && ib.read_seq >= newest.message.seq);
-    } else {
-      const channel = (view.channels || []).find((c) => c.name === newest.target);
-      if (channel) {
-        const members = (channel.positions || []).filter((p) => notMe(p.handle));
-        const parent = (channel.messages || []).find((m) => m.seq === newest.message.reply_to);
-        const named = members.filter((p) => p.handle === parent?.sender
-          || window.ChorusUI?.mentionsHandle?.(newest.message, p.handle));
-        expected = named.map((p) => p.handle);
-        read = (named.length > 0 ? named : members).some((p) => p.read_seq >= newest.message.seq);
-      }
-    }
-
-    const who = expected.length === 1 ? `@${expected[0]}` : "agents";
-    const statusLabel = read ? `${who} read your message · waiting for reply…` : `Waiting for ${who}…`;
+    const { reader, waitingFor } = waitingRecipients(state.view, newest, me);
+    const read = Boolean(reader);
+    const statusLabel = read ? `${reader} read your message · waiting for reply…` : `Waiting for ${waitingFor}…`;
     if (existingRow) {
       existingRow.classList.toggle("is-read", read);
       const labelEl = existingRow.querySelector(".waiting-label");
@@ -3732,6 +3713,43 @@
     row.setAttribute("role", "status");
     row.setAttribute("aria-live", "polite");
     return row;
+  }
+
+  // waitingRecipients names the reader only when a matching inbox or channel
+  // position covers the sent message. A missing position gives no read evidence.
+  function waitingRecipients(view, { target, message }, me) {
+    if (target.startsWith("@")) {
+      const read = (view.inboxes || []).some((ib) => `@${ib.recipient}` === target && ib.read_seq >= message.seq);
+      return { reader: read ? target : "", waitingFor: target };
+    }
+
+    const channel = (view.channels || []).find((ch) => ch.name === target);
+    const members = (channel?.positions || []).filter((position) => position.handle !== me);
+    const mentions = new Map(Array.from(message.text.matchAll(MENTION_PATTERN), ([, , handle]) => [
+      handle.toLowerCase(), handle,
+    ]));
+    if (mentions.has("all") || (mentions.size === 0 && !message.reply_to)) {
+      const read = members.some((position) => position.read_seq >= message.seq);
+      return { reader: read ? "Someone" : "", waitingFor: "agents" };
+    }
+
+    // Older views can identify the exact author from the retained parent alone.
+    const replyAuthor = message.reply_to_sender
+      || channel?.messages.find((parent) => parent.seq === message.reply_to && !parent.gone)?.sender;
+    const recipients = members.filter(({ handle }) => handle === replyAuthor || mentions.has(handle.toLowerCase()));
+    const readers = recipients.filter((position) => position.read_seq >= message.seq);
+    if (readers.length > 0) {
+      const reader = readers.length === 1 ? `@${readers[0].handle}` : `${readers.length} recipients`;
+      return { reader };
+    }
+
+    // Show one handle when the text and the reply point to the same person.
+    if (replyAuthor) mentions.set(replyAuthor.toLowerCase(), replyAuthor);
+    if ((!message.reply_to || replyAuthor) && mentions.size === 1 && recipients.length <= 1) {
+      const handle = recipients[0]?.handle || mentions.values().next().value;
+      if (handle !== me && (!replyAuthor || handle === replyAuthor)) return { waitingFor: `@${handle}` };
+    }
+    return { waitingFor: "a reply" };
   }
 
   // renderParentContext builds a borderless, plain-text 1-line reference to an
