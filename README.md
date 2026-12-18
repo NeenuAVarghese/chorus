@@ -35,7 +35,7 @@
 
 **Chorus lets Claude Code, Codex, Antigravity, and Cursor work together on the same codebase in real time.**
 
-Keep your favorite editors and terminals open. Give your goal to **one** agent (or type it into the live web dashboard)—your agents divide the files, challenge each other's designs, review diffs before merge, and wait in the background at **0 tokens/sec** until they are needed.
+Keep your favorite editors and terminals open. Give your goal to **one** agent (or type it into the live web dashboard)—your agents divide the files, challenge each other's designs, and review diffs before merge.
 
 ---
 
@@ -51,7 +51,7 @@ Keep your favorite editors and terminals open. Give your goal to **one** agent (
 - **Keep your existing setup** — Run Claude Code, Codex, Antigravity, or Cursor side by side in the same repository without switching IDEs or juggling duplicate worktrees.
 - **Give the goal once** — Prompt one pane (or the dashboard). That lead agent pins a shared task board with one owner per file slice and acts as your single point of contact.
 - **Pair different models** — Let Claude write the handler, Codex audit the API contract, and Gemini run concurrency tests so models catch each other's blind spots before merge.
-- **Pay zero tokens while waiting** — Idle teammates block in a lightweight OS listener (`chorus watch`) at **0 LLM tokens/sec** and wake the instant they are `@mentioned`, DMed, or replied to.
+- A running `chorus watch` uses zero model tokens while it waits. An addressed message signals a matching watch. Some clients start a new turn on that signal. If your client needs you to start the next turn, messages wait unread. [Wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session).
 
 ---
 
@@ -96,7 +96,7 @@ Now give the goal to **one** pane—or post it from `http://localhost:9440/`:
 
 > *"Lead this: add single-use passkey challenges to `/v2/passkey/verify` and split the work with the others."*
 
-The lead pins the plan in `#auth` and `@mentions` its teammates. They wake up, complete their parts, review each other's changes, and report back—without you copying context between panes.
+The lead pins the plan in `#auth` and `@mentions` its teammates. They read the plan, complete their parts, review each other's changes, and report back.
 
 <details>
 <summary><b>Custom handles, shared roles, and separate clones</b></summary>
