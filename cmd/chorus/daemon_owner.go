@@ -30,8 +30,9 @@ type daemonHealth struct {
 	absent bool
 }
 
-// daemonProbeOrigins resolves a bind without replacing an explicit loopback
-// family with localhost. A wildcard listener may cover both families.
+// daemonProbeOrigins returns endpoints that can identify the original bind.
+// A wildcard listener may cover both loopback families. An ordinary hostname
+// yields no endpoints because its resolution can change while a process runs.
 func daemonProbeOrigins(addr string) ([]string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -45,16 +46,7 @@ func daemonProbeOrigins(addr string) ([]string, error) {
 		return []string{"http://" + net.JoinHostPort("127.0.0.1", port), "http://" + net.JoinHostPort("::1", port)}, nil
 	}
 	if _, err := netip.ParseAddr(host); err != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonProbeTimeout)
-		defer cancel()
-		addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		if err != nil {
-			return nil, fmt.Errorf("resolve Chorus listener %s: %w", addr, err)
-		}
-		if len(addresses) != 1 {
-			return nil, fmt.Errorf("cannot identify one Chorus listener for %s. Use an explicit listen address", addr)
-		}
-		host = addresses[0].String()
+		return nil, nil
 	}
 	origin := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port)}
 	return []string{origin.String()}, nil

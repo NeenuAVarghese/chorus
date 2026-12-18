@@ -254,7 +254,9 @@ data and installed skills.
 
 If `chorus up` cannot confirm the version of a managed server that is still
 starting, retry once the server responds. To deliberately stop a server that
-stays unresponsive, run `chorus down` before starting it again.
+stays unresponsive, run `chorus down` before starting it again. Use the same
+stop and start sequence to replace a server bound to a custom hostname. Use
+a numeric listen address for in-place upgrades with `chorus up`.
 
 `chorus status -json` prints a single JSON object and a newline after the
 health check succeeds. For example, it returns

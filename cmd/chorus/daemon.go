@@ -188,6 +188,11 @@ func runUp(args []string, out io.Writer) error {
 		return err
 	}
 
+	// A hostname can confirm readiness after a start, but cannot identify the
+	// address a previous process originally bound.
+	if len(origins) == 0 {
+		origins = []string{baseURL}
+	}
 	deadline := time.Now().Add(daemonReadyTimeout)
 	for time.Now().Before(deadline) {
 		status, err := probeManagedDaemon(origins)
@@ -901,6 +906,7 @@ func probeServer(baseURL string) (bool, string) {
 func daemonProbeClient() *http.Client {
 	return &http.Client{
 		Timeout:       daemonProbeTimeout,
+		Transport:     &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

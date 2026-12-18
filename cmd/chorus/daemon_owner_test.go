@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -54,7 +56,7 @@ func TestRunUpKeepsUnidentifiedManagedDaemon(t *testing.T) {
 	default:
 		t.Skip("platform has no user service manager")
 	}
-	for _, name := range []string{"supervisor during restart", "detached during restart", "arbitrary health response", "inactive service can recover"} {
+	for _, name := range []string{"supervisor during restart", "detached during restart", "named service", "arbitrary health response", "inactive service can recover"} {
 		t.Run(name, func(t *testing.T) {
 			home, bin := t.TempDir(), t.TempDir()
 			t.Setenv("HOME", home)
@@ -75,6 +77,10 @@ func TestRunUpKeepsUnidentifiedManagedDaemon(t *testing.T) {
 				output = inactive
 				child := detachedProcess{Address: addr, PID: os.Getpid(), Identity: processIdentity(os.Getpid())}
 				require.NoError(t, writeDetachedProcess(stateDir, child))
+			case "named service":
+				_, port, err := net.SplitHostPort(addr)
+				require.NoError(t, err)
+				addr = net.JoinHostPort("chorus.invalid", port)
 			case "arbitrary health response":
 				addr = fakeChorus(t, "")
 				output = inactive
@@ -99,4 +105,12 @@ func TestRunUpKeepsUnidentifiedManagedDaemon(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDaemonProbeUsesDirectTransport verifies the health and legacy discovery
+// client never uses an environment proxy, including for a non-loopback bind.
+func TestDaemonProbeUsesDirectTransport(t *testing.T) {
+	transport, ok := daemonProbeClient().Transport.(*http.Transport)
+	require.True(t, ok, "version checks must use a dedicated HTTP transport")
+	assert.Nil(t, transport.Proxy)
 }
