@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -34,13 +36,26 @@ import (
 // launchd or systemd service.
 func fakeChorus(t *testing.T, version string) string {
 	t.Helper()
+	return fakeChorusHealth(t, version, http.StatusOK)
+}
+
+// fakeChorusHealth serves the version header even when Redis is unavailable.
+func fakeChorusHealth(t *testing.T, version string, status int) string {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("X-Chorus-Version", version)
-		w.WriteHeader(http.StatusOK)
+		if status == http.StatusServiceUnavailable {
+			select {
+			case <-time.After(550 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.WriteHeader(status)
 	}))
 	t.Cleanup(srv.Close)
 	u, err := url.Parse(srv.URL)
@@ -69,11 +84,14 @@ func TestRunUpSetsUpAgentsAndPrintsEndpoints(t *testing.T) {
 		herdr bool
 		// herdrBlocked makes the install destination a file to exercise recovery.
 		herdrBlocked bool
+		// newerAtSavedAddress leaves a different healthy server at the saved address.
+		newerAtSavedAddress bool
 	}{
 		{name: "setup then endpoints", wantSetup: true},
 		{name: "setup includes Herdr launcher", wantSetup: true, herdr: true},
 		{name: "Herdr install failure stops up", herdr: true, herdrBlocked: true, wantErr: "install Chorus launcher in Herdr"},
 		{name: "CHORUS_NO_SETUP skips setup", noSetup: true},
+		{name: "reuse running version without replacing saved service", newerAtSavedAddress: true, wantSetup: true},
 		{name: "unreadable config stops up", claudeCfg: "{not json", wantErr: "CHORUS_NO_SETUP=1"},
 		{name: "null config stops up", claudeCfg: "null", wantErr: "CHORUS_NO_SETUP=1"},
 	}
@@ -100,6 +118,11 @@ func TestRunUpSetsUpAgentsAndPrintsEndpoints(t *testing.T) {
 			}
 			if tc.claudeCfg != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(home, ".claude.json"), []byte(tc.claudeCfg), 0o644))
+			}
+			if tc.newerAtSavedAddress {
+				newerAddr := fakeChorus(t, "999.0.0")
+				require.NoError(t, os.Mkdir(filepath.Join(home, ".chorus"), 0o700))
+				require.NoError(t, saveServeArgs(home, serverConfig{addr: newerAddr}))
 			}
 
 			var out bytes.Buffer
@@ -135,6 +158,133 @@ func TestRunUpSetsUpAgentsAndPrintsEndpoints(t *testing.T) {
 			}
 			assert.Equal(t, endpoints, out.String())
 			assert.NoFileExists(t, skill)
+		})
+	}
+}
+
+// TestRunUpKeepsNewerDaemon ensures neither client setup nor the service
+// manager is invoked when up would replace a newer daemon.
+func TestRunUpKeepsNewerDaemon(t *testing.T) {
+	version, err := parseVersion(genchorus.APIVersion)
+	require.NoError(t, err)
+	newerVersion := fmt.Sprintf("%d.%d.%d", version[0], version[1], version[2]+1)
+
+	for _, tc := range []struct {
+		name     string
+		status   int
+		alias    bool
+		moving   bool
+		detached bool
+		noSetup  string
+	}{
+		{name: "saved address", status: http.StatusOK},
+		{name: "loopback alias", status: http.StatusOK, alias: true, noSetup: "1"},
+		{name: "moving a saved service", status: http.StatusOK, moving: true},
+		{name: "moving a detached service", status: http.StatusOK, moving: true, detached: true},
+		{name: "unready at the saved address", status: http.StatusServiceUnavailable},
+		{name: "unready at the previous address", status: http.StatusServiceUnavailable, moving: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newerAddr := fakeChorusHealth(t, newerVersion, tc.status)
+			var args []string
+			switch {
+			case tc.alias:
+				_, port, err := net.SplitHostPort(newerAddr)
+				require.NoError(t, err)
+				args = []string{"-addr", net.JoinHostPort("localhost", port)}
+			case tc.moving:
+				args = []string{"-addr", unusedAddr(t)}
+			}
+			home, bin := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("PATH", bin)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			t.Setenv("COPILOT_HOME", "")
+			t.Setenv("HERDR_APP_HOME", "")
+			t.Setenv("CHORUS_NO_SETUP", tc.noSetup)
+			for _, program := range []string{"launchctl", "systemctl"} {
+				writeExecutable(t, filepath.Join(bin, program), []byte("#!/bin/sh\n: > \"$HOME/manager-called\"\nexit 1\n"))
+			}
+			require.NoError(t, os.Mkdir(filepath.Join(home, ".claude"), 0o700))
+			const clientConfig = `{"mcpServers":{}}`
+			configPath := filepath.Join(home, ".claude.json")
+			require.NoError(t, os.WriteFile(configPath, []byte(clientConfig), 0o600))
+			stateDir := filepath.Join(home, ".chorus")
+			require.NoError(t, os.Mkdir(stateDir, 0o700))
+			savedAddr := newerAddr
+			var child detachedProcess
+			if tc.detached {
+				savedAddr = unusedAddr(t)
+				child = detachedProcess{Address: newerAddr, PID: 2147483647, Identity: "test identity"}
+				require.NoError(t, writeDetachedProcess(stateDir, child))
+			}
+			require.NoError(t, saveServeArgs(home, serverConfig{addr: savedAddr}))
+			savedArgs, err := loadServeArgs(home)
+			require.NoError(t, err)
+
+			var out bytes.Buffer
+			err = runUp(args, &out)
+			assert.ErrorContains(t, err, "Chorus v"+newerVersion+" is running at http://"+newerAddr)
+			assert.ErrorContains(t, err, "this executable is v"+genchorus.APIVersion)
+			assert.Empty(t, out.String())
+			assert.NoFileExists(t, filepath.Join(home, "manager-called"))
+			config, err := os.ReadFile(configPath)
+			require.NoError(t, err)
+			assert.Equal(t, clientConfig, string(config))
+			currentArgs, err := loadServeArgs(home)
+			require.NoError(t, err)
+			assert.Equal(t, savedArgs, currentArgs)
+			process, err := readDetachedProcess(home)
+			require.NoError(t, err)
+			assert.Equal(t, child, process)
+		})
+	}
+}
+
+// TestRunUpProbesManagedLoopbackFamily binds separate HTTP stand-ins to the
+// same IPv4 and IPv6 port. The managed address determines the version that
+// can authorize replacement, while localhost must consider both families.
+func TestRunUpProbesManagedLoopbackFamily(t *testing.T) {
+	version, err := parseVersion(genchorus.APIVersion)
+	require.NoError(t, err)
+	newer := fmt.Sprintf("%d.%d.%d", version[0], version[1], version[2]+1)
+	for _, family := range []string{"tcp4", "tcp6"} {
+		t.Run(family, func(t *testing.T) {
+			ipv4, err := net.Listen("tcp4", "127.0.0.1:0")
+			require.NoError(t, err)
+			port := strconv.Itoa(ipv4.Addr().(*net.TCPAddr).Port)
+			ipv6, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
+			if err != nil {
+				assert.NoError(t, ipv4.Close())
+				t.Skipf("a separate IPv6 listener is unavailable: %v", err)
+			}
+			var managed string
+			for _, listener := range []net.Listener{ipv4, ipv6} {
+				serverVersion := genchorus.APIVersion
+				if (listener == ipv4) == (family == "tcp4") {
+					managed, serverVersion = listener.Addr().String(), newer
+				}
+				server := &httptest.Server{
+					Listener: listener,
+					Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("X-Chorus-Version", serverVersion)
+						w.WriteHeader(http.StatusOK)
+					})},
+				}
+				server.Start()
+				t.Cleanup(server.Close)
+			}
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("PATH", t.TempDir())
+			t.Setenv("CHORUS_NO_SETUP", "1")
+			require.NoError(t, os.Mkdir(filepath.Join(home, ".chorus"), 0o700))
+			require.NoError(t, saveServeArgs(home, serverConfig{addr: managed}))
+			for _, args := range [][]string{nil, {"-addr", net.JoinHostPort("localhost", port)}} {
+				var out bytes.Buffer
+				assert.ErrorContains(t, runUp(args, &out), "Chorus v"+newer+" is running")
+				assert.Empty(t, out.String())
+			}
 		})
 	}
 }
@@ -338,6 +488,56 @@ func TestUpAndDownWithoutReachableManager(t *testing.T) {
 			assert.FileExists(t, filepath.Join(stateDir, "chorus.args"))
 		})
 	}
+}
+
+// TestRunUpCanReplaceOlderDaemon covers both a versioned daemon and the
+// older release that identifies itself through MCP. The stand-in manager
+// ends the command before any service can stop or start.
+func TestRunUpCanReplaceOlderDaemon(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		addr func(*testing.T) string
+	}{
+		{name: "older release", addr: func(t *testing.T) string { return fakeChorus(t, "0.0.0") }},
+		{name: "legacy release without a version header", addr: fakeLegacyChorus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := unreachableManagerHome(t)
+			addr := tc.addr(t)
+			require.NoError(t, saveServeArgs(home, serverConfig{addr: addr}))
+			var out bytes.Buffer
+			err := runUp([]string{"-addr", unusedAddr(t)}, &out)
+			assert.ErrorContains(t, err, "Retry from a session that can query your user service manager")
+			assert.ErrorContains(t, err, addr)
+			assert.Empty(t, out.String())
+		})
+	}
+}
+
+// fakeLegacyChorus answers health and server/discover with the contracts of
+// the headerless v0.2.0 release.
+func fakeLegacyChorus(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+			if _, err := fmt.Fprintln(w, "ok"); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		var request struct{ ID, Method string }
+		if r.Method != http.MethodPost || r.URL.Path != "/mcp" ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.Method != "server/discover" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%q,"result":{"resultType":"complete","supportedVersions":["2026-07-28","2025-11-25"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"chorus","version":"1.0.0"}}}}`, request.ID); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.Listener.Addr().String()
 }
 
 // unreachableManagerHome returns a home with a state directory and a PATH

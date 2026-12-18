@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,7 +43,10 @@ const (
 	systemdUnitName = "chorus.service"
 	// daemonReadyTimeout bounds waiting for GET /healthz after starting the daemon.
 	daemonReadyTimeout = 15 * time.Second
-	// healthProbeTimeout bounds a single GET /healthz HTTP check.
+	// daemonProbeTimeout leaves time for the server's 500 ms Redis health ping
+	// to return the daemon version, even when the ping reports a failure.
+	daemonProbeTimeout = time.Second
+	// healthProbeTimeout bounds ordinary CLI readiness and TCP listener checks.
 	healthProbeTimeout = 500 * time.Millisecond
 	// defaultWatchWait is the default blocking duration for "chorus watch".
 	defaultWatchWait = 24 * time.Hour
@@ -70,7 +74,8 @@ var watchReconnectWindow = 2 * daemonReadyTimeout
 // Chorus in the background (a user service when supported, otherwise a
 // detached daemon) unless the current version already answers, waits until
 // GET /healthz reports that version, and writes the dashboard and MCP
-// addresses to out. A setup error stops runUp before anything is started.
+// addresses to out. A newer running version is refused before changing client
+// setup or the managed service. A setup error stops runUp before any start.
 //
 // The server flags start from the ones "chorus up" last started Chorus with
 // (recorded in ~/.chorus/chorus.args), and flags given in args override them,
@@ -100,17 +105,62 @@ func runUp(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	origins, err := daemonProbeOrigins(cfg.addr)
+	if err != nil {
+		return err
+	}
+	status, err := probeManagedDaemon(origins)
+	if err != nil {
+		return err
+	}
+	alreadyRunning := status.ready && status.version == genchorus.APIVersion
+
+	// A move can stop a managed daemon that answers at the previous address.
+	oldAddr := cfg.addr
+	var detached detachedProcess
+	if !alreadyRunning {
+		previous, err := parseServerFlags(saved)
+		if err != nil {
+			return err
+		}
+		if len(saved) > 0 {
+			oldAddr = previous.addr
+		}
+		detached, err = readDetachedProcess(homeDir)
+		if err != nil {
+			return err
+		}
+		if detached.Address != "" {
+			oldAddr = detached.Address
+		}
+		oldOrigins, err := daemonProbeOrigins(oldAddr)
+		if err != nil {
+			return err
+		}
+		previousStatus := status
+		if !slices.Equal(oldOrigins, origins) {
+			previousStatus, err = probeManagedDaemon(oldOrigins)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := parseVersion(previousStatus.version); err != nil &&
+			!(previousStatus.ready && previousStatus.version == "" && legacyDaemonResponds(previousStatus.origin)) {
+			if err := requireUnoccupiedManagedService(homeDir, oldAddr, detached); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Refresh integrations only after confirming up can use this version.
 	if os.Getenv("CHORUS_NO_SETUP") != "1" {
 		if err := setupForUp(homeDir, baseURL+"/mcp", out); err != nil {
 			return err
 		}
 	}
-
-	if ok, srvVer := probeServer(baseURL); ok {
-		if srvVer == genchorus.APIVersion {
-			writeEndpoints(out, srvVer, baseURL)
-			return nil
-		}
+	if alreadyRunning {
+		writeEndpoints(out, status.version, baseURL)
+		return nil
 	}
 
 	exePath, err := os.Executable()
@@ -120,21 +170,6 @@ func runUp(args []string, out io.Writer) error {
 
 	// Replace the previous managed service before publishing new settings. A
 	// listener at a new address belongs to someone else until this start binds it.
-	previous, err := parseServerFlags(saved)
-	if err != nil {
-		return err
-	}
-	detached, err := readDetachedProcess(homeDir)
-	if err != nil {
-		return err
-	}
-	oldAddr := cfg.addr
-	if len(saved) > 0 {
-		oldAddr = previous.addr
-	}
-	if detached.Address != "" {
-		oldAddr = detached.Address
-	}
 	if cfg.addr != oldAddr {
 		if err := checkServiceAddress(cfg.addr); err != nil {
 			return err
@@ -153,15 +188,34 @@ func runUp(args []string, out io.Writer) error {
 		return err
 	}
 
+	// A hostname can confirm readiness after a start, but cannot identify the
+	// address a previous process originally bound.
+	if len(origins) == 0 {
+		origins = []string{baseURL}
+	}
 	deadline := time.Now().Add(daemonReadyTimeout)
 	for time.Now().Before(deadline) {
-		if ok, srvVer := probeServer(baseURL); ok && srvVer == genchorus.APIVersion {
+		status, err := probeManagedDaemon(origins)
+		if err != nil {
+			return err
+		}
+		if status.ready && status.version == genchorus.APIVersion {
 			writeEndpoints(out, genchorus.APIVersion, baseURL)
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("chorus did not become healthy at %s/healthz within %s", baseURL, daemonReadyTimeout)
+}
+
+// refuseDaemonDowngrade rejects replacement when a reachable server reports a
+// version newer than this binary.
+func refuseDaemonDowngrade(baseURL, serverVersion string) error {
+	if versionBefore(genchorus.APIVersion, serverVersion) {
+		return fmt.Errorf("Chorus v%s is running at %s, but this executable is v%s. Run chorus up with v%s or later",
+			serverVersion, baseURL, genchorus.APIVersion, serverVersion)
+	}
+	return nil
 }
 
 // runDown stops the managed Chorus service and forgets its flags after the
@@ -839,19 +893,47 @@ func localBaseURL(addr string) (string, error) {
 	return "http://" + net.JoinHostPort(host, port), nil
 }
 
-// probeServer queries GET <baseURL>/healthz and returns whether the server
-// responded with HTTP 200 OK along with its reported X-Chorus-Version header.
+// probeServer checks readiness using the same HTTP routing as ordinary CLI
+// requests. Stop decisions use probeManagedDaemon to identify a listener directly.
 func probeServer(baseURL string) (bool, string) {
-	client := &http.Client{Timeout: healthProbeTimeout}
-	resp, err := client.Get(baseURL + "/healthz")
+	health := readDaemonHealth(&http.Client{Timeout: healthProbeTimeout}, baseURL)
+	if !health.ready {
+		return false, ""
+	}
+	return true, health.version
+}
+
+// directDaemonProbeClient bounds version and identity requests to the
+// endpoint being considered for replacement, without a proxy or redirect.
+func directDaemonProbeClient() *http.Client {
+	return &http.Client{
+		Timeout:       daemonProbeTimeout,
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// legacyDaemonResponds identifies the older Chorus server releases whose
+// health response had no version header. A generic HTTP health response is
+// insufficient to identify a Chorus daemon.
+func legacyDaemonResponds(baseURL string) bool {
+	origin, err := url.Parse(baseURL)
 	if err != nil {
-		return false, ""
+		return false
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, ""
+	client := genmcpchorusclient.NewClient(origin.Scheme, origin.Host, directDaemonProbeClient(),
+		goahttp.RequestEncoder, goahttp.ResponseDecoder, false)
+	result, err := client.ServerDiscover()(context.Background(), &genmcpchorus.DiscoverPayload{})
+	if err != nil {
+		return false
 	}
-	return true, strings.TrimSpace(resp.Header.Get("X-Chorus-Version"))
+	var metadata struct {
+		ServerInfo struct {
+			Name string `json:"name"`
+		} `json:"io.modelcontextprotocol/serverInfo"`
+	}
+	return json.Unmarshal(result.(*genmcpchorus.DiscoverResult).Meta, &metadata) == nil &&
+		metadata.ServerInfo.Name == "chorus"
 }
 
 // writeEndpoints writes the running Chorus version and the two addresses a

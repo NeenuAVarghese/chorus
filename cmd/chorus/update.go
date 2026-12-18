@@ -31,7 +31,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -111,13 +110,11 @@ type (
 		// addr is this server's listen address, which the new binary's setup
 		// registers with the coding agents.
 		addr string
+		// homeDir identifies the managed service whose lifecycle lock this server shares.
+		homeDir string
 		// restart asks runServe to shut down and restart this process on the
-		// binary at exe, handing over the install lock that unlock releases;
-		// a recorder in tests.
+		// binary at exe, handing over the locks that unlock releases after a failure.
 		restart func(exe string, unlock func() error)
-		// busy is held from the start of a POST until the restart begins, or
-		// until the POST fails, so concurrent POSTs answer 409.
-		busy sync.Mutex
 	}
 )
 
@@ -951,14 +948,21 @@ func (h *updateHandler) update(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, updateError{Error: fmt.Sprintf("v%s would downgrade the running v%s", req.Version, genchorus.APIVersion)})
 		return
 	}
-	if !h.busy.TryLock() {
-		writeJSON(w, http.StatusConflict, updateError{Error: "an update is already in progress"})
+	unlockService, err := tryLockBackgroundService(h.homeDir)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		writeJSON(w, http.StatusConflict, updateError{Error: "Chorus is starting, stopping, or updating. Try again when it finishes."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, updateError{Error: fmt.Sprintf("lock Chorus background service: %v", err)})
 		return
 	}
 	restarting := false
 	defer func() {
 		if !restarting {
-			h.busy.Unlock()
+			if err := unlockService(); err != nil {
+				slog.Error("release Chorus background service lock", "error", err)
+			}
 		}
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), updateTimeout)
@@ -989,9 +993,8 @@ func (h *updateHandler) update(w http.ResponseWriter, r *http.Request) {
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		slog.Error("flush /update response", "error", err)
 	}
-	// Both locks stay held: this server stops accepting updates as it shuts
-	// down, and the install lock keeps the installed file in place until
-	// this process has replaced itself with it.
+	// Keep up and down out until exec, and protect the installed file from
+	// replacement until the new executable takes over this process.
 	restarting = true
-	h.restart(next, unlock)
+	h.restart(next, func() error { return errors.Join(unlock(), unlockService()) })
 }
