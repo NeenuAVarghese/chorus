@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -34,13 +35,26 @@ import (
 // launchd or systemd service.
 func fakeChorus(t *testing.T, version string) string {
 	t.Helper()
+	return fakeChorusHealth(t, version, http.StatusOK)
+}
+
+// fakeChorusHealth serves the version header even when Redis is unavailable.
+func fakeChorusHealth(t *testing.T, version string, status int) string {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("X-Chorus-Version", version)
-		w.WriteHeader(http.StatusOK)
+		if status == http.StatusServiceUnavailable {
+			select {
+			case <-time.After(550 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.WriteHeader(status)
 	}))
 	t.Cleanup(srv.Close)
 	u, err := url.Parse(srv.URL)
@@ -153,24 +167,35 @@ func TestRunUpKeepsNewerDaemon(t *testing.T) {
 	version, err := parseVersion(genchorus.APIVersion)
 	require.NoError(t, err)
 	newerVersion := fmt.Sprintf("%d.%d.%d", version[0], version[1], version[2]+1)
-	newerAddr := fakeChorus(t, newerVersion)
-	newerURL, err := localBaseURL(newerAddr)
-	require.NoError(t, err)
-	_, port, err := net.SplitHostPort(newerAddr)
-	require.NoError(t, err)
 
 	for _, tc := range []struct {
 		name     string
-		args     []string
+		status   int
+		alias    bool
+		moving   bool
 		detached bool
 		noSetup  string
 	}{
-		{name: "saved address"},
-		{name: "loopback alias", args: []string{"-addr", net.JoinHostPort("localhost", port)}, noSetup: "1"},
-		{name: "moving a saved service", args: []string{"-addr", unusedAddr(t)}},
-		{name: "moving a detached service", args: []string{"-addr", unusedAddr(t)}, detached: true},
+		{name: "saved address", status: http.StatusOK},
+		{name: "loopback alias", status: http.StatusOK, alias: true, noSetup: "1"},
+		{name: "moving a saved service", status: http.StatusOK, moving: true},
+		{name: "moving a detached service", status: http.StatusOK, moving: true, detached: true},
+		{name: "unready at the saved address", status: http.StatusServiceUnavailable},
+		{name: "unready at the previous address", status: http.StatusServiceUnavailable, moving: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			newerAddr := fakeChorusHealth(t, newerVersion, tc.status)
+			newerURL, err := localBaseURL(newerAddr)
+			require.NoError(t, err)
+			var args []string
+			switch {
+			case tc.alias:
+				_, port, err := net.SplitHostPort(newerAddr)
+				require.NoError(t, err)
+				args = []string{"-addr", net.JoinHostPort("localhost", port)}
+			case tc.moving:
+				args = []string{"-addr", unusedAddr(t)}
+			}
 			home, bin := t.TempDir(), t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("PATH", bin)
@@ -199,7 +224,7 @@ func TestRunUpKeepsNewerDaemon(t *testing.T) {
 			require.NoError(t, err)
 
 			var out bytes.Buffer
-			err = runUp(tc.args, &out)
+			err = runUp(args, &out)
 			assert.ErrorContains(t, err, "Chorus v"+newerVersion+" is running at "+newerURL)
 			assert.ErrorContains(t, err, "this executable is v"+genchorus.APIVersion)
 			assert.Empty(t, out.String())
@@ -207,9 +232,9 @@ func TestRunUpKeepsNewerDaemon(t *testing.T) {
 			config, err := os.ReadFile(configPath)
 			require.NoError(t, err)
 			assert.Equal(t, clientConfig, string(config))
-			args, err := loadServeArgs(home)
+			currentArgs, err := loadServeArgs(home)
 			require.NoError(t, err)
-			assert.Equal(t, savedArgs, args)
+			assert.Equal(t, savedArgs, currentArgs)
 			process, err := readDetachedProcess(home)
 			require.NoError(t, err)
 			assert.Equal(t, child, process)
@@ -418,20 +443,20 @@ func TestUpAndDownWithoutReachableManager(t *testing.T) {
 	}
 }
 
-// TestRunUpCanReplaceOlderOrUnknownVersion verifies that only a known newer
-// version stops up before replacement. The stand-in manager fails before any
-// service can stop or start.
-func TestRunUpCanReplaceOlderOrUnknownVersion(t *testing.T) {
+// TestRunUpCanReplaceOlderDaemon covers both a versioned daemon and the
+// older release that identifies itself through MCP. The stand-in manager
+// ends the command before any service can stop or start.
+func TestRunUpCanReplaceOlderDaemon(t *testing.T) {
 	for _, tc := range []struct {
-		name, version string
+		name string
+		addr func(*testing.T) string
 	}{
-		{name: "older release", version: "0.0.0"},
-		{name: "no version header"},
-		{name: "unversioned development build", version: "dev"},
+		{name: "older release", addr: func(t *testing.T) string { return fakeChorus(t, "0.0.0") }},
+		{name: "legacy release without a version header", addr: fakeLegacyChorus},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := unreachableManagerHome(t)
-			addr := fakeChorus(t, tc.version)
+			addr := tc.addr(t)
 			require.NoError(t, saveServeArgs(home, serverConfig{addr: addr}))
 			var out bytes.Buffer
 			err := runUp([]string{"-addr", unusedAddr(t)}, &out)
@@ -440,6 +465,32 @@ func TestRunUpCanReplaceOlderOrUnknownVersion(t *testing.T) {
 			assert.Empty(t, out.String())
 		})
 	}
+}
+
+// fakeLegacyChorus answers health and server/discover with the contracts of
+// the headerless v0.2.0 release.
+func fakeLegacyChorus(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+			if _, err := fmt.Fprintln(w, "ok"); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		var request struct{ ID, Method string }
+		if r.Method != http.MethodPost || r.URL.Path != "/mcp" ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.Method != "server/discover" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%q,"result":{"resultType":"complete","supportedVersions":["2026-07-28","2025-11-25"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"chorus","version":"1.0.0"}}}}`, request.ID); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.Listener.Addr().String()
 }
 
 // unreachableManagerHome returns a home with a state directory and a PATH

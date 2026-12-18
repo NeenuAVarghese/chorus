@@ -65,6 +65,25 @@ func lockBackgroundService(homeDir string) (func(), error) {
 	}, nil
 }
 
+// tryLockBackgroundService lets an HTTP update acquire the same ownership as
+// up and down without waiting on a command that may shut down this server.
+// os.Open marks the descriptor close-on-exec, so a successful restart releases
+// the lock even when the new executable has no knowledge of it.
+func tryLockBackgroundService(homeDir string) (func() error, error) {
+	stateDir := filepath.Join(homeDir, ".chorus")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create Chorus state directory: %w", err)
+	}
+	file, err := os.Open(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("open Chorus state directory: %w", err)
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file.Close, nil
+}
+
 // readDetachedProcess loads the managed child recorded by up. A legacy numeric
 // record has no address or start identity and only informs the error message.
 func readDetachedProcess(homeDir string) (detachedProcess, error) {
@@ -217,7 +236,7 @@ func checkUnsupervised(stateDir, addr string, child detachedProcess, cause error
 // kernels allow a specific bind while a wildcard socket still accepts TCP
 // connections at that address. A listener does not need to speak HTTP.
 func checkServiceAddress(addr string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), healthProbeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), addressProbeTimeout)
 	defer cancel()
 	var config net.ListenConfig
 	listener, err := config.Listen(ctx, "tcp", addr)

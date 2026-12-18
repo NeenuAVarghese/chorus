@@ -42,8 +42,11 @@ const (
 	systemdUnitName = "chorus.service"
 	// daemonReadyTimeout bounds waiting for GET /healthz after starting the daemon.
 	daemonReadyTimeout = 15 * time.Second
-	// healthProbeTimeout bounds a single GET /healthz HTTP check.
-	healthProbeTimeout = 500 * time.Millisecond
+	// daemonProbeTimeout leaves time for the server's 500 ms Redis health ping
+	// to return the daemon version, even when the ping reports a failure.
+	daemonProbeTimeout = time.Second
+	// addressProbeTimeout bounds one attempt to check whether a listen address is free.
+	addressProbeTimeout = 500 * time.Millisecond
 	// defaultWatchWait is the default blocking duration for "chorus watch".
 	defaultWatchWait = 24 * time.Hour
 	// maxReadWaitSec is the maximum wait_sec accepted by one watch request.
@@ -101,11 +104,11 @@ func runUp(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	running, serverVersion := probeServer(baseURL)
+	ready, serverVersion := probeServer(baseURL)
 	if err := refuseDaemonDowngrade(baseURL, serverVersion); err != nil {
 		return err
 	}
-	alreadyRunning := running && serverVersion == genchorus.APIVersion
+	alreadyRunning := ready && serverVersion == genchorus.APIVersion
 
 	// A move can stop a managed daemon that answers at the previous address.
 	oldAddr := cfg.addr
@@ -129,9 +132,16 @@ func runUp(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		oldReady, oldVersion := ready, serverVersion
 		if oldURL != baseURL {
-			_, oldVersion := probeServer(oldURL)
+			oldReady, oldVersion = probeServer(oldURL)
 			if err := refuseDaemonDowngrade(oldURL, oldVersion); err != nil {
+				return err
+			}
+		}
+		if _, err := parseVersion(oldVersion); err != nil &&
+			!(oldReady && oldVersion == "" && legacyDaemonResponds(oldURL)) {
+			if err := requireUnoccupiedManagedService(homeDir, oldAddr, detached); err != nil {
 				return err
 			}
 		}
@@ -185,8 +195,7 @@ func runUp(args []string, out io.Writer) error {
 }
 
 // refuseDaemonDowngrade rejects replacement when a reachable server reports a
-// version newer than this binary. A missing or unparseable version cannot be
-// ordered and keeps the existing replacement behavior.
+// version newer than this binary.
 func refuseDaemonDowngrade(baseURL, serverVersion string) error {
 	if versionBefore(genchorus.APIVersion, serverVersion) {
 		return fmt.Errorf("Chorus v%s is running at %s, but this executable is v%s. Run chorus up with v%s or later",
@@ -870,19 +879,51 @@ func localBaseURL(addr string) (string, error) {
 	return "http://" + net.JoinHostPort(host, port), nil
 }
 
-// probeServer queries GET <baseURL>/healthz and returns whether the server
-// responded with HTTP 200 OK along with its reported X-Chorus-Version header.
+// probeServer queries GET <baseURL>/healthz. It returns readiness and the
+// reported X-Chorus-Version separately because a daemon can report its version
+// while its Redis connection is unavailable.
 func probeServer(baseURL string) (bool, string) {
-	client := &http.Client{Timeout: healthProbeTimeout}
-	resp, err := client.Get(baseURL + "/healthz")
+	resp, err := daemonProbeClient().Get(baseURL + "/healthz")
 	if err != nil {
 		return false, ""
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
 		return false, ""
 	}
-	return true, strings.TrimSpace(resp.Header.Get("X-Chorus-Version"))
+	return resp.StatusCode == http.StatusOK, strings.TrimSpace(resp.Header.Get("X-Chorus-Version"))
+}
+
+// daemonProbeClient bounds read-only version and identity requests to the
+// endpoint being considered for replacement.
+func daemonProbeClient() *http.Client {
+	return &http.Client{
+		Timeout:       daemonProbeTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// legacyDaemonResponds identifies the older Chorus server releases whose
+// health response had no version header. A generic HTTP health response is
+// insufficient to identify a Chorus daemon.
+func legacyDaemonResponds(baseURL string) bool {
+	origin, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	client := genmcpchorusclient.NewClient(origin.Scheme, origin.Host, daemonProbeClient(),
+		goahttp.RequestEncoder, goahttp.ResponseDecoder, false)
+	result, err := client.ServerDiscover()(context.Background(), &genmcpchorus.DiscoverPayload{})
+	if err != nil {
+		return false
+	}
+	var metadata struct {
+		ServerInfo struct {
+			Name string `json:"name"`
+		} `json:"io.modelcontextprotocol/serverInfo"`
+	}
+	return json.Unmarshal(result.(*genmcpchorus.DiscoverResult).Meta, &metadata) == nil &&
+		metadata.ServerInfo.Name == "chorus"
 }
 
 // writeEndpoints writes the running Chorus version and the two addresses a

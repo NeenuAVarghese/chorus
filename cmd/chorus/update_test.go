@@ -467,7 +467,7 @@ func TestUpdateHandler(t *testing.T) {
 		// published is the release the release source serves.
 		published string
 		badSum    bool
-		// busy holds the update lock as if another POST were running.
+		// busy holds the lifecycle lock as up, down, or another update would.
 		busy bool
 		// readOnlyDir makes the executable's directory unwritable.
 		readOnlyDir bool
@@ -494,7 +494,7 @@ func TestUpdateHandler(t *testing.T) {
 		{name: "POST of the running version with trailing data", method: http.MethodPost, body: fmt.Sprintf(`{"version":%q} trailing-garbage`, current), published: next, wantStatus: http.StatusBadRequest, wantError: "nothing after it"},
 		{name: "POST of a newer version with trailing data", method: http.MethodPost, body: nextBody + `{"version":"99.0.0"}`, published: next, wantStatus: http.StatusBadRequest, wantError: "nothing after it"},
 		{name: "POST with an unknown field", method: http.MethodPost, body: fmt.Sprintf(`{"version":%q,"force":true}`, next), published: next, wantStatus: http.StatusBadRequest, wantError: "unknown field"},
-		{name: "concurrent POST is refused", method: http.MethodPost, body: nextBody, published: next, busy: true, wantStatus: http.StatusConflict, wantBody: `{"error":"an update is already in progress"}`},
+		{name: "POST refuses a busy lifecycle", method: http.MethodPost, body: nextBody, published: next, busy: true, wantStatus: http.StatusConflict, wantError: "starting, stopping, or updating"},
 		{name: "unpublished version is a bad gateway", method: http.MethodPost, body: nextBody, published: "0.0.1", wantStatus: http.StatusBadGateway, wantError: "404"},
 		{name: "checksum mismatch is a bad gateway", method: http.MethodPost, body: nextBody, published: next, badSum: true, wantStatus: http.StatusBadGateway, wantError: "SHA-256 mismatch"},
 		{name: "POST never downgrades a newer binary on disk", method: http.MethodPost, body: nextBody, published: next, diskVersion: "99.0.0", wantStatus: http.StatusConflict, wantError: "is already chorus v99.0.0, newer than v" + next},
@@ -505,6 +505,7 @@ func TestUpdateHandler(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			runLog := filepath.Join(t.TempDir(), "runs.log")
 			t.Setenv("CHORUS_FAKE_LOG", runLog)
+			homeDir := t.TempDir()
 			exe := filepath.Join(t.TempDir(), "chorus")
 			diskVersion := cmp.Or(tc.diskVersion, current)
 			writeExecutable(t, exe, fakeChorusBinary(diskVersion))
@@ -519,14 +520,18 @@ func TestUpdateHandler(t *testing.T) {
 				releases: fakeReleases(t, tc.published, fakeChorusBinary(tc.published), tc.badSum),
 				exe:      exe,
 				addr:     cfg.addr,
+				homeDir:  homeDir,
 				restart: func(next string, unlock func() error) {
 					assertLocked(t, filepath.Dir(next))
+					assertLocked(t, filepath.Join(homeDir, ".chorus"))
 					assert.NoError(t, unlock())
 					restarts = append(restarts, next)
 				},
 			}
 			if tc.busy {
-				h.busy.Lock()
+				unlock, err := lockBackgroundService(homeDir)
+				require.NoError(t, err)
+				t.Cleanup(unlock)
 			}
 			handler := chorus.LocalOnly(loopbackOrigins(cfg.addr)...)(loopbackPeer(h))
 
@@ -540,6 +545,11 @@ func TestUpdateHandler(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
+			if !tc.busy {
+				unlock, err := tryLockBackgroundService(homeDir)
+				require.NoError(t, err, "a failed or finished POST releases the lifecycle lock")
+				require.NoError(t, unlock())
+			}
 
 			assert.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
 			if tc.wantBody != "" {
@@ -553,9 +563,6 @@ func TestUpdateHandler(t *testing.T) {
 			if !tc.wantRestart {
 				assert.Empty(t, restarts)
 				assert.Equal(t, fakeChorusBinary(diskVersion), mustReadFile(t, exe), "a refused or failed POST leaves the binary on disk")
-				if !tc.busy {
-					assert.True(t, h.busy.TryLock(), "a failed or finished POST must release the update lock")
-				}
 				return
 			}
 			assert.Equal(t, []string{exe}, restarts)
@@ -563,7 +570,6 @@ func TestUpdateHandler(t *testing.T) {
 			runs, err := os.ReadFile(runLog)
 			require.NoError(t, err)
 			assert.Equal(t, "setup -global -addr 127.0.0.1:9440\n", string(runs))
-			assert.False(t, h.busy.TryLock(), "the lock stays held while the server restarts")
 		})
 	}
 }

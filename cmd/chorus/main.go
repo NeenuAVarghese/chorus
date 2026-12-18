@@ -49,13 +49,12 @@ type (
 
 	// restartTarget is the binary a successful POST /update installed, which
 	// serve replaces this process with after runServe shuts down, and the
-	// release of the install lock still held on its directory. The lock ends
-	// when the process replaces itself (its file is closed on exec) or when
-	// unlock is called after a failure.
+	// release of the install and background service locks. The locks end when
+	// the process replaces itself or when unlock is called after a failure.
 	restartTarget struct {
 		// exe is the installed binary to restart on.
 		exe string
-		// unlock releases the install lock.
+		// unlock releases both update locks.
 		unlock func() error
 	}
 )
@@ -179,7 +178,7 @@ func serve(args []string) error {
 // GET and POST /update, which let the dashboard and "chorus update" update
 // this server, started from exe, to a release from releases. After a
 // successful POST /update, runServe shuts down exactly as on SIGTERM and
-// returns the binary to restart on, with its install lock still held;
+// returns the binary to restart on, with its update locks still held;
 // otherwise it returns nil.
 func runServe(args []string, releases releaseSource, exe string) (*restartTarget, error) {
 	cfg, err := parseServerFlags(args)
@@ -250,6 +249,7 @@ func runServe(args []string, releases releaseSource, exe string) (*restartTarget
 		releases: releases,
 		exe:      exe,
 		addr:     cfg.addr,
+		homeDir:  homeDir,
 		restart: func(exe string, unlock func() error) {
 			next.Store(&restartTarget{exe: exe, unlock: unlock})
 			stopServing()

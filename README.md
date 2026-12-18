@@ -252,6 +252,10 @@ change the managed address. Use `-addr` for its clients and stop it from the
 terminal or process manager that started it. `chorus down` preserves swarm
 data and installed skills.
 
+If `chorus up` cannot confirm the version of a managed server that is still
+starting, retry once the server responds. To deliberately stop a server that
+stays unresponsive, run `chorus down` before starting it again.
+
 `chorus status -json` prints a single JSON object and a newline after the
 health check succeeds. For example, it returns
 `{"base_url":"http://localhost:9550","version":"1.8.0"}`. The base URL is
