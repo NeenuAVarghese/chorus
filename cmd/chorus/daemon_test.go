@@ -69,11 +69,14 @@ func TestRunUpSetsUpAgentsAndPrintsEndpoints(t *testing.T) {
 		herdr bool
 		// herdrBlocked makes the install destination a file to exercise recovery.
 		herdrBlocked bool
+		// newerAtSavedAddress leaves a different healthy server at the saved address.
+		newerAtSavedAddress bool
 	}{
 		{name: "setup then endpoints", wantSetup: true},
 		{name: "setup includes Herdr launcher", wantSetup: true, herdr: true},
 		{name: "Herdr install failure stops up", herdr: true, herdrBlocked: true, wantErr: "install Chorus launcher in Herdr"},
 		{name: "CHORUS_NO_SETUP skips setup", noSetup: true},
+		{name: "reuse running version without replacing saved service", newerAtSavedAddress: true, wantSetup: true},
 		{name: "unreadable config stops up", claudeCfg: "{not json", wantErr: "CHORUS_NO_SETUP=1"},
 		{name: "null config stops up", claudeCfg: "null", wantErr: "CHORUS_NO_SETUP=1"},
 	}
@@ -100,6 +103,11 @@ func TestRunUpSetsUpAgentsAndPrintsEndpoints(t *testing.T) {
 			}
 			if tc.claudeCfg != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(home, ".claude.json"), []byte(tc.claudeCfg), 0o644))
+			}
+			if tc.newerAtSavedAddress {
+				newerAddr := fakeChorus(t, "999.0.0")
+				require.NoError(t, os.Mkdir(filepath.Join(home, ".chorus"), 0o700))
+				require.NoError(t, saveServeArgs(home, serverConfig{addr: newerAddr}))
 			}
 
 			var out bytes.Buffer
@@ -135,6 +143,76 @@ func TestRunUpSetsUpAgentsAndPrintsEndpoints(t *testing.T) {
 			}
 			assert.Equal(t, endpoints, out.String())
 			assert.NoFileExists(t, skill)
+		})
+	}
+}
+
+// TestRunUpKeepsNewerDaemon ensures neither client setup nor the service
+// manager is invoked when up would replace a newer daemon.
+func TestRunUpKeepsNewerDaemon(t *testing.T) {
+	version, err := parseVersion(genchorus.APIVersion)
+	require.NoError(t, err)
+	newerVersion := fmt.Sprintf("%d.%d.%d", version[0], version[1], version[2]+1)
+	newerAddr := fakeChorus(t, newerVersion)
+	newerURL, err := localBaseURL(newerAddr)
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(newerAddr)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		detached bool
+		noSetup  string
+	}{
+		{name: "saved address"},
+		{name: "loopback alias", args: []string{"-addr", net.JoinHostPort("localhost", port)}, noSetup: "1"},
+		{name: "moving a saved service", args: []string{"-addr", unusedAddr(t)}},
+		{name: "moving a detached service", args: []string{"-addr", unusedAddr(t)}, detached: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, bin := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("PATH", bin)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			t.Setenv("COPILOT_HOME", "")
+			t.Setenv("HERDR_APP_HOME", "")
+			t.Setenv("CHORUS_NO_SETUP", tc.noSetup)
+			for _, program := range []string{"launchctl", "systemctl"} {
+				writeExecutable(t, filepath.Join(bin, program), []byte("#!/bin/sh\n: > \"$HOME/manager-called\"\nexit 1\n"))
+			}
+			require.NoError(t, os.Mkdir(filepath.Join(home, ".claude"), 0o700))
+			const clientConfig = `{"mcpServers":{}}`
+			configPath := filepath.Join(home, ".claude.json")
+			require.NoError(t, os.WriteFile(configPath, []byte(clientConfig), 0o600))
+			stateDir := filepath.Join(home, ".chorus")
+			require.NoError(t, os.Mkdir(stateDir, 0o700))
+			savedAddr := newerAddr
+			var child detachedProcess
+			if tc.detached {
+				savedAddr = unusedAddr(t)
+				child = detachedProcess{Address: newerAddr, PID: 2147483647, Identity: "test identity"}
+				require.NoError(t, writeDetachedProcess(stateDir, child))
+			}
+			require.NoError(t, saveServeArgs(home, serverConfig{addr: savedAddr}))
+			savedArgs, err := loadServeArgs(home)
+			require.NoError(t, err)
+
+			var out bytes.Buffer
+			err = runUp(tc.args, &out)
+			assert.ErrorContains(t, err, "Chorus v"+newerVersion+" is running at "+newerURL)
+			assert.ErrorContains(t, err, "this executable is v"+genchorus.APIVersion)
+			assert.Empty(t, out.String())
+			assert.NoFileExists(t, filepath.Join(home, "manager-called"))
+			config, err := os.ReadFile(configPath)
+			require.NoError(t, err)
+			assert.Equal(t, clientConfig, string(config))
+			args, err := loadServeArgs(home)
+			require.NoError(t, err)
+			assert.Equal(t, savedArgs, args)
+			process, err := readDetachedProcess(home)
+			require.NoError(t, err)
+			assert.Equal(t, child, process)
 		})
 	}
 }
@@ -336,6 +414,30 @@ func TestUpAndDownWithoutReachableManager(t *testing.T) {
 			assert.ErrorContains(t, err, addr)
 			assert.Empty(t, out.String())
 			assert.FileExists(t, filepath.Join(stateDir, "chorus.args"))
+		})
+	}
+}
+
+// TestRunUpCanReplaceOlderOrUnknownVersion verifies that only a known newer
+// version stops up before replacement. The stand-in manager fails before any
+// service can stop or start.
+func TestRunUpCanReplaceOlderOrUnknownVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+	}{
+		{name: "older release", version: "0.0.0"},
+		{name: "no version header"},
+		{name: "unversioned development build", version: "dev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := unreachableManagerHome(t)
+			addr := fakeChorus(t, tc.version)
+			require.NoError(t, saveServeArgs(home, serverConfig{addr: addr}))
+			var out bytes.Buffer
+			err := runUp([]string{"-addr", unusedAddr(t)}, &out)
+			assert.ErrorContains(t, err, "Retry from a session that can query your user service manager")
+			assert.ErrorContains(t, err, addr)
+			assert.Empty(t, out.String())
 		})
 	}
 }

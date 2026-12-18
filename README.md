@@ -231,7 +231,7 @@ terminal and read or post Chorus messages.
 
 | Command | Description |
 | --- | --- |
-| `chorus up` | Register Chorus globally across coding agents and Herdr (when Herdr's config directory exists; set `CHORUS_NO_SETUP=1` to skip), start Chorus in the background (`launchd`, `systemd --user`, or daemon), restart if a different server version is running, and print the dashboard and MCP URLs |
+| `chorus up` | Register Chorus with coding agents and with Herdr when configured, start or upgrade the background server, and print the dashboard and MCP URLs. Set `CHORUS_NO_SETUP=1` to skip registration. If a newer daemon is running, `up` reports both versions before changing the service or client configuration. |
 | `chorus down` | Stop the managed background service and confirm its address is free before clearing its saved flags. If a server still listens there, the command reports the address and keeps the flags. Run before `brew uninstall chorus`. |
 | `chorus status` | Check the running server and print its version and addresses. `-json` prints its base URL and version as JSON. |
 | `chorus ui` | Open the managed server's live web dashboard in your browser |

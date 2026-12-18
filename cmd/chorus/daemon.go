@@ -70,7 +70,8 @@ var watchReconnectWindow = 2 * daemonReadyTimeout
 // Chorus in the background (a user service when supported, otherwise a
 // detached daemon) unless the current version already answers, waits until
 // GET /healthz reports that version, and writes the dashboard and MCP
-// addresses to out. A setup error stops runUp before anything is started.
+// addresses to out. A newer running version is refused before changing client
+// setup or the managed service. A setup error stops runUp before any start.
 //
 // The server flags start from the ones "chorus up" last started Chorus with
 // (recorded in ~/.chorus/chorus.args), and flags given in args override them,
@@ -100,17 +101,51 @@ func runUp(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	running, serverVersion := probeServer(baseURL)
+	if err := refuseDaemonDowngrade(baseURL, serverVersion); err != nil {
+		return err
+	}
+	alreadyRunning := running && serverVersion == genchorus.APIVersion
+
+	// A move can stop a managed daemon that answers at the previous address.
+	oldAddr := cfg.addr
+	var detached detachedProcess
+	if !alreadyRunning {
+		previous, err := parseServerFlags(saved)
+		if err != nil {
+			return err
+		}
+		if len(saved) > 0 {
+			oldAddr = previous.addr
+		}
+		detached, err = readDetachedProcess(homeDir)
+		if err != nil {
+			return err
+		}
+		if detached.Address != "" {
+			oldAddr = detached.Address
+		}
+		oldURL, err := localBaseURL(oldAddr)
+		if err != nil {
+			return err
+		}
+		if oldURL != baseURL {
+			_, oldVersion := probeServer(oldURL)
+			if err := refuseDaemonDowngrade(oldURL, oldVersion); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Refresh integrations only after confirming up can use this version.
 	if os.Getenv("CHORUS_NO_SETUP") != "1" {
 		if err := setupForUp(homeDir, baseURL+"/mcp", out); err != nil {
 			return err
 		}
 	}
-
-	if ok, srvVer := probeServer(baseURL); ok {
-		if srvVer == genchorus.APIVersion {
-			writeEndpoints(out, srvVer, baseURL)
-			return nil
-		}
+	if alreadyRunning {
+		writeEndpoints(out, serverVersion, baseURL)
+		return nil
 	}
 
 	exePath, err := os.Executable()
@@ -120,21 +155,6 @@ func runUp(args []string, out io.Writer) error {
 
 	// Replace the previous managed service before publishing new settings. A
 	// listener at a new address belongs to someone else until this start binds it.
-	previous, err := parseServerFlags(saved)
-	if err != nil {
-		return err
-	}
-	detached, err := readDetachedProcess(homeDir)
-	if err != nil {
-		return err
-	}
-	oldAddr := cfg.addr
-	if len(saved) > 0 {
-		oldAddr = previous.addr
-	}
-	if detached.Address != "" {
-		oldAddr = detached.Address
-	}
 	if cfg.addr != oldAddr {
 		if err := checkServiceAddress(cfg.addr); err != nil {
 			return err
@@ -162,6 +182,17 @@ func runUp(args []string, out io.Writer) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("chorus did not become healthy at %s/healthz within %s", baseURL, daemonReadyTimeout)
+}
+
+// refuseDaemonDowngrade rejects replacement when a reachable server reports a
+// version newer than this binary. A missing or unparseable version cannot be
+// ordered and keeps the existing replacement behavior.
+func refuseDaemonDowngrade(baseURL, serverVersion string) error {
+	if versionBefore(genchorus.APIVersion, serverVersion) {
+		return fmt.Errorf("Chorus v%s is running at %s, but this executable is v%s. Run chorus up with v%s or later",
+			serverVersion, baseURL, genchorus.APIVersion, serverVersion)
+	}
+	return nil
 }
 
 // runDown stops the managed Chorus service and forgets its flags after the
