@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -104,11 +105,15 @@ func runUp(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ready, serverVersion := probeServer(baseURL)
-	if err := refuseDaemonDowngrade(baseURL, serverVersion); err != nil {
+	origins, err := daemonProbeOrigins(cfg.addr)
+	if err != nil {
 		return err
 	}
-	alreadyRunning := ready && serverVersion == genchorus.APIVersion
+	status, err := probeManagedDaemon(origins)
+	if err != nil {
+		return err
+	}
+	alreadyRunning := status.ready && status.version == genchorus.APIVersion
 
 	// A move can stop a managed daemon that answers at the previous address.
 	oldAddr := cfg.addr
@@ -128,19 +133,19 @@ func runUp(args []string, out io.Writer) error {
 		if detached.Address != "" {
 			oldAddr = detached.Address
 		}
-		oldURL, err := localBaseURL(oldAddr)
+		oldOrigins, err := daemonProbeOrigins(oldAddr)
 		if err != nil {
 			return err
 		}
-		oldReady, oldVersion := ready, serverVersion
-		if oldURL != baseURL {
-			oldReady, oldVersion = probeServer(oldURL)
-			if err := refuseDaemonDowngrade(oldURL, oldVersion); err != nil {
+		previousStatus := status
+		if !slices.Equal(oldOrigins, origins) {
+			previousStatus, err = probeManagedDaemon(oldOrigins)
+			if err != nil {
 				return err
 			}
 		}
-		if _, err := parseVersion(oldVersion); err != nil &&
-			!(oldReady && oldVersion == "" && legacyDaemonResponds(oldURL)) {
+		if _, err := parseVersion(previousStatus.version); err != nil &&
+			!(previousStatus.ready && previousStatus.version == "" && legacyDaemonResponds(previousStatus.origin)) {
 			if err := requireUnoccupiedManagedService(homeDir, oldAddr, detached); err != nil {
 				return err
 			}
@@ -154,7 +159,7 @@ func runUp(args []string, out io.Writer) error {
 		}
 	}
 	if alreadyRunning {
-		writeEndpoints(out, serverVersion, baseURL)
+		writeEndpoints(out, status.version, baseURL)
 		return nil
 	}
 
@@ -185,7 +190,11 @@ func runUp(args []string, out io.Writer) error {
 
 	deadline := time.Now().Add(daemonReadyTimeout)
 	for time.Now().Before(deadline) {
-		if ok, srvVer := probeServer(baseURL); ok && srvVer == genchorus.APIVersion {
+		status, err := probeManagedDaemon(origins)
+		if err != nil {
+			return err
+		}
+		if status.ready && status.version == genchorus.APIVersion {
 			writeEndpoints(out, genchorus.APIVersion, baseURL)
 			return nil
 		}
@@ -883,15 +892,8 @@ func localBaseURL(addr string) (string, error) {
 // reported X-Chorus-Version separately because a daemon can report its version
 // while its Redis connection is unavailable.
 func probeServer(baseURL string) (bool, string) {
-	resp, err := daemonProbeClient().Get(baseURL + "/healthz")
-	if err != nil {
-		return false, ""
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
-		return false, ""
-	}
-	return resp.StatusCode == http.StatusOK, strings.TrimSpace(resp.Header.Get("X-Chorus-Version"))
+	health := readDaemonHealth(baseURL)
+	return health.ready, health.version
 }
 
 // daemonProbeClient bounds read-only version and identity requests to the

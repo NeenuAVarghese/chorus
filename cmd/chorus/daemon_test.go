@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -185,8 +186,6 @@ func TestRunUpKeepsNewerDaemon(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newerAddr := fakeChorusHealth(t, newerVersion, tc.status)
-			newerURL, err := localBaseURL(newerAddr)
-			require.NoError(t, err)
 			var args []string
 			switch {
 			case tc.alias:
@@ -225,7 +224,7 @@ func TestRunUpKeepsNewerDaemon(t *testing.T) {
 
 			var out bytes.Buffer
 			err = runUp(args, &out)
-			assert.ErrorContains(t, err, "Chorus v"+newerVersion+" is running at "+newerURL)
+			assert.ErrorContains(t, err, "Chorus v"+newerVersion+" is running at http://"+newerAddr)
 			assert.ErrorContains(t, err, "this executable is v"+genchorus.APIVersion)
 			assert.Empty(t, out.String())
 			assert.NoFileExists(t, filepath.Join(home, "manager-called"))
@@ -238,6 +237,54 @@ func TestRunUpKeepsNewerDaemon(t *testing.T) {
 			process, err := readDetachedProcess(home)
 			require.NoError(t, err)
 			assert.Equal(t, child, process)
+		})
+	}
+}
+
+// TestRunUpProbesManagedLoopbackFamily binds separate HTTP stand-ins to the
+// same IPv4 and IPv6 port. The managed address determines the version that
+// can authorize replacement, while localhost must consider both families.
+func TestRunUpProbesManagedLoopbackFamily(t *testing.T) {
+	version, err := parseVersion(genchorus.APIVersion)
+	require.NoError(t, err)
+	newer := fmt.Sprintf("%d.%d.%d", version[0], version[1], version[2]+1)
+	for _, family := range []string{"tcp4", "tcp6"} {
+		t.Run(family, func(t *testing.T) {
+			ipv4, err := net.Listen("tcp4", "127.0.0.1:0")
+			require.NoError(t, err)
+			port := strconv.Itoa(ipv4.Addr().(*net.TCPAddr).Port)
+			ipv6, err := net.Listen("tcp6", net.JoinHostPort("::1", port))
+			if err != nil {
+				assert.NoError(t, ipv4.Close())
+				t.Skipf("a separate IPv6 listener is unavailable: %v", err)
+			}
+			var managed string
+			for _, listener := range []net.Listener{ipv4, ipv6} {
+				serverVersion := genchorus.APIVersion
+				if (listener == ipv4) == (family == "tcp4") {
+					managed, serverVersion = listener.Addr().String(), newer
+				}
+				server := &httptest.Server{
+					Listener: listener,
+					Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("X-Chorus-Version", serverVersion)
+						w.WriteHeader(http.StatusOK)
+					})},
+				}
+				server.Start()
+				t.Cleanup(server.Close)
+			}
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("PATH", t.TempDir())
+			t.Setenv("CHORUS_NO_SETUP", "1")
+			require.NoError(t, os.Mkdir(filepath.Join(home, ".chorus"), 0o700))
+			require.NoError(t, saveServeArgs(home, serverConfig{addr: managed}))
+			for _, args := range [][]string{nil, {"-addr", net.JoinHostPort("localhost", port)}} {
+				var out bytes.Buffer
+				assert.ErrorContains(t, runUp(args, &out), "Chorus v"+newer+" is running")
+				assert.Empty(t, out.String())
+			}
 		})
 	}
 }

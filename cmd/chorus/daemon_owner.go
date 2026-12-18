@@ -5,6 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +16,92 @@ import (
 	"strings"
 	"syscall"
 )
+
+// daemonHealth records the response from a concrete listen address. Only a
+// refused connection or unavailable address family establishes absence.
+type daemonHealth struct {
+	// origin is the actual endpoint that supplied this evidence.
+	origin string
+	// version identifies the daemon even when Redis is unavailable.
+	version string
+	// ready records a successful health response.
+	ready bool
+	// absent means the client established that no local listener answered.
+	absent bool
+}
+
+// daemonProbeOrigins resolves a bind without replacing an explicit loopback
+// family with localhost. A wildcard listener may cover both families.
+func daemonProbeOrigins(addr string) ([]string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("parse Chorus listen address: %w", err)
+	}
+	if port == "" {
+		return nil, errors.New("Chorus listen address requires a port")
+	}
+	switch strings.ToLower(host) {
+	case "", "::", "0.0.0.0", "localhost":
+		return []string{"http://" + net.JoinHostPort("127.0.0.1", port), "http://" + net.JoinHostPort("::1", port)}, nil
+	}
+	if _, err := netip.ParseAddr(host); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonProbeTimeout)
+		defer cancel()
+		addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Chorus listener %s: %w", addr, err)
+		}
+		if len(addresses) != 1 {
+			return nil, fmt.Errorf("cannot identify one Chorus listener for %s. Use an explicit listen address", addr)
+		}
+		host = addresses[0].String()
+	}
+	origin := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port)}
+	return []string{origin.String()}, nil
+}
+
+// probeManagedDaemon requires a matching version from each reachable family
+// before using the result to replace a managed listener.
+func probeManagedDaemon(origins []string) (daemonHealth, error) {
+	var status daemonHealth
+	for _, origin := range origins {
+		current := readDaemonHealth(origin)
+		if current.absent {
+			continue
+		}
+		if err := refuseDaemonDowngrade(origin, current.version); err != nil {
+			return daemonHealth{}, err
+		}
+		if status.origin == "" {
+			status = current
+			continue
+		}
+		if status.version == "" || status.version != current.version {
+			return daemonHealth{}, fmt.Errorf("cannot identify one Chorus listener at %s or %s. Use the managed service's exact listen address", status.origin, origin)
+		}
+		status.ready = status.ready || current.ready
+	}
+	return status, nil
+}
+
+// readDaemonHealth preserves the version from a Redis health failure and
+// distinguishes a listener that did not answer from an absent one.
+func readDaemonHealth(origin string) daemonHealth {
+	health := daemonHealth{origin: origin}
+	response, err := daemonProbeClient().Get(origin + "/healthz")
+	if err != nil {
+		health.absent = errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EAFNOSUPPORT) ||
+			errors.Is(err, syscall.EADDRNOTAVAIL)
+		return health
+	}
+	// The response headers provide all the evidence this probe needs.
+	response.Body.Close()
+	health.ready = response.StatusCode == http.StatusOK
+	if health.ready || response.StatusCode == http.StatusServiceUnavailable {
+		health.version = strings.TrimSpace(response.Header.Get("X-Chorus-Version"))
+	}
+	return health
+}
 
 // requireUnoccupiedManagedService refuses to stop a managed process that may
 // still be starting or replacing itself. An inactive job and a free address
