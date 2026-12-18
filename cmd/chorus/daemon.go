@@ -46,8 +46,8 @@ const (
 	// daemonProbeTimeout leaves time for the server's 500 ms Redis health ping
 	// to return the daemon version, even when the ping reports a failure.
 	daemonProbeTimeout = time.Second
-	// addressProbeTimeout bounds one attempt to check whether a listen address is free.
-	addressProbeTimeout = 500 * time.Millisecond
+	// healthProbeTimeout bounds ordinary CLI readiness and TCP listener checks.
+	healthProbeTimeout = 500 * time.Millisecond
 	// defaultWatchWait is the default blocking duration for "chorus watch".
 	defaultWatchWait = 24 * time.Hour
 	// maxReadWaitSec is the maximum wait_sec accepted by one watch request.
@@ -893,17 +893,19 @@ func localBaseURL(addr string) (string, error) {
 	return "http://" + net.JoinHostPort(host, port), nil
 }
 
-// probeServer queries GET <baseURL>/healthz. It returns readiness and the
-// reported X-Chorus-Version separately because a daemon can report its version
-// while its Redis connection is unavailable.
+// probeServer checks readiness using the same HTTP routing as ordinary CLI
+// requests. Stop decisions use probeManagedDaemon to identify a listener directly.
 func probeServer(baseURL string) (bool, string) {
-	health := readDaemonHealth(baseURL)
-	return health.ready, health.version
+	health := readDaemonHealth(&http.Client{Timeout: healthProbeTimeout}, baseURL)
+	if !health.ready {
+		return false, ""
+	}
+	return true, health.version
 }
 
-// daemonProbeClient bounds read-only version and identity requests to the
-// endpoint being considered for replacement.
-func daemonProbeClient() *http.Client {
+// directDaemonProbeClient bounds version and identity requests to the
+// endpoint being considered for replacement, without a proxy or redirect.
+func directDaemonProbeClient() *http.Client {
 	return &http.Client{
 		Timeout:       daemonProbeTimeout,
 		Transport:     &http.Transport{DisableKeepAlives: true},
@@ -919,7 +921,7 @@ func legacyDaemonResponds(baseURL string) bool {
 	if err != nil {
 		return false
 	}
-	client := genmcpchorusclient.NewClient(origin.Scheme, origin.Host, daemonProbeClient(),
+	client := genmcpchorusclient.NewClient(origin.Scheme, origin.Host, directDaemonProbeClient(),
 		goahttp.RequestEncoder, goahttp.ResponseDecoder, false)
 	result, err := client.ServerDiscover()(context.Background(), &genmcpchorus.DiscoverPayload{})
 	if err != nil {

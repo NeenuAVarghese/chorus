@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -110,7 +111,26 @@ func TestRunUpKeepsUnidentifiedManagedDaemon(t *testing.T) {
 // TestDaemonProbeUsesDirectTransport verifies the health and legacy discovery
 // client never uses an environment proxy, including for a non-loopback bind.
 func TestDaemonProbeUsesDirectTransport(t *testing.T) {
-	transport, ok := daemonProbeClient().Transport.(*http.Transport)
+	transport, ok := directDaemonProbeClient().Transport.(*http.Transport)
 	require.True(t, ok, "version checks must use a dedicated HTTP transport")
 	assert.Nil(t, transport.Proxy)
+}
+
+// TestProbeServerPreservesClientRoute keeps CLI discovery on the same HTTP
+// route as the following request. Only managed replacement requires a probe
+// that cannot redirect to a different listener.
+func TestProbeServerPreservesClientRoute(t *testing.T) {
+	const version = "1.2.3"
+	addr := fakeChorus(t, version)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+addr+"/healthz", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirect.Close)
+	ready, got := probeServer(redirect.URL)
+	assert.True(t, ready)
+	assert.Equal(t, version, got)
+	managed, err := probeManagedDaemon([]string{redirect.URL})
+	require.NoError(t, err)
+	assert.False(t, managed.ready)
+	assert.Empty(t, managed.version)
 }

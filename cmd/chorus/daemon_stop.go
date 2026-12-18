@@ -236,7 +236,7 @@ func checkUnsupervised(stateDir, addr string, child detachedProcess, cause error
 // kernels allow a specific bind while a wildcard socket still accepts TCP
 // connections at that address. A listener does not need to speak HTTP.
 func checkServiceAddress(addr string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), addressProbeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), healthProbeTimeout)
 	defer cancel()
 	var config net.ListenConfig
 	listener, err := config.Listen(ctx, "tcp", addr)

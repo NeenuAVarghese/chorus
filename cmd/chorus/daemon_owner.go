@@ -56,8 +56,9 @@ func daemonProbeOrigins(addr string) ([]string, error) {
 // before using the result to replace a managed listener.
 func probeManagedDaemon(origins []string) (daemonHealth, error) {
 	var status daemonHealth
+	client := directDaemonProbeClient()
 	for _, origin := range origins {
-		current := readDaemonHealth(origin)
+		current := readDaemonHealth(client, origin)
 		if current.absent {
 			continue
 		}
@@ -78,9 +79,9 @@ func probeManagedDaemon(origins []string) (daemonHealth, error) {
 
 // readDaemonHealth preserves the version from a Redis health failure and
 // distinguishes a listener that did not answer from an absent one.
-func readDaemonHealth(origin string) daemonHealth {
+func readDaemonHealth(client *http.Client, origin string) daemonHealth {
 	health := daemonHealth{origin: origin}
-	response, err := daemonProbeClient().Get(origin + "/healthz")
+	response, err := client.Get(origin + "/healthz")
 	if err != nil {
 		health.absent = errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EAFNOSUPPORT) ||
 			errors.Is(err, syscall.EADDRNOTAVAIL)
