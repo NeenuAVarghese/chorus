@@ -1021,7 +1021,8 @@ html, body {
   margin-inline-start: auto;
 }
 
-.conversation-filters > button:not([hidden]) {
+.conversation-filters > button:not([hidden]),
+.filter-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1041,8 +1042,71 @@ html, body {
   cursor: pointer;
 }
 
-.conversation-filters > button:hover, .conversation-row:hover {
+.conversation-filters > button:hover, .filter-button:hover, .conversation-row:hover {
   background: var(--bg-hover);
+}
+
+.filter-menu-anchor:not([hidden]) {
+  position: relative;
+  display: inline-flex;
+}
+
+.filter-button[aria-expanded="true"] {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+/* The menu opens below its button, over the messages, so it never covers the
+   focused item, the strip or the composer. */
+.filter-menu:not([hidden]) {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-start: 0;
+  z-index: 46;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 168px;
+  padding: 6px;
+  border-radius: 11px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+}
+
+.filter-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 34px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.filter-menu-item:hover,
+.filter-menu-item:focus-visible {
+  background: var(--accent-soft);
+}
+
+.filter-menu-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.filter-menu-check {
+  visibility: hidden;
+  color: var(--accent);
+}
+
+.filter-menu-item[aria-checked="true"] .filter-menu-check {
+  visibility: visible;
 }
 
 .conversation-filters > button[aria-pressed="true"] {
@@ -1403,7 +1467,8 @@ html, body {
     padding-block: 6px 4px;
   }
 
-  .conversation-filters > button:not([hidden]) {
+  .conversation-filters > button:not([hidden]),
+  .filter-button {
     block-size: 32px;
     min-block-size: 32px;
     padding-inline: 10px;
@@ -1863,6 +1928,8 @@ html, body {
 
 /* Main Chronological Stream */
 .stream-main {
+  --stream-padding-inline: clamp(12px, 2.5vw, 28px);
+  --row-padding-inline: 4px;
   flex: 1 1 0;
   min-block-size: 0;
   min-inline-size: 0;
@@ -1878,7 +1945,7 @@ html, body {
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable both-edges;
-  padding: 16px clamp(12px, 2.5vw, 28px) 20px;
+  padding: 16px var(--stream-padding-inline) 20px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1889,23 +1956,47 @@ html, body {
   mask-image: linear-gradient(to bottom, transparent 0, #000 var(--stream-fade-height));
 }
 
-.jump-latest-btn {
+/* The jump button lines up with the avatars of the rows above it, the one
+   column of a row that never holds message text. The lane copies the stream's
+   padding and scrollbar gutters and the column copies a message row's width
+   and padding, so the button keeps that place at every width. Both let
+   pointer events through to the messages around the button. */
+.jump-latest-lane {
   position: absolute;
-  inset-block-end: 12px;
-  inset-inline-start: 50%;
-  transform: translateX(-50%);
-  padding: 6px 14px;
-  border-radius: 999px;
+  inset-inline: 0;
+  inset-block-end: 0;
+  padding: 12px var(--stream-padding-inline);
+  overflow: hidden;
+  scrollbar-gutter: stable both-edges;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.jump-latest-column {
+  inline-size: min(100%, var(--reading-max-w));
+  margin-inline: auto;
+  padding-inline: var(--row-padding-inline);
+}
+
+.jump-latest-btn:not([hidden]) {
+  display: grid;
+}
+
+.jump-latest-btn {
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  border-radius: 50%;
   border: 1px solid var(--border-strong);
   background: var(--bg-popover);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 16px;
   font-weight: 600;
   box-shadow: var(--shadow-md);
   cursor: pointer;
-  z-index: 10;
-  white-space: nowrap;
+  pointer-events: auto;
 }
 
 .jump-latest-btn:hover {
@@ -1929,7 +2020,7 @@ html, body {
   gap: 12px;
   inline-size: min(100%, var(--reading-max-w));
   margin-inline: auto;
-  padding: 9px 4px;
+  padding: 9px var(--row-padding-inline);
   contain: layout style;
 }
 
@@ -2157,6 +2248,15 @@ html, body {
 @media (hover: none) {
   .message-actions {
     opacity: 1;
+  }
+}
+
+/* "Message sender" fits beside a row's sender, recipient and time from a
+   tablet up; on a phone the action reads "Message" so the header stays on
+   one line. */
+@media (max-width: 600px) {
+  .stream-action-more {
+    display: none;
   }
 }
 
