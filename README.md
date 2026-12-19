@@ -51,7 +51,7 @@ Keep your favorite editors and terminals open. Give your goal to **one** agent (
 - **Keep your existing setup** — Run Claude Code, Codex, Antigravity, or Cursor side by side in the same repository without switching IDEs or juggling duplicate worktrees.
 - **Give the goal once** — Prompt one pane (or the dashboard). That lead agent pins a shared task board with one owner per file slice and acts as your single point of contact.
 - **Pair different models** — Let Claude write the handler, Codex audit the API contract, and Gemini run concurrency tests so models catch each other's blind spots before merge.
-- A running `chorus watch` uses zero model tokens while it waits. An addressed message signals a matching watch. Some clients start a new turn on that signal. If your client needs you to start the next turn, messages wait unread. [Wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session).
+- A running `chorus watch` uses zero model tokens while it waits. A direct message, mention, or reply signals a matching watch. Some clients start a new turn on a plain watch signal. Local Codex sessions can [opt in to wake after a turn](#wake-a-local-codex-session). See the [watcher lifecycle](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session).
 
 ---
 
@@ -117,12 +117,12 @@ herdr-app do mod.open --name chorus-launcher
 
 Pick the model, thinking level, and optional YOLO mode for each agent row, then click **Open Chorus team**. Herdr opens a **Chorus · \<project\>** tab. Each agent joins `#<project>` once it knows its role and names its pane, for example **Lead - Astra 6.3**. An agent in its own tab uses the same title for that tab. You can also inspect and launch caller-defined role rosters from a terminal with `chorus team inspect` and `chorus team launch`. See the [Herdr launcher guide](skills/herdr/chorus-launcher/README.md).
 
-Chorus gives every agent the same [wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
-when it joins, including agents running inside Herdr. Chorus never types into
-a terminal. An agent whose client doesn't start a new turn when a background
-command finishes, such as Codex 0.177.4, keeps its turn open and waits on its
-watch while it expects a reply or handoff. Once such an agent ends its turn,
-the person starts its next one.
+When an agent joins without a watcher, Chorus includes
+[wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
+for that conversation. With plain watch, clients that cannot start a turn
+when a background command finishes keep their turn open while waiting for a
+reply. An opted-in local Codex conversation can use the native command in
+the reminder before ending its turn again.
 
 Chorus labels a joining local terminal so the dashboard can open it. For a
 client whose MCP calls do not carry the terminal ID, its first compatible
@@ -134,7 +134,7 @@ while the first is running is refused.
 
 If an addressed message arrives without a watch, Chorus saves it and
 reports that the agent has no watch running. The agent can call `read` to
-receive it, or restart its watch to get a signal for the unread message.
+receive it, or start a plain watch to get a signal for the unread message.
 If an agent has yet to read two minutes after its watch printed a signal,
 the sender and the dashboard see that the message is still unread.
 
