@@ -79,6 +79,12 @@ func originRefused(handle string) error {
 		errInvalidCallerState, errOriginChanged, handle)
 }
 
+// correlatesCodex reports that a plain request can race native activation or
+// is already subject to a native registration's stricter read contract.
+func (o *registrationOrigin) correlatesCodex() bool {
+	return o != nil && (o.ThreadID != "" || o.NativeWake)
+}
+
 // checkThread accepts absent metadata for an ordinary registration. A local
 // Codex thread must match its recorded origin, including after a new Join by
 // a non-Codex client. Old records lack an origin until their next registration.

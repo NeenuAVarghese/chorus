@@ -169,9 +169,20 @@ func (s *Service) resolveTerminalCaller(
 	ctx context.Context, handle string, blocking bool,
 	capture func(context.Context, *swarmHandle, string, terminalClaim) commitGuard,
 ) (resolvedTerminalAgent, error) {
-	if capture == nil && (s.terminalBindings == nil || requestTerminal(ctx) == "") {
+	if (s.terminalBindings == nil || requestTerminal(ctx) == "") &&
+		(capture == nil || requestCodexThread(ctx) == "") {
 		sw, err := s.resolveMCPAgentSwarm(ctx, handle)
-		return resolvedTerminalAgent{swarm: sw}, err
+		if err != nil || capture == nil {
+			return resolvedTerminalAgent{swarm: sw}, err
+		}
+		// An ordinary reader can resume presence while expiry is deciding
+		// whether it won the conditional write. Only a Codex candidate can
+		// opt in during this request and require a guarded cursor commit.
+		raw, _ := sw.state.Get(agentMapKey(handle))
+		record, _ := parseAgentRecord(raw)
+		if !record.Origin.correlatesCodex() {
+			return resolvedTerminalAgent{swarm: sw}, nil
+		}
 	}
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
@@ -287,9 +298,12 @@ func (s *Service) verifiedClaimGuard(
 	ctx context.Context, sw *swarmHandle, handle string, claim terminalClaim,
 ) commitGuard {
 	address, owner := requestTerminal(ctx), ""
+	raw, _ := sw.state.Get(agentMapKey(handle))
+	record, _ := parseAgentRecord(raw)
+	if !claim.labeled && requestCodexThread(ctx) == "" && !record.Origin.correlatesCodex() {
+		return nil
+	}
 	if claim.labeled {
-		raw, _ := sw.state.Get(agentMapKey(handle))
-		record, _ := parseAgentRecord(raw)
 		if origin := record.Origin; origin != nil && origin.NativeWake && origin.Terminal == address {
 			owner = origin.Owner
 		} else {
