@@ -79,7 +79,7 @@ var _ = Service("watch", func() {
 		Error("invalid_pattern", ErrorResult, "The agent handle or channel filter is malformed.")
 		Error("invalid_caller", ErrorResult, "The agent is not registered, is not subscribed to the channel, or already has a blocking watch.")
 		Error("watch_in_use", ErrorResult, "A blocking wait already owns the agent's watch.")
-		Error("watch_lease_lost", ErrorResult, "The wait's lease lapsed or was removed while no other wait held it, for example while the computer slept. The command starts a new wait, which checks the agent's registration again.", func() {
+		Error("watch_lease_lost", ErrorResult, "The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait, which checks the agent's registration again.", func() {
 			Temporary()
 		})
 		HTTP(func() {
@@ -133,7 +133,7 @@ var _ = Service("watch", func() {
 		})
 		Error("invalid_caller", ErrorResult, "The agent's registration, local thread or channel subscription does not match.")
 		Error("watch_in_use", ErrorResult, "Another blocking wait owns the agent's watch.")
-		Error("watch_lease_lost", ErrorResult, "The wait no longer owns the agent's watch. Recover with ordinary read.", func() {
+		Error("watch_lease_lost", ErrorResult, "The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait before a grant is received. Ordinary read can still retrieve unread messages.", func() {
 			Temporary()
 		})
 		HTTP(func() {

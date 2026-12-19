@@ -84,6 +84,10 @@ const (
 )
 
 var (
+	// ErrServerStopping marks HTTP request cancellation caused by daemon
+	// shutdown. HTTP hosts use it as the cancellation cause of their base context.
+	ErrServerStopping = errors.New("Chorus is shutting down")
+
 	// errPinRequiresChannel is returned when a caller sets pin=true on a direct
 	// message target ("@agent") instead of a channel ("#channel").
 	errPinRequiresChannel = errors.New("invalid arguments: pin is only valid for #channel targets")

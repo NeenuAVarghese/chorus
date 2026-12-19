@@ -126,7 +126,7 @@ func (w watchLease) lost(ctx context.Context) error {
 	if err := w.swarm.touchAgent(ctx, w.agent, w.swarm.clock(), false); err != nil {
 		return err
 	}
-	return errWatchLeaseLost
+	return fmt.Errorf("%w: Chorus could not renew it, for example while the computer slept", errWatchLeaseLost)
 }
 
 // observeWatches establishes the subscription before the caller reads state.

@@ -300,7 +300,7 @@ paths:
 
                         watch_in_use: A blocking wait already owns the agent's watch.
 
-                        watch_lease_lost: The wait's lease lapsed or was removed while no other wait held it, for example while the computer slept. The command starts a new wait, which checks the agent's registration again.
+                        watch_lease_lost: The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait, which checks the agent's registration again.
                     schema:
                         $ref: '#/definitions/WatchCollectInvalidCallerResponseBody'
                     examples:
@@ -376,7 +376,7 @@ paths:
 
                         watch_in_use: Another blocking wait owns the agent's watch.
 
-                        watch_lease_lost: The wait no longer owns the agent's watch. Recover with ordinary read.
+                        watch_lease_lost: The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait before a grant is received. Ordinary read can still retrieve unread messages.
                     schema:
                         $ref: '#/definitions/WatchClaimWakeInvalidCallerResponseBody'
                     examples:

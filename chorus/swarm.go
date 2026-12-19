@@ -466,7 +466,7 @@ var errWatchReplaced = fmt.Errorf("%w: another watch took over for this agent", 
 // errWatchLeaseLost ends a wait whose lease lapsed or was removed while no
 // other wait held it, as when the host slept longer than the lease time. The
 // command starts a new wait, which checks the caller's registration again.
-var errWatchLeaseLost = errors.New("the watch lost its lease while Chorus could not renew it, for example while the computer slept")
+var errWatchLeaseLost = errors.New("the watch no longer owns its lease")
 
 // errWatchInUse identifies a live wait that a reconnecting CLI can wait out.
 var errWatchInUse = fmt.Errorf("%w: watch in use", errInvalidCallerState)
@@ -2435,6 +2435,12 @@ func (s *swarmHandle) readOrWait(
 			defer func() {
 				outcome, closeErr := lease.close(ctx)
 				err = errors.Join(err, closeErr)
+				// The daemon ended this request. Once its lease is gone, the
+				// client can start a new wait against the replacement daemon.
+				if closeErr == nil && (outcome == leaseChanged || outcome == leaseLost) &&
+					errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), ErrServerStopping) {
+					err = fmt.Errorf("%w: %w", errWatchLeaseLost, ErrServerStopping)
+				}
 				if len(batch.lines) == 0 || err != nil {
 					return
 				}
