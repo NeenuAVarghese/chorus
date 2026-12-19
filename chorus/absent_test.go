@@ -2,6 +2,7 @@ package chorus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"goa.design/pulse/rmap"
 	"goa.design/pulse/semaphore"
 )
 
@@ -278,9 +280,26 @@ func TestForgettingAndResumingDecideOnce(t *testing.T) {
 			lead.call("who", map[string]any{})
 			c.advanceClock(2 * time.Hour)
 
-			var resumed string
+			var resumed <-chan string
 			if tc.resumeFirst {
-				beforeNextRedisCommand(c, "agent:api", func() { resumed = api.call("read", map[string]any{}) })
+				state, err := rmap.Join(t.Context(), "chorus:"+swarm+":state", c.rdb)
+				require.NoError(t, err)
+				defer state.Close()
+				done := make(chan string, 1)
+				resumed = done
+				beforeNextRedisCommand(c, "agent:api", func() {
+					go func() { done <- api.call("read", map[string]any{}) }()
+					// The read refreshes presence before it waits for the
+					// handle lease to commit. Let expiry release that lease
+					// as soon as the refresh has reached Redis.
+					assert.Eventually(t, func() bool {
+						raw, _ := state.Get("agent:api")
+						var rec struct {
+							LastSeen int64 `json:"ts"`
+						}
+						return json.Unmarshal([]byte(raw), &rec) == nil && rec.LastSeen == c.currentTime().Unix()
+					}, 3*time.Second, 10*time.Millisecond, "read resumes presence while expiry is paused")
+				})
 			} else {
 				beforeNextRedisCommand(c, "sub:api", func() { api.callExpectingError("read", map[string]any{}) })
 			}
@@ -288,7 +307,12 @@ func TestForgettingAndResumingDecideOnce(t *testing.T) {
 
 			out := lead.call("send", map[string]any{"to": "#arch", "text": "@api ping"})
 			if tc.resumeFirst {
-				assert.Contains(t, resumed, "#arch#1 @lead: one", "the resumed call reads from its position")
+				select {
+				case result := <-resumed:
+					assert.Contains(t, result, "#arch#1 @lead: one", "the resumed call reads from its position")
+				case <-time.After(3 * time.Second):
+					t.Fatal("the resumed read did not finish after expiry released the lease")
+				}
 				assert.NotContains(t, strings.Join(noticeLines(out), "\n"), "unknown handle")
 				assert.Contains(t, api.call("read", map[string]any{}), "@lead: @api ping", "the registration and position stay")
 				return

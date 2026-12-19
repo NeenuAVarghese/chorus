@@ -396,7 +396,9 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 	if p.ReplyTo != nil {
 		replyTo = *p.ReplyTo
 	}
-	out, err := sw.publish(ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch, caller.commit)
+	out, err := sw.publish(
+		ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch, caller.commit, caller.advanceOwnSend,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -105,13 +105,10 @@ type (
 	// getUnread either collects a batch or reads and consumes it in one call.
 	getUnread func(ctx context.Context, agent, from string, limit int, mentionsOnly bool) (unreadBatch, error)
 
-	// commitGuard runs commit, which saves a request's read positions, only
-	// while the terminal claim the request was verified against still holds
-	// (see Service.claimedCommit). It returns an error that wraps
-	// errReadNotDelivered, and runs nothing, when the claim no longer holds or
-	// cannot be checked. A request without a verified terminal claim has no
-	// guard and commits as before.
-	commitGuard func(ctx context.Context, positions []cursorUpdate, commit func(context.Context)) error
+	// commitGuard writes only while the request's registration still owns
+	// the handle. If ownership cannot be verified, it runs no write and
+	// returns an error that wraps errReadNotDelivered.
+	commitGuard func(ctx context.Context, positions []cursorUpdate, commit func(context.Context) error) error
 
 	// joinedChannel buffers per-channel tail state during a multi-channel join
 	// before the caller's subscription and presence updates are committed to rmap.
@@ -1904,6 +1901,7 @@ func (s *swarmHandle) publish(
 	waitSec int,
 	owner *watchProgram,
 	guard commitGuard,
+	advanceOwnSend bool,
 ) (string, error) {
 	if strings.HasPrefix(target, "#") {
 		if err := s.requireChannelMember(ctx, sender, target); err != nil {
@@ -1936,8 +1934,19 @@ func (s *swarmHandle) publish(
 	}
 	unread := first.lines
 
-	sent, err := s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent", guard == nil)
-	if err != nil {
+	// Even if there was no unread batch, publication belongs to the same
+	// registration that admitted Send.
+	var sent *publishedMessage
+	if err := guard(ctx, nil, func(ctx context.Context) error {
+		if strings.HasPrefix(target, "#") {
+			if err := s.requireChannelMember(ctx, sender, target); err != nil {
+				return err
+			}
+		}
+		var err error
+		sent, err = s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent", advanceOwnSend)
+		return err
+	}); err != nil {
 		return "", err
 	}
 
@@ -1977,7 +1986,7 @@ func (s *swarmHandle) publish(
 
 // appendUnderSemaphore acquires the 1-slot publication semaphore for target,
 // increments the target sequence number, appends the message event to the
-// target's Pulse stream, advances an unguarded sender's own cursor when caught
+// target's Pulse stream, advances a plain sender's own cursor when caught
 // up, records any channel @mentions, reply targets, or pinned manifest in
 // rmap, and commits the
 // updated head sequence to rmap via SetAndWait before releasing the semaphore.
@@ -2058,8 +2067,7 @@ func (s *swarmHandle) appendUnderSemaphore(
 		}
 	}
 
-	// Mark a local poster or a caught-up ordinary agent through its own
-	// post. A verified claim saves positions only through its guarded drain.
+	// Mark a local poster or caught-up ordinary agent through its own post.
 	if advanceSender && (strings.HasPrefix(target, "#") || strings.EqualFold(target, "@"+sender)) {
 		curRaw, _ := s.state.Get(cursorMapKey(sender, target))
 		if kind != "agent" || parseSeq(curRaw) == seq-1 {
@@ -2585,11 +2593,9 @@ func (s *swarmHandle) waitForUnread(
 	}
 }
 
-// drainUnread creates the collector for an MCP join, read, or send. A takeover can
-// cancel selection. Once selected, the request commits the cursors and returns
-// those messages before the replacement gets the slot. A request with a
-// verified terminal claim commits through guard: when the claim no longer
-// holds, nothing is saved and no collected line is returned.
+// drainUnread selects messages for an MCP Join, Read, or Send. The guard saves
+// positions and returns the selected lines only while the registration that
+// admitted the request still owns the handle.
 //
 // A failed save can still have reached Redis before its reply was lost, so
 // the result holds every target's messages up to and including the first
@@ -2603,12 +2609,10 @@ func (s *swarmHandle) drainUnread(requestCtx context.Context, guard commitGuard)
 		if err != nil || len(batch.cursors) == 0 {
 			return batch, err
 		}
-		if guard == nil {
-			return s.commitReadPositions(requestCtx, agent, batch), nil
-		}
 		var committed unreadBatch
-		if err := guard(requestCtx, batch.cursors, func(ctx context.Context) {
+		if err := guard(requestCtx, batch.cursors, func(ctx context.Context) error {
 			committed = s.commitReadPositions(ctx, agent, batch)
+			return nil
 		}); err != nil {
 			if !errors.Is(err, errInvalidCallerState) {
 				recordReadFailure(requestCtx, err)

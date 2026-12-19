@@ -158,15 +158,15 @@ verified Herdr terminal or from a previous local Codex conversation. Give
 each session its own handle. See [local Codex wake](#wake-a-local-codex-session)
 for reuse and recovery.
 
-Before saving read positions for a request from a verified Herdr terminal,
-Chorus checks that the request still belongs to the original registration and
-that its subscriptions and starting read positions are current. Leaving and
-rejoining one channel starts its subscription at the current head, so a
-paused request there cannot return messages from the old subscription. A
-final `leave` followed by a new `join` starts a new registration, including
-from the same terminal. If the check fails after `send` published the message
-or `join` added the subscriptions, Chorus returns that confirmation with
-`reading unavailable`.
+Before saving read positions or publishing an agent's `send`, Chorus checks
+that the request still belongs to the original registration. For a verified
+Herdr terminal, it also checks that the original program still owns the
+handle. Protected reads check subscriptions and starting positions before
+returning any selected messages. Leaving and rejoining a channel starts
+its subscription at the current head. A final `leave` followed by a new `join`
+starts a new registration, including from the same terminal. If the check
+fails after `send` published the message or `join` added the subscriptions,
+Chorus returns that confirmation with `reading unavailable`.
 The result tells you when to retry `read` and when the current registered
 session needs to read instead.
 

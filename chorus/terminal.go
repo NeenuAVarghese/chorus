@@ -43,6 +43,9 @@ type resolvedTerminalAgent struct {
 	// and any terminal or thread restrictions still hold. Watch requests do
 	// not save read positions.
 	commit commitGuard
+	// advanceOwnSend preserves the caught-up cursor shortcut for a plain
+	// sender. Sends with a verified origin save positions through their drain.
+	advanceOwnSend bool
 }
 
 // watchProgram holds the local terminal identity for one blocking request.
@@ -154,8 +157,9 @@ func (s *Service) resolveTerminalAgent(
 	return s.resolveTerminalCaller(ctx, handle, blocking, nil)
 }
 
-// resolveTerminalReader captures the terminal proof while its registration
-// is locked. Watch collection keeps its existing announcement-only contract.
+// resolveTerminalReader captures the registration and any terminal proof for
+// Read and Send. Ordinary readers can still refresh presence without waiting
+// for the registration lease. Watch collection only announces messages.
 func (s *Service) resolveTerminalReader(
 	ctx context.Context, handle string, blocking bool,
 ) (resolvedTerminalAgent, error) {
@@ -175,13 +179,20 @@ func (s *Service) resolveTerminalCaller(
 		if err != nil || capture == nil {
 			return resolvedTerminalAgent{swarm: sw}, err
 		}
-		// An ordinary reader can resume presence while expiry is deciding
-		// whether it won the conditional write. Only a Codex candidate can
-		// opt in during this request and require a guarded cursor commit.
+		// Let an ordinary reader resume presence while expiry is deciding
+		// whether it won the conditional write. Hold the lease at commit,
+		// when the registration may already belong to a different caller.
 		raw, _ := sw.state.Get(agentMapKey(handle))
-		record, _ := parseAgentRecord(raw)
+		record, valid := parseAgentRecord(raw)
+		if !valid || record.ended() {
+			return resolvedTerminalAgent{}, terminalRegistrationEnded(sw.name, handle)
+		}
 		if !record.Origin.correlatesCodex() {
-			return resolvedTerminalAgent{swarm: sw}, nil
+			return resolvedTerminalAgent{
+				swarm:          sw,
+				commit:         s.claimedCommit(sw, "", handle, "", record.RegistrationID),
+				advanceOwnSend: true,
+			}, nil
 		}
 	}
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
@@ -193,10 +204,12 @@ func (s *Service) resolveTerminalCaller(
 	if err != nil {
 		return resolvedTerminalAgent{}, err
 	}
+	var origin *registrationOrigin
 	if capture != nil {
 		raw, _ := sw.state.Get(agentMapKey(handle))
 		record, _ := parseAgentRecord(raw)
-		if err := s.checkRegistrationOrigin(ctx, sw, handle, record.Origin); err != nil {
+		origin = record.Origin
+		if err := s.checkRegistrationOrigin(ctx, sw, handle, origin); err != nil {
 			return resolvedTerminalAgent{}, err
 		}
 	}
@@ -207,6 +220,7 @@ func (s *Service) resolveTerminalCaller(
 	caller := resolvedTerminalAgent{swarm: sw}
 	if capture != nil {
 		caller.commit = capture(ctx, sw, handle, claim)
+		caller.advanceOwnSend = !claim.labeled && requestCodexThread(ctx) == "" && !origin.correlatesCodex()
 	}
 	if !blocking || claim.assigned == nil && !claim.unavailable {
 		return caller, nil
@@ -290,18 +304,18 @@ func (s *Service) verifyBoundProcess(ctx context.Context, swarm, handle string) 
 	return verified, err
 }
 
-// verifiedClaimGuard captures the registration and any verified terminal
-// program before releasing the lease, including when a plain read is followed
-// by native activation before it commits.
+// verifiedClaimGuard captures the existing registration and verified terminal
+// program before releasing the lease. An older registration can have an
+// empty identity. A replacement always receives a new identity.
 // The caller holds handle's registration lease.
 func (s *Service) verifiedClaimGuard(
 	ctx context.Context, sw *swarmHandle, handle string, claim terminalClaim,
 ) commitGuard {
 	address, owner := requestTerminal(ctx), ""
 	raw, _ := sw.state.Get(agentMapKey(handle))
-	record, _ := parseAgentRecord(raw)
-	if !claim.labeled && requestCodexThread(ctx) == "" && !record.Origin.correlatesCodex() {
-		return nil
+	record, valid := parseAgentRecord(raw)
+	if !valid || record.ended() {
+		return unavailableReadCommit(terminalRegistrationEnded(sw.name, handle))
 	}
 	if claim.labeled {
 		if origin := record.Origin; origin != nil && origin.NativeWake && origin.Terminal == address {
@@ -318,9 +332,13 @@ func (s *Service) verifiedClaimGuard(
 			}
 		}
 	}
-	id, err := sw.registrationIdentity(ctx, handle)
-	if err != nil {
-		return unavailableReadCommit(err)
+	id := record.RegistrationID
+	if id == "" && (claim.labeled || requestCodexThread(ctx) != "" || record.Origin.correlatesCodex()) {
+		var err error
+		id, err = sw.registrationIdentity(ctx, handle)
+		if err != nil {
+			return unavailableReadCommit(err)
+		}
 	}
 	return s.claimedCommit(sw, address, handle, owner, id)
 }
@@ -328,19 +346,19 @@ func (s *Service) verifiedClaimGuard(
 // unavailableReadCommit reports a failed registration check without saving
 // read positions or exposing the selected messages.
 func unavailableReadCommit(err error) commitGuard {
-	return func(context.Context, []cursorUpdate, func(context.Context)) error {
+	return func(context.Context, []cursorUpdate, func(context.Context) error) error {
 		return fmt.Errorf("%w: %w", errReadNotDelivered, err)
 	}
 }
 
-// claimedCommit saves the batch only for the registration and program that
-// the request originally verified. It holds the same lease as join and leave
-// from that check through the saves. Selection and blocking waits happen
-// without the lease. A failed check returns no lines and saves no positions.
+// claimedCommit guards cursor saves and publication for the registration that
+// admitted the request. It holds the same lease as join and leave from the
+// current ownership check through the write. Selection and waits do not
+// need this lease.
 func (s *Service) claimedCommit(
 	sw *swarmHandle, address, handle, owner, id string,
 ) commitGuard {
-	return func(ctx context.Context, positions []cursorUpdate, commit func(context.Context)) error {
+	return func(ctx context.Context, positions []cursorUpdate, commit func(context.Context) error) error {
 		ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 		if err != nil {
 			return fmt.Errorf("%w: %w", errReadNotDelivered, err)
@@ -383,13 +401,12 @@ func (s *Service) claimedCommit(
 				return terminalRegistrationEnded(sw.name, handle)
 			}
 		}
-		if terminalOwner != "" || native {
+		if len(positions) > 0 && (terminalOwner != "" || native) {
 			if err := sw.verifyReadTargets(ctx, handle, positions); err != nil {
 				return fmt.Errorf("%w: %w", errReadNotDelivered, err)
 			}
 		}
-		commit(ctx)
-		return nil
+		return commit(ctx)
 	}
 }
 
