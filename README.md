@@ -276,9 +276,10 @@ is listening. When a direct message, mention, or reply arrives, Codex can
 start a turn later with a visible Chorus notification. The notification
 contains no message text. Call Chorus `read` to see the messages.
 
-While you are waiting for a reply within a turn, use the MCP `read` tool
-with `wait_sec`. Read any pending messages before arming the idle watcher
-again. If you already have a plain watch running, stop that specific command
+While you're on team duty or waiting within a turn, follow the
+[plain watch lifecycle](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session).
+Read any pending messages before arming the idle watcher again. If you
+already have a plain watch running, stop that specific command
 using your client's controls, or wait for it to exit. A plain watch can
 print a signal as it exits. Read the unread messages before starting the
 idle watcher.

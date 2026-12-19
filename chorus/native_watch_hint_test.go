@@ -25,6 +25,10 @@ func TestNativeWatchHint(t *testing.T) {
 	lead.call("join", join)
 	joined := codexCall(t, agent, codexRoot, "join", join, false)
 	assert.Contains(t, joined, plain)
+	assert.Contains(t, joined, "on team duty or expecting a reply, review, approval, or handoff")
+	assert.Contains(t, joined, "keep the turn open")
+	assert.Contains(t, joined, "bounded waits on that same command")
+	assert.Contains(t, joined, "End a one-off turn when its work is done and nothing is pending.")
 	assert.NotContains(t, joined, native)
 
 	client := nativeWatchClient(t, c.replicas[0].httpServer)

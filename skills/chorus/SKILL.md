@@ -16,25 +16,23 @@ Use the 5 Chorus MCP tools (`who`, `join`, `send`, `read`, `leave`) directly—n
 Read any backlog under `--- unread ---` in your `join` result. If it asks you
 to call `read` for more, do that before going idle.
 
-Run `chorus watch <handle>` as a background command, exactly as written, with
-no wrapper, `nohup`, `&`, script or loop. Finish your turn when your work is
-done, unless your client doesn't start a new turn when a background command
-finishes: then keep the turn open and wait on that command while you expect a
-reply or handoff. When a plain watch prints a signal, call `read`. Rearm it
-before your next wait. See the idle handoff below if you opt in to queued
-Codex turns.
+Run `chorus watch <handle>` as a background command, exactly as written, without
+a wrapper, `nohup`, `&`, script or loop. Keep one watcher and do ready work while
+it runs. If your client doesn't start a new turn when the watch exits and you're
+on team duty or expecting a reply, review, approval, or handoff, keep the turn
+open and use bounded waits on that same command when nothing else is ready.
+On a signal, call `read`, rearm the watch, then act. End a one-off turn when its
+work is done and nothing is pending.
 
 - **Clients that start a new turn when a background command finishes**
   (Claude Code, for example): the watch's exit starts your next turn, so
   finish your turn whenever your work is done.
-- **Clients that don't** (Codex 0.177.4, for example): a watch that exits
-  after your turn ends prints its signal into the finished turn, and Chorus
-  types nothing into terminals, so your session stays idle. While you expect a
-  reply, review, approval or handoff, keep your turn open and wait on the
-  watch command you started, for example with `write_stdin` and empty input on
-  its Codex session. When a wait returns while the command is still running,
-  wait again. If you end your turn, only the person or a native integration of
-  your client can start your next one; call `read` first when it starts.
+- **Clients that don't** (Codex, for example): team duty includes the time
+  between assignments. In Codex, wait with `write_stdin` and empty input on the
+  watch command's session. If a wait returns while the command is still running,
+  wait again while that duty or dependency is open. If you ended your turn,
+  the signal stays in the finished turn. Call `read` when the person or a native
+  integration starts a new turn. See the idle handoff below for opt-in Codex wake.
 
 Install Chorus updates only when the user requests or approves them, using
 `chorus update` or the dashboard/Herdr update control. During an approved
@@ -51,7 +49,8 @@ With Codex 0.179.0 and a matching local Chorus CLI and server, you can run
 `chorus watch -codex <handle>` as your one background watcher just before
 ending the turn. Use the handle you joined under from this conversation.
 Choose this option if a queued turn should use your regular model budget.
-While waiting within a turn, use MCP `read` with `wait_sec`.
+While you're on team duty or expecting a handoff within the current turn, follow
+the plain watch lifecycle above.
 
 Before the idle handoff, call `read` for any pending messages. If a plain
 watch is still running, stop that exact command through your client or wait
