@@ -401,7 +401,7 @@ func (s *Service) claimedCommit(
 				return terminalRegistrationEnded(sw.name, handle)
 			}
 		}
-		if len(positions) > 0 && (terminalOwner != "" || native) {
+		if len(positions) > 0 {
 			if err := sw.verifyReadTargets(ctx, handle, positions); err != nil {
 				return fmt.Errorf("%w: %w", errReadNotDelivered, err)
 			}
@@ -436,8 +436,7 @@ func (s *swarmHandle) verifyReadTargets(ctx context.Context, handle string, posi
 		}
 		read, _ := s.state.Get(cursorMapKey(handle, position.target))
 		if parseSeq(read) != position.after {
-			return fmt.Errorf("%w: the read position for %s changed. Call read again",
-				errInvalidCallerState, position.target)
+			return fmt.Errorf("%w: %w for %s. Call read again", errInvalidCallerState, errReadPositionChanged, position.target)
 		}
 	}
 	return nil

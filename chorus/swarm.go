@@ -473,6 +473,10 @@ var errWatchInUse = fmt.Errorf("%w: watch in use", errInvalidCallerState)
 // Service.claimedCommit). No collected message was returned.
 var errReadNotDelivered = errors.New("reading unavailable")
 
+// errReadPositionChanged means a read selected messages that another request
+// has since delivered. A blocking read can keep waiting from the new position.
+var errReadPositionChanged = errors.New("the starting read position changed")
+
 // errClaimUnverified marks a terminal claim Herdr could not check when the
 // read was to be saved. Nothing was read, so the same read can be retried.
 var errClaimUnverified = errors.New("could not verify the calling terminal; nothing was read; call read to retry")
@@ -1923,63 +1927,64 @@ func (s *swarmHandle) publish(
 		return "", err
 	}
 
-	// Drain any pre-existing unread messages across sender's current
-	// subscriptions before acquiring the target semaphore so sender's cursor on
-	// an already-subscribed target is caught up to head prior to publication.
-	// A terminal claim that no longer holds refuses the send here, before
-	// anything is stored.
-	first, err := drain(ctx, sender, "", defaultReadLimit, false)
-	if err != nil {
-		return "", err
-	}
-	unread := first.lines
-
-	// Even if there was no unread batch, publication belongs to the same
-	// registration that admitted Send.
+	// Select before publication can trim the oldest unread message on the
+	// target. Only the registration that admitted Send can publish and advance
+	// the selected positions, and a failed append leaves them untouched.
+	// Publication takes the target lease inside the sender's registration
+	// lease and releases it before saving the sender's positions.
+	pending, readErr := s.collectUnread(ctx, sender, "", defaultReadLimit, false)
+	var unread []string
 	var sent *publishedMessage
-	if err := guard(ctx, nil, func(ctx context.Context) error {
+	if err := guard(ctx, pending.cursors, func(ctx context.Context) error {
 		if strings.HasPrefix(target, "#") {
 			if err := s.requireChannelMember(ctx, sender, target); err != nil {
 				return err
 			}
 		}
-		var err error
-		sent, err = s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent", advanceOwnSend)
-		return err
+		var appendErr error
+		sent, appendErr = s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent", advanceOwnSend)
+		if appendErr != nil {
+			return appendErr
+		}
+		if len(pending.cursors) > 0 {
+			// When the selected batch reached the message just before this
+			// post, the ordinary sender can advance over its own post too.
+			if advanceOwnSend {
+				for i := range pending.cursors {
+					position := &pending.cursors[i]
+					if position.target == target && position.through == sent.event.Seq-1 {
+						position.through = sent.event.Seq
+						break
+					}
+				}
+			}
+			var delivered unreadBatch
+			delivered, readErr = s.commitReadPositions(ctx, sender, pending)
+			unread = delivered.lines
+		}
+		return nil
 	}); err != nil {
 		return "", err
 	}
 
-	// The message is stored from here on, so a claim that stops holding
-	// leaves the receipt and says that reading is unavailable; an error would
-	// invite the sender to send the message again.
-	var notDelivered error
-	if remaining := defaultReadLimit - len(unread); remaining > 0 {
-		moreUnread, err := drain(ctx, sender, "", remaining, false)
-		switch {
-		case errors.Is(err, errReadNotDelivered):
-			notDelivered = err
-		case err != nil:
-			return "", err
-		}
-		unread = append(unread, moreUnread.lines...)
+	// Publication succeeded. A later read failure can change only the read
+	// part of the result, and the optional wait holds no registration lease.
+	if remaining := defaultReadLimit - len(unread); readErr == nil && remaining > 0 {
+		var later unreadBatch
+		later, readErr = drain(ctx, sender, "", remaining, false)
+		unread = append(unread, later.lines...)
 	}
-	if notDelivered == nil && len(unread) == 0 && waitSec > 0 {
-		waited, err := s.waitForUnread(waitCtx, sender, "", waitSec, defaultReadLimit, true, drain, owner, nil)
-		switch {
-		case errors.Is(err, errReadNotDelivered):
-			notDelivered = err
-		case err != nil && !errors.Is(err, errWatchReplaced) && !errors.Is(err, errWatchProgramEnded):
-			return "", err
-		}
+	if readErr == nil && len(unread) == 0 && waitSec > 0 {
+		var waited unreadBatch
+		waited, readErr = s.waitForUnread(waitCtx, sender, "", waitSec, defaultReadLimit, true, drain, owner, nil)
 		unread = waited.lines
 	}
 	absent, err := s.absentLines(ctx, s.clock(), sender, target, sent.addressed)
 	if err != nil {
 		absent = append(absent, watchStatusUnavailable(ctx, err))
 	}
-	if notDelivered != nil {
-		absent = append(absent, formatReadingUnavailableLine(notDelivered))
+	if readErr != nil && !errors.Is(readErr, errWatchReplaced) && !errors.Is(readErr, errWatchProgramEnded) {
+		absent = append(absent, readingUnavailableLine(ctx, readErr))
 	}
 	return formatSendOutput(target, sent.event.Seq, absent, unread), nil
 }
@@ -2476,7 +2481,7 @@ func (s *swarmHandle) readOrWait(
 	}
 
 	batch, err = get(ctx, agent, from, limit, mentionsOnly)
-	if err != nil || len(batch.lines) > 0 || waitSec <= 0 {
+	if len(batch.lines) > 0 || waitSec <= 0 || err != nil && !errors.Is(err, errReadPositionChanged) {
 		return batch, err
 	}
 	return s.waitForUnread(ctx, agent, from, waitSec, limit, mentionsOnly, get, owner, lease)
@@ -2531,9 +2536,18 @@ func (s *swarmHandle) waitForUnread(
 		}
 	}
 
+	check := func() (unreadBatch, error) {
+		batch, err := get(ctx, agent, from, limit, mentionsOnly)
+		if errors.Is(err, errReadPositionChanged) {
+			// Another request owns this selection's delivery. Check again
+			// on the cursor update or the next publication.
+			return unreadBatch{}, nil
+		}
+		return batch, err
+	}
 	// Re-check immediately after subscribing so a publication that committed
 	// between the first check and Subscribe cannot be missed.
-	batch, err = get(ctx, agent, from, limit, mentionsOnly)
+	batch, err = check()
 	if err != nil || len(batch.lines) > 0 {
 		return batch, err
 	}
@@ -2592,7 +2606,7 @@ func (s *swarmHandle) waitForUnread(
 			if !ok || !s.isRegistered(agent) {
 				return unreadBatch{}, nil
 			}
-			batch, err = get(ctx, agent, from, limit, mentionsOnly)
+			batch, err = check()
 			if err != nil || len(batch.lines) > 0 {
 				return batch, err
 			}
@@ -2609,7 +2623,7 @@ func (s *swarmHandle) waitForUnread(
 // target whose position failed to save; later targets stay unread for the
 // next read, and the failure is recorded on the request's span. The failed
 // target's messages may repeat on the next read, but no message is skipped.
-// An error means collection failed and no position moved.
+// An error means this call saved no read positions.
 func (s *swarmHandle) drainUnread(requestCtx context.Context, guard commitGuard) getUnread {
 	return func(ctx context.Context, agent, from string, limit int, mentionsOnly bool) (unreadBatch, error) {
 		batch, err := s.collectUnread(ctx, agent, from, limit, mentionsOnly)
@@ -2618,35 +2632,36 @@ func (s *swarmHandle) drainUnread(requestCtx context.Context, guard commitGuard)
 		}
 		var committed unreadBatch
 		if err := guard(requestCtx, batch.cursors, func(ctx context.Context) error {
-			committed = s.commitReadPositions(ctx, agent, batch)
+			var saveErr error
+			committed, saveErr = s.commitReadPositions(ctx, agent, batch)
+			if saveErr != nil {
+				recordReadFailure(ctx, saveErr)
+			}
 			return nil
 		}); err != nil {
-			if !errors.Is(err, errInvalidCallerState) {
-				recordReadFailure(requestCtx, err)
-			}
 			return unreadBatch{}, err
 		}
 		return committed, nil
 	}
 }
 
-// commitReadPositions saves the read positions batch reached for agent and
-// returns the part of batch they cover.
-func (s *swarmHandle) commitReadPositions(ctx context.Context, agent string, batch unreadBatch) unreadBatch {
+// commitReadPositions saves the read positions batch reached for agent. On a
+// failed save it returns the delivered prefix, including the messages whose
+// position may have saved before its reply was lost.
+func (s *swarmHandle) commitReadPositions(ctx context.Context, agent string, batch unreadBatch) (unreadBatch, error) {
 	for i, position := range batch.cursors {
 		key := cursorMapKey(agent, position.target)
 		if err := s.advanceReadPosition(ctx, key, position.through); err != nil {
-			recordReadFailure(ctx, fmt.Errorf("commit cursor %s: %w", key, err))
-			return batch.through(i + 1)
+			return batch.through(i + 1), fmt.Errorf("commit cursor %s: %w", key, err)
 		}
 	}
 	// Every position is already saved in Redis. If this replica's copy
 	// cannot catch up, a later read here may repeat these messages, but none
 	// can be lost.
 	if err := s.state.Sync(ctx); err != nil {
-		recordReadFailure(ctx, fmt.Errorf("sync committed read positions: %w", err))
+		return batch, fmt.Errorf("sync committed read positions: %w", err)
 	}
-	return batch
+	return batch, nil
 }
 
 // through keeps the first n targets' positions and the lines they delivered.
@@ -2659,8 +2674,8 @@ func (b unreadBatch) through(n int) unreadBatch {
 	}
 }
 
-// recordReadFailure marks the request's span failed for a read that still
-// returns the messages it collected up to the failed save.
+// recordReadFailure marks the request's span failed when the response still
+// carries a receipt or messages that were already delivered.
 func recordReadFailure(ctx context.Context, err error) {
 	span := trace.SpanFromContext(ctx)
 	span.RecordError(err)

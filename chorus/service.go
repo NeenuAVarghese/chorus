@@ -325,11 +325,8 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	// join has already subscribed, so a claim that stops holding leaves its
 	// answer and says that reading is unavailable.
 	backlog, err := sw.drainUnread(ctx, guard)(ctx, p.Agent, "", defaultReadLimit, false)
-	switch {
-	case errors.Is(err, errReadNotDelivered):
-		out += "\n" + formatReadingUnavailableLine(err)
-	case err != nil:
-		return nil, err
+	if err != nil {
+		out += "\n" + readingUnavailableLine(ctx, err)
 	}
 	return sw.withWatchHint(ctx, p.Agent, formatJoinOutput(out, backlog)), nil
 }
