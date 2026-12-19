@@ -148,8 +148,12 @@ type RequestDepartureResponseBody struct {
 	// Sequence number of the channel line that asked the agent. The agent's
 	// handoff report replies to it.
 	Seq int `form:"seq" json:"seq" xml:"seq"`
-	// True once the agent replied to the request line with its handoff report.
-	Reported bool `form:"reported" json:"reported" xml:"reported"`
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor string `form:"waiting_for" json:"waiting_for" xml:"waiting_for"`
 }
 
 // ObserveTerminalResponseBody is the type of the "view" service
@@ -599,6 +603,12 @@ type ChannelResponseBody struct {
 	Undecoded int `form:"undecoded" json:"undecoded" xml:"undecoded"`
 	// Pending requests that an agent leave this channel, sorted by handle.
 	Departures []*DepartureRequestResponseBody `form:"departures" json:"departures" xml:"departures"`
+	// The agent the pin identifies as the channel's lead, as described for the
+	// pin's lead, when the channel has at least one other agent. Asked to leave,
+	// this agent first waits for a teammate to re-pin the board as the lead.
+	// Absent when the pin identifies no agent, and when the lead is the channel's
+	// only agent.
+	LeadWithTeam *string `form:"lead_with_team,omitempty" json:"lead_with_team,omitempty" xml:"lead_with_team,omitempty"`
 }
 
 // PinResponseBody is used to define fields on response body types.
@@ -735,8 +745,12 @@ type DepartureRequestResponseBody struct {
 	// Sequence number of the channel line that asked the agent. The agent's
 	// handoff report replies to it.
 	Seq int `form:"seq" json:"seq" xml:"seq"`
-	// True once the agent replied to the request line with its handoff report.
-	Reported bool `form:"reported" json:"reported" xml:"reported"`
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor string `form:"waiting_for" json:"waiting_for" xml:"waiting_for"`
 }
 
 // InboxResponseBody is used to define fields on response body types.
@@ -1114,7 +1128,7 @@ func NewRequestDepartureResponseBody(res *view.DepartureRequest) *RequestDepartu
 		By:            res.By,
 		RequestedUnix: res.RequestedUnix,
 		Seq:           res.Seq,
-		Reported:      res.Reported,
+		WaitingFor:    res.WaitingFor,
 	}
 	return body
 }

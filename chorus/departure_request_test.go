@@ -2,6 +2,7 @@ package chorus_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -45,7 +46,7 @@ func TestDepartureRequestCompletesAfterHandoffReport(t *testing.T) {
 	assert.Equal(t, "api", req.Handle)
 	assert.Equal(t, "sam", req.By)
 	assert.Equal(t, 2, req.Seq)
-	assert.False(t, req.Reported)
+	assert.Equal(t, "report", req.WaitingFor)
 	again, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, http.StatusCreated)
 	assert.Equal(t, req, again, "asking again returns the pending request")
 
@@ -81,7 +82,7 @@ func TestDepartureRequestCompletesAfterHandoffReport(t *testing.T) {
 	doc, _ = getView(t, base, swarm, "", 0, http.StatusOK)
 	reported := viewChannelNamed(t, doc, "#arch").Departures
 	require.Len(t, reported, 1)
-	assert.True(t, reported[0].Reported)
+	assert.Equal(t, "leave", reported[0].WaitingFor)
 
 	assert.Equal(t, "left #arch", api.call("leave", arch))
 	doc, _ = getView(t, base, swarm, "", 0, http.StatusOK)
@@ -122,12 +123,21 @@ func TestDepartingLeadWaitsForItsSuccessor(t *testing.T) {
 	recorded := lead.call("send", map[string]any{"to": "#arch", "text": "@api please take over the lead.", "reply_to": 2})
 	assert.Contains(t, recorded, "! #arch#2: handoff report recorded. You lead #arch: "+
 		"leave it once a teammate re-pins the board starting with `Lead: @<its handle>`.")
+	waitingFor := func() string {
+		doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+		requests := viewChannelNamed(t, doc, "#arch").Departures
+		require.Len(t, requests, 1)
+		return requests[0].WaitingFor
+	}
+	assert.Equal(t, "new_lead", waitingFor())
 
 	lead.call("send", map[string]any{"to": "#arch", "text": "Lead: @api | Goal: ship the migration", "pin": true})
 	refusal := toolRefusal(t, lead, "", "leave", arch)
 	assert.Contains(t, refusal, "you lead #arch, so first ask a teammate to take over as lead",
 		"the outgoing lead cannot name its successor")
+	assert.Equal(t, "new_lead", waitingFor())
 	api.call("send", map[string]any{"to": "#arch", "text": "Lead: @api | Goal: ship the migration", "pin": true})
+	assert.Equal(t, "leave", waitingFor())
 	assert.Equal(t, "left #arch", lead.call("leave", arch))
 }
 
@@ -152,8 +162,9 @@ func TestLastAgentLeavesAtOnce(t *testing.T) {
 			api := c.newAgent(0, swarm, "api")
 			api.call("join", arch)
 			api.call("send", map[string]any{"to": "#arch", "text": "Lead: @api | Goal: ship the migration", "pin": true})
-			requestDeparture(t, base, swarm, "sam", "#arch", "api", agentRegistration(t, base, swarm, "api"),
+			req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", agentRegistration(t, base, swarm, "api"),
 				http.StatusCreated)
+			assert.Equal(t, "leave", req.WaitingFor, "the leading last agent waits for nobody")
 			assert.Equal(t, "#arch#2 @sam (human): asked @api to hand off its work and leave #arch\n"+
 				"! #arch#2 asks you to leave #arch. You are its last agent: finish your work, then leave #arch.",
 				api.call("read", map[string]any{"mentions_only": true}))
@@ -167,6 +178,45 @@ func TestLastAgentLeavesAtOnce(t *testing.T) {
 			assert.Equal(t, "Lead: @api | Goal: ship the migration", channel.Messages[0].Text)
 			require.NotNil(t, channel.Messages[2].Departure)
 			assert.Equal(t, "completed", channel.Messages[2].Departure.State)
+		})
+	}
+}
+
+// TestViewNamesTheLeadThatWaitsForATeammate covers the view's lead_with_team,
+// which the dashboard reads before anyone is asked: the agent the pin
+// identifies as the channel's lead, and only while another agent is there to
+// take over, by the rule the leave refusal applies.
+func TestViewNamesTheLeadThatWaitsForATeammate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		members []string
+		pin     string
+		want    string
+	}{
+		{name: "a lead with a teammate", members: []string{"nora", "eli"}, pin: "Lead: @nora | Ship orders.", want: "nora"},
+		{name: "the only agent", members: []string{"nora"}, pin: "Lead: @nora | Ship orders."},
+		{name: "handles that differ only in case", members: []string{"nora", "Nora"}, pin: "Lead: @nora | Ship orders."},
+		{name: "a pin that spells the lead differently", members: []string{"nora", "eli"}, pin: "Lead: @Nora | Ship orders."},
+		{name: "a pin without a lead", members: []string{"nora", "eli"}, pin: "Goal: ship orders."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCluster(t, 1, nil)
+			const swarm = "lead-with-team"
+			var first *emulatedAgent
+			for _, handle := range tc.members {
+				a := c.newAgent(0, swarm, handle)
+				a.call("join", map[string]any{"channels": []string{"#shipping"}})
+				first = cmp.Or(first, a)
+			}
+			first.call("send", map[string]any{"to": "#shipping", "text": tc.pin, "pin": true})
+			doc, _ := getView(t, c.replicas[0].httpServer.URL, swarm, "", 0, http.StatusOK)
+			got := viewChannelNamed(t, doc, "#shipping").LeadWithTeam
+			if tc.want == "" {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, *got)
 		})
 	}
 }
@@ -380,7 +430,7 @@ func TestInterruptedDepartureRequestKeepsOneReplyTarget(t *testing.T) {
 		requests := viewChannelNamed(t, doc, "#arch").Departures
 		require.Len(t, requests, 1)
 		assert.Equal(t, req.ID, requests[0].ID)
-		assert.True(t, requests[0].Reported)
+		assert.Equal(t, "leave", requests[0].WaitingFor)
 	})
 	t.Run("publishing the line fails", func(t *testing.T) {
 		c := newTestCluster(t, 1, nil)

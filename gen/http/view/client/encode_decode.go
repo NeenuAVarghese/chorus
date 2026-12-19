@@ -1371,10 +1371,11 @@ func unmarshalDepartedResponseBodyToViewDeparted(v *DepartedResponseBody) *view.
 // *view.Channel from a value of type *ChannelResponseBody.
 func unmarshalChannelResponseBodyToViewChannel(v *ChannelResponseBody) *view.Channel {
 	res := &view.Channel{
-		Name:      *v.Name,
-		Topic:     v.Topic,
-		HeadSeq:   *v.HeadSeq,
-		Undecoded: *v.Undecoded,
+		Name:         *v.Name,
+		Topic:        v.Topic,
+		HeadSeq:      *v.HeadSeq,
+		Undecoded:    *v.Undecoded,
+		LeadWithTeam: v.LeadWithTeam,
 	}
 	if v.Pin != nil {
 		res.Pin = unmarshalPinResponseBodyToViewPin(v.Pin)
@@ -1498,7 +1499,7 @@ func unmarshalDepartureRequestResponseBodyToViewDepartureRequest(v *DepartureReq
 		By:            *v.By,
 		RequestedUnix: *v.RequestedUnix,
 		Seq:           *v.Seq,
-		Reported:      *v.Reported,
+		WaitingFor:    *v.WaitingFor,
 	}
 
 	return res

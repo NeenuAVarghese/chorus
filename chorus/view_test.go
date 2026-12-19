@@ -84,6 +84,9 @@ type (
 		// Departures lists the pending requests that an agent leave the
 		// channel, sorted by handle.
 		Departures []viewDepartureRequest `json:"departures"`
+		// LeadWithTeam is the identified lead when another agent is in the
+		// channel.
+		LeadWithTeam *string `json:"lead_with_team"`
 		// Undecoded counts the stored entries that are missing from
 		// Messages because they could not be decoded.
 		Undecoded int `json:"undecoded"`
@@ -114,8 +117,10 @@ type (
 		By            string `json:"by"`
 		RequestedUnix int64  `json:"requested_unix"`
 		// Seq is the channel line that asks the agent.
-		Seq      int  `json:"seq"`
-		Reported bool `json:"reported"`
+		Seq int `json:"seq"`
+		// WaitingFor is what the agent's leave still waits for: "report",
+		// "new_lead" or "leave".
+		WaitingFor string `json:"waiting_for"`
 	}
 
 	// viewDepartureMark mirrors the departure field of a view message: which

@@ -957,10 +957,11 @@ func marshalViewDepartedToDepartedResponseBody(v *view.Departed) *DepartedRespon
 // *ChannelResponseBody from a value of type *view.Channel.
 func marshalViewChannelToChannelResponseBody(v *view.Channel) *ChannelResponseBody {
 	res := &ChannelResponseBody{
-		Name:      v.Name,
-		Topic:     v.Topic,
-		HeadSeq:   v.HeadSeq,
-		Undecoded: v.Undecoded,
+		Name:         v.Name,
+		Topic:        v.Topic,
+		HeadSeq:      v.HeadSeq,
+		Undecoded:    v.Undecoded,
+		LeadWithTeam: v.LeadWithTeam,
 	}
 	if v.Pin != nil {
 		res.Pin = marshalViewPinToPinResponseBody(v.Pin)
@@ -1098,7 +1099,7 @@ func marshalViewDepartureRequestToDepartureRequestResponseBody(v *view.Departure
 		By:            v.By,
 		RequestedUnix: v.RequestedUnix,
 		Seq:           v.Seq,
-		Reported:      v.Reported,
+		WaitingFor:    v.WaitingFor,
 	}
 
 	return res
