@@ -220,7 +220,7 @@ func TestSetupInstallsHerdrLauncher(t *testing.T) {
 					return
 				}
 				assert.Equal(t, mod, installedDir)
-				for _, name := range []string{"mod.json", "main.js", "launch.py", "team_cli.py"} {
+				for _, name := range []string{"mod.json", "main.js", "launch.py", "team_cli.py", "add_agent.py"} {
 					target := filepath.Join(mod, name)
 					want, err := skills.HerdrLauncher.ReadFile("herdr/chorus-launcher/" + name)
 					require.NoError(t, err)
@@ -328,6 +328,52 @@ func TestRunSetupInstallsHerdrOnlyGlobally(t *testing.T) {
 				assert.NotContains(t, out.String(), "Installed Chorus launcher")
 				assert.NoDirExists(t, filepath.Join(herdrHome, "mods"))
 			}
+		})
+	}
+}
+
+// TestProjectClaudeSetupKeepsExplicitConnections covers a fresh local
+// registration, a fresh remote registration, and an existing explicit entry.
+func TestProjectClaudeSetupKeepsExplicitConnections(t *testing.T) {
+	const local = "http://localhost:9440/mcp"
+	const remote = "https://mcp.example.com/mcp"
+	for _, tc := range []struct {
+		name, endpoint, before, expected string
+	}{
+		{
+			name: "new local", endpoint: local,
+			expected: `{"mcpServers":{"chorus":{"type":"http","url":"http://localhost:9440/mcp","headers":{"Chorus-Terminal":"${HC_TERMINAL_ID:-}"}}}}`,
+		},
+		{
+			name: "new remote", endpoint: remote,
+			expected: `{"mcpServers":{"chorus":{"type":"http","url":"https://mcp.example.com/mcp"}}}`,
+		},
+		{
+			name: "explicit remote with custom auth", endpoint: local,
+			before: `{"mcpServers":{"chorus":{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer ${EXAMPLE_TOKEN}","Chorus-Terminal":"custom"}}}}`,
+		},
+		{
+			name: "explicit local without a terminal claim", endpoint: local,
+			before: `{"mcpServers":{"chorus":{"type":"http","url":"http://localhost:9550/mcp"}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, home := t.TempDir(), t.TempDir()
+			path := filepath.Join(project, ".mcp.json")
+			if tc.before != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.before), 0o600))
+			}
+			updated, err := setupMCPConfigs(project, home, tc.endpoint, false)
+			require.NoError(t, err)
+			disk, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if tc.before != "" {
+				assert.Equal(t, tc.before, string(disk))
+				assert.NotContains(t, updated, path)
+				return
+			}
+			assert.JSONEq(t, tc.expected, string(disk))
+			assert.Contains(t, updated, path)
 		})
 	}
 }
@@ -550,7 +596,7 @@ func TestMergeJSONMCPConfigFile(t *testing.T) {
 			if entry == nil {
 				entry = map[string]any{"type": "http", "url": url}
 			}
-			err := mergeJSONMCPConfigFile(jsonMCPTarget{
+			_, err := mergeJSONMCPConfigFile(jsonMCPTarget{
 				path:       path,
 				serversKey: tc.serversKey,
 				entry:      entry,

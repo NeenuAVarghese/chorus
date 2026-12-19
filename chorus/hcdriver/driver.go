@@ -31,6 +31,8 @@ type (
 	Terminal struct {
 		// Address identifies the local terminal in Herdr.
 		Address string `json:"address"`
+		// CWD is the directory the terminal was started in.
+		CWD string `json:"cwd"`
 		// State says whether this terminal is live or finished.
 		State string `json:"state"`
 		// PID is absent while a kept terminal has no running program.

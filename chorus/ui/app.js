@@ -3165,6 +3165,11 @@
     catchUp?.update();
     const kind = document.getElementById("conversation-kind");
     const selected = state.selectedTarget;
+    const launchChannel = selected?.kind === "channel" && state.view?.agent_launch_available &&
+      state.view.swarm === state.activeSwarm &&
+      state.view?.channels?.some(channel => channel.name === selected.name && !channel.draft)
+      ? selected.name : null;
+    window.ChorusAgentLaunch?.render(state.activeSwarm, launchChannel);
     const chipShowsScope = hasMultiConversationScope() && ["channel", "dm"].includes(selected?.kind);
     kind.hidden = !state.view || chipShowsScope || !["channel", "dm"].includes(selected?.kind) || Boolean(state.planOpen);
     if (!kind.hidden) {

@@ -180,7 +180,7 @@ func (s *swarmHandle) wakePosition(
 			return nil, nil
 		}
 	}
-	events, err := s.snapshotTarget(ctx, target)
+	events, _, err := s.snapshotTarget(ctx, target)
 	if err != nil {
 		return nil, err
 	}

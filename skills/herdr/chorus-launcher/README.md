@@ -40,6 +40,28 @@ excludes a new row; **Add agent** adds another pane, including another copy of
 the same client. **Add all installed** fills in installed apps that have no row
 without discarding your choices.
 
+## Add an agent from a channel
+
+Open a channel in the local Chorus dashboard and click **Add agent**. If the
+channel has teammates in several Herdr checkouts, choose the one the new
+agent should use. The Herdr chooser shows the channel and checkout while you
+select the client, model, and thinking level.
+Dashboard launches offer Codex, Claude Code, and Cursor when their enabled
+Chorus connection uses this local server and can identify the new Herdr
+terminal. Add agent keeps the client's authentication and settings. For
+other clients or configurations, start a terminal from Herdr and join the
+channel using the Chorus skill.
+
+Click **Start agent in Herdr** to open one terminal in the selected team tab.
+The new agent joins that channel and sends an availability message there.
+The Chorus roster updates when the agent joins. If it needs setup or sign-in,
+open the new terminal to see what the client needs.
+
+If the channel closed or the team changed, reopen **Add agent** from the
+current channel.
+If Herdr could not confirm a start, check the team tab for the new terminal
+before trying again.
+
 ## Models and thinking levels
 
 The launcher checks options from the selected project directory using a login,

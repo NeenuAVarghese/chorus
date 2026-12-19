@@ -1,7 +1,7 @@
 // Choose one team row per pane; Herdr's terminal labels own existing sessions.
 import { View, div } from "gpui-kit";
 import { Button, Checkbox, Input, InputState, Popup, Select, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list, Scrollbar } from "gpui-base";
-import { appHome, closeOverlay, exec, focused, knownAgents, notify, props, setShared, shared, spaces, theme } from "herdr";
+import { appHome, closeOverlay, exec, focused, knownAgents, notify, props, run, setShared, shared, spaces, theme } from "herdr";
 
 // The default channel and swarm must both accept the chosen name.
 const SWARM = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
@@ -38,16 +38,18 @@ const THINKING_NAMES = {
 
 export default class ChorusLauncher extends View {
   // Capture the project before discovery or selecting another tab can change focus.
-  init(_props, cx) {
-    const target = focused();
+  init(viewProps, cx) {
+    this.addContext = viewProps?.chorus_add_agent ?? null;
+    const target = this.addContext ?? focused();
     this.space = spaces().find(s => s.id === target?.space);
-    this.folder = target?.cwd;
+    this.folder = this.addContext?.root ?? target?.cwd;
     this.agents = [];
     this.rows = [];
     this.ordinal = 0;
     this.root = "";
     this.rosterMode = false;
     this.error = "";
+    this.peerSetup = "";
     this.busy = false;
     this.loading = true;
     this.update = null;
@@ -65,6 +67,10 @@ export default class ChorusLauncher extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.buttons = Object.fromEntries(["add", "all", "yolo-all", "reload", "close", "start", "update"].map(key => [key, cx.focus_handle()]));
+    if (this.addContext) {
+      cx.spawn(async cx => this.loadPeerChooser(cx));
+      return;
+    }
     cx.spawn(async cx => {
       try {
         if (!this.space || !this.folder) throw new Error("Focus a terminal in your project, then open Start Chorus again.");
@@ -99,6 +105,58 @@ export default class ChorusLauncher extends View {
       cx.notify();
       // Each client supplies its own catalog; a failed lookup leaves an explicit notice.
       await Promise.all(this.agents.map(agent => this.loadModels(agent, cx)));
+    });
+  }
+
+  // Load one draft agent for an explicit channel, never from the focused pane.
+  async loadPeerChooser(cx) {
+    this.root = this.addContext.root;
+    this.swarm = this.addContext.swarm;
+    try {
+      const agents = (await knownAgents()).filter(agent => agent.installed);
+      const result = await this.helper("add-agent-inspect", {
+        target: this.addContext, agents: agents.map(({ key, name, run }) => ({ key, name, run })),
+      });
+      this.agents = agents.filter(agent => result.eligible.includes(agent.key));
+      if (result.blocked.length) {
+        this.peerSetup = `Connect ${result.blocked.join(", ")} to this local Chorus server, then reopen Add agent. For a new connection, run chorus setup --global.`;
+      }
+      if (!this.agents.length) {
+        if (!this.peerSetup) {
+          throw new Error("Install Codex, Claude Code, or Cursor from Herdr’s New Agent menu, then reopen Add agent.");
+        }
+      } else {
+        this.session = this.addContext.attempt;
+        this.rows = [this.newRow(this.agents[0].key, cx)];
+      }
+    } catch (error) {
+      this.error = String(error.message ?? error);
+    }
+    this.loading = false;
+    cx.notify();
+    await Promise.all(this.agents.map(agent => this.loadModels(agent, cx)));
+  }
+
+  // Commit the one visible draft using the exact destination the person checked.
+  startPeer(cx) {
+    if (!this.ready()) return;
+    this.busy = true;
+    this.error = "";
+    const [row] = this.rows;
+    const agent = this.agents.find(agent => agent.key === row.key);
+    const launch = this.helper("add-agent", {
+      target: this.addContext,
+      agent: { key: agent.key, name: agent.name, run: agent.run,
+        model: row.model, thinking: row.thinking ?? null, yolo: row.yolo },
+    });
+    cx.spawn(async cx => {
+      try {
+        this.peer = await launch;
+      } catch (error) {
+        this.error = String(error.message ?? error);
+      }
+      this.busy = false;
+      cx.notify();
     });
   }
 
@@ -226,7 +284,7 @@ export default class ChorusLauncher extends View {
 
   // Persist only explicit user choices so failed or in-flight discovery never overwrites defaults.
   saveRepo() {
-    if (!this.root) return;
+    if (!this.root || this.addContext) return;
     if (this.rosterMode) {
       const existing = shared(`${REPO_PREFIX}${this.root}`) ?? {};
       const roles = { ...(existing.roles ?? {}) };
@@ -400,6 +458,10 @@ export default class ChorusLauncher extends View {
 
   // Start only new rows; existing rows are references rather than copied settings.
   start(cx) {
+    if (this.addContext) {
+      this.startPeer(cx);
+      return;
+    }
     if (!this.ready()) return;
     this.busy = true;
     this.error = "";
@@ -468,7 +530,8 @@ export default class ChorusLauncher extends View {
 
   // Empty or incomplete custom model IDs and unverified options cannot silently launch.
   ready() {
-    return !this.loading && !this.busy && Boolean(this.root) && SWARM.test(this.swarm) && this.rows.length > 0 && !this.blockingReason();
+    const hasTeam = this.addContext ? !this.peer : SWARM.test(this.swarm);
+    return !this.loading && !this.busy && Boolean(this.root) && hasTeam && this.rows.length > 0 && !this.blockingReason();
   }
 
   // Native buttons provide keyboard activation, disabled semantics and visible focus.
@@ -603,7 +666,7 @@ export default class ChorusLauncher extends View {
                 }
                 this.saveRepo();
               }, editable && thinking.enabled)))
-        .when(!row.terminal && !this.rosterMode, el => el.child(this.button(`${row.id}-remove`, "Remove", row.remove, cx => {
+        .when(!row.terminal && !this.rosterMode && !this.addContext, el => el.child(this.button(`${row.id}-remove`, "Remove", row.remove, cx => {
           this.rows = this.rows.filter(item => item.id !== row.id);
           this.picker = null;
           this.saveRepo();
@@ -627,8 +690,31 @@ export default class ChorusLauncher extends View {
       }, !this.busy && !agent.loading)));
   }
 
+  // Show the selected channel and checkout throughout the native confirmation.
+  renderPeerChooser(cx) {
+    const t = theme();
+    const reason = !this.loading && !this.busy && !this.error && this.rows.length ? this.blockingReason() : "";
+    return v_flex().id("chorus-add-peer").size_full().p(22).gap(14).bg(t.popover).text_color(t.foreground).track_focus(this.handle)
+      .child(div().text_size(20).font_semibold().child(`Add agent to ${this.addContext.channel}`))
+      .child(div().text_size(13).child(`${this.swarm} · ${this.space?.name ?? this.addContext.space}`))
+      .child(div().text_size(13).text_color(t.muted).child(this.root))
+      .when(this.loading, el => el.child(div().child("Checking this channel and checkout…")))
+      .when(!this.peer, el => el.children(this.rows.map((row, index) => this.renderRow(row, index))))
+      .when(!this.peer && Boolean(this.peerSetup), el => el.child(div().text_size(13).text_color(t.muted).child(this.peerSetup)))
+      .when(Boolean(this.error), el => el.child(div().text_size(13).text_color(t.blocked).child(this.error)))
+      .when(Boolean(reason), el => el.child(div().text_size(13).text_color(t.muted).child(reason)))
+      .when(Boolean(this.peer), el => el.child(div().text_size(13).child(
+        `The terminal is open. Chorus will show @${this.peer.handle} when it joins ${this.addContext.channel}.`)))
+      .child(h_flex().gap(8)
+        .when(!this.peer, el => el.child(this.button("chorus-start-peer", this.busy ? "Starting agent…" : "Start agent in Herdr",
+          this.buttons.start, cx => this.startPeer(cx), this.ready(), true)))
+        .when(Boolean(this.peer), el => el.child(this.button("chorus-open-team", "Open team in Herdr",
+          this.buttons.start, () => run("tab.select", { id: this.addContext.tab }), true, true))));
+  }
+
   // Keep project and action fixed while the editable team list scrolls.
   render(cx) {
+    if (this.addContext) return this.renderPeerChooser(cx);
     const t = theme();
     const pending = this.rows.filter(row => !row.terminal);
     const supported = pending.filter(row => (!row.hasConnections || CONNECTION_CLIENTS.has(row.key)) && (row.yolo || this.agents.find(agent => agent.key === row.key)?.details?.yolo_flag));

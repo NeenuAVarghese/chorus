@@ -81,6 +81,259 @@ paths:
                 - view
             x-goa-streaming-payload:
                 $ref: '#/components/schemas/ObserveTerminalStreamingBody'
+    /swarms/{swarm}/channels/{channel}/agent-chooser:
+        post:
+            tags:
+                - view
+            summary: open_agent_chooser view
+            description: Open the local Herdr chooser for a subscribed team's checkout. Herdr starts an agent only after the person confirms its settings.
+            operationId: view#open_agent_chooser
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the channel.
+                  required: true
+                  schema:
+                    type: string
+                    description: Swarm containing the channel.
+                    example: I
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                  example: I
+                - name: channel
+                  in: path
+                  description: Existing channel name without its leading number sign.
+                  required: true
+                  schema:
+                    type: string
+                    description: Existing channel name without its leading number sign.
+                    example: j1H
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                  example: j1H
+            requestBody:
+                description: Request body for open_agent_chooser.
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/OpenAgentChooserRequestBody'
+                        example:
+                            generation: "4"
+                            team: 14256b778a993b72dd85b66e55a6f0e51bb372b754bee1a27ca916542c7edb0f
+            responses:
+                "204":
+                    description: No Content response.
+                "404":
+                    description: 'not_found: The channel is no longer available.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: not_found
+                                temporary: false
+                                timeout: false
+                "409":
+                    description: 'conflict: The channel or selected local Herdr team changed after Add agent opened.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: conflict
+                                temporary: false
+                                timeout: false
+                "503":
+                    description: 'unavailable: The local chooser could not open.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: unavailable
+                                temporary: false
+                                timeout: false
+    /swarms/{swarm}/channels/{channel}/herdr-teams:
+        get:
+            tags:
+                - view
+            summary: herdr_teams view
+            description: List the local Herdr teams that can add an agent to the selected channel. An empty list means the person must first open a subscribed team in Herdr.
+            operationId: view#herdr_teams
+            parameters:
+                - name: generation
+                  in: query
+                  description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                  allowEmptyValue: true
+                  schema:
+                    type: string
+                    description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                    example: "3"
+                    pattern: ^[1-9][0-9]*$
+                  example: "3"
+                - name: swarm
+                  in: path
+                  description: Swarm containing the channel.
+                  required: true
+                  schema:
+                    type: string
+                    description: Swarm containing the channel.
+                    example: zD
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                  example: zD
+                - name: channel
+                  in: path
+                  description: Existing channel name without its leading number sign.
+                  required: true
+                  schema:
+                    type: string
+                    description: Existing channel name without its leading number sign.
+                    example: m
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                  example: m
+            responses:
+                "200":
+                    description: OK response.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/HerdrTeamsResponseBody'
+                            example:
+                                generation: "185"
+                                teams:
+                                    - folder: Numquam facere ducimus laboriosam.
+                                      id: Iure assumenda fuga.
+                                      space: Eos rerum expedita nulla distinctio officiis.
+                                    - folder: Numquam facere ducimus laboriosam.
+                                      id: Iure assumenda fuga.
+                                      space: Eos rerum expedita nulla distinctio officiis.
+                "404":
+                    description: 'not_found: The channel is no longer available.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: not_found
+                                temporary: false
+                                timeout: false
+                "409":
+                    description: 'conflict: The channel changed after the person opened Add agent.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: conflict
+                                temporary: false
+                                timeout: false
+                "503":
+                    description: 'unavailable: The local chooser is unavailable or Herdr could not report its current teams.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: unavailable
+                                temporary: false
+                                timeout: false
+    /swarms/{swarm}/channels/{channel}/prepare-agent-join:
+        post:
+            tags:
+                - view
+            summary: prepare_agent_join view
+            description: Record the channel selected in Herdr before starting its new agent. Chorus verifies the new local terminal, then uses this channel for the agent's first join. The agent is listed only after it declares its model and joins.
+            operationId: view#prepare_agent_join
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the channel.
+                  required: true
+                  schema:
+                    type: string
+                    description: Swarm containing the channel.
+                    example: Vy
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                  example: Vy
+                - name: channel
+                  in: path
+                  description: Existing channel name without its leading number sign.
+                  required: true
+                  schema:
+                    type: string
+                    description: Existing channel name without its leading number sign.
+                    example: wHw
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                  example: wHw
+            requestBody:
+                description: Request body for prepare_agent_join.
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/PrepareAgentJoinRequestBody'
+                        example:
+                            agent: 2Sp
+                            generation: "48"
+            responses:
+                "204":
+                    description: No Content response.
+                "404":
+                    description: 'not_found: The channel is no longer available.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: not_found
+                                temporary: false
+                                timeout: false
+                "409":
+                    description: 'conflict: The channel changed or this terminal cannot prepare the requested agent''s first join.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: conflict
+                                temporary: false
+                                timeout: false
+                "503":
+                    description: 'unavailable: Chorus could not verify the launcher or the terminal.'
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            example:
+                                fault: false
+                                id: 123abc
+                                message: parameter 'p' must be an integer
+                                name: unavailable
+                                temporary: false
+                                timeout: false
     /swarms/{swarm}/departures:
         post:
             tags:
@@ -487,6 +740,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/SwarmView'
                             example:
+                                agent_launch_available: true
                                 agents:
                                     - channels:
                                         - '#arch'
@@ -2240,7 +2494,7 @@ components:
                 fault:
                     type: boolean
                     description: Is the error a server-side fault?
-                    example: true
+                    example: false
                 id:
                     type: string
                     description: ID is a unique identifier for this particular occurrence of the problem.
@@ -2260,15 +2514,15 @@ components:
                 timeout:
                     type: boolean
                     description: Is the error a timeout?
-                    example: true
+                    example: false
             description: Error response result type
             example:
-                fault: true
+                fault: false
                 id: 123abc
                 message: parameter 'p' must be an integer
                 name: bad_request
                 temporary: false
-                timeout: true
+                timeout: false
             required:
                 - name
                 - id
@@ -2281,6 +2535,62 @@ components:
             description: Base64-encoded terminal bytes.
             example: Q3VtIGVsaWdlbmRpLg==
             format: binary
+        HerdrTeam:
+            type: object
+            properties:
+                folder:
+                    type: string
+                    description: Local checkout the new agent will use.
+                    example: Numquam facere ducimus laboriosam.
+                id:
+                    type: string
+                    description: Identifier of this verified Herdr team and checkout.
+                    example: Iure assumenda fuga.
+                space:
+                    type: string
+                    description: Name of the team's Herdr space.
+                    example: Eos rerum expedita nulla distinctio officiis.
+            description: A local Herdr team with a verified terminal subscribed to the selected channel.
+            example:
+                folder: Numquam facere ducimus laboriosam.
+                id: Iure assumenda fuga.
+                space: Eos rerum expedita nulla distinctio officiis.
+            required:
+                - id
+                - space
+                - folder
+        HerdrTeamsResponseBody:
+            type: object
+            properties:
+                generation:
+                    type: string
+                    description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                    example: "185"
+                    pattern: ^[1-9][0-9]*$
+                teams:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/HerdrTeam'
+                    description: Verified local teams containing a subscribed agent.
+                    example:
+                        - folder: Numquam facere ducimus laboriosam.
+                          id: Iure assumenda fuga.
+                          space: Eos rerum expedita nulla distinctio officiis.
+                        - folder: Numquam facere ducimus laboriosam.
+                          id: Iure assumenda fuga.
+                          space: Eos rerum expedita nulla distinctio officiis.
+            example:
+                generation: "185"
+                teams:
+                    - folder: Numquam facere ducimus laboriosam.
+                      id: Iure assumenda fuga.
+                      space: Eos rerum expedita nulla distinctio officiis.
+                    - folder: Numquam facere ducimus laboriosam.
+                      id: Iure assumenda fuga.
+                      space: Eos rerum expedita nulla distinctio officiis.
+            required:
+                - teams
+                - generation
         Inbox:
             type: object
             properties:
@@ -2557,6 +2867,26 @@ components:
                 - anchor
         ObserveTerminalStreamingBody:
             $ref: '#/components/schemas/TerminalCredit'
+        OpenAgentChooserRequestBody:
+            type: object
+            properties:
+                generation:
+                    type: string
+                    description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                    example: "4"
+                    pattern: ^[1-9][0-9]*$
+                team:
+                    type: string
+                    description: Identifier of the Herdr team and checkout the person selected.
+                    example: 14256b778a993b72dd85b66e55a6f0e51bb372b754bee1a27ca916542c7edb0f
+                    pattern: ^[a-f0-9]{64}$
+            description: Request body for open_agent_chooser.
+            example:
+                generation: "4"
+                team: 14256b778a993b72dd85b66e55a6f0e51bb372b754bee1a27ca916542c7edb0f
+            required:
+                - team
+                - generation
         OutcomeDelivery:
             type: object
             properties:
@@ -2762,6 +3092,26 @@ components:
             required:
                 - target
                 - message
+        PrepareAgentJoinRequestBody:
+            type: object
+            properties:
+                agent:
+                    type: string
+                    description: Handle assigned to the new terminal by the local launcher.
+                    example: 2Sp
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                generation:
+                    type: string
+                    description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                    example: "48"
+                    pattern: ^[1-9][0-9]*$
+            description: Request body for prepare_agent_join.
+            example:
+                agent: 2Sp
+                generation: "48"
+            required:
+                - agent
+                - generation
         RequestDepartureRequestBody:
             type: object
             properties:
@@ -2924,6 +3274,10 @@ components:
         SwarmView:
             type: object
             properties:
+                agent_launch_available:
+                    type: boolean
+                    description: True when this local dashboard can open the Herdr agent chooser. Read the channel's teams when the person chooses Add agent.
+                    example: true
                 agents:
                     type: array
                     items:
@@ -3603,6 +3957,7 @@ components:
                     example: chorus
             description: Read-only snapshot of one swarm.
             example:
+                agent_launch_available: true
                 agents:
                     - channels:
                         - '#arch'

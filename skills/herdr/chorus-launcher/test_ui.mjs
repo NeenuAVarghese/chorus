@@ -66,7 +66,7 @@ function catalogFor(key) {
 }
 
 // Native rendering is checked by Herdr; this host records interactive callbacks.
-function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0, 2), root = '/project', sharedStore = {}, commandResult } = {}) {
+function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0, 2), root = '/project', sharedStore = {}, commandResult, addContext, blockedClients = [] } = {}) {
   const controls = new Map();
   const focus = [];
   const scrolls = [];
@@ -125,7 +125,16 @@ function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0,
       return { rows: saved, session: 'session', tab: saved.length ? 'tab' : null, swarm: saved.length ? 'project' : null };
     }
     if (action === 'models') return { ...catalogFor(request.key), yolo_effect: `Discovered permission effect for ${request.key}.` };
+    if (action === 'add-agent-inspect') {
+      assert.equal(request.target, addContext);
+      const supported = request.agents.filter(agent => ['claude', 'codex', 'cursor'].includes(agent.key));
+      return {
+        eligible: supported.filter(agent => !blockedClients.includes(agent.key)).map(agent => agent.key),
+        blocked: supported.filter(agent => blockedClients.includes(agent.key)).map(agent => agent.name),
+      };
+    }
     launches.push(JSON.parse(JSON.stringify(request)));
+    if (action === 'add-agent') return { terminal: 't3', handle: 'peer-example' };
     let created = 0;
     for (const row of request.agents) {
       if (saved.some(old => old.id === row.id && old.terminal)) continue;
@@ -139,7 +148,7 @@ function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0,
     }
     return { created, reused: request.agents.length - created };
   };
-  view.init({}, cx);
+  view.init(addContext ? { chorus_add_agent: addContext } : {}, cx);
   return { view, cx, controls, launches, focus, scrolls, closed, notices, sharedStore, execCalls, texts,
     get inspects() { return inspects; },
     async settle() { while (tasks.length) await tasks.shift(); },
@@ -147,6 +156,47 @@ function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0,
     render() { texts.length = 0; view.render(cx); },
     click(id, event = 'on_click', value = {}) { controls.get(id)[event][0](value, cx); } };
 }
+
+test('opens one native agent choice for the captured project and channel', async () => {
+  const target = { space: 'sp2', root: '/choosers/payments', swarm: 'payments', channel: '#reports', attempt: 'attempt' };
+  const h = harness({ addContext: target, agents: DEFAULT_AGENTS });
+  await h.settle();
+  h.render();
+  assert.equal(h.view.rows.length, 1);
+  assert.deepEqual(Array.from(h.view.agents, agent => agent.key), ['claude', 'codex', 'cursor']);
+  assert.ok(h.texts.includes('Add agent to #reports'));
+  assert.ok(h.texts.includes('/choosers/payments'));
+  assert.equal(h.execCalls.length, 0, 'the focused folder and update settings are not consulted');
+  h.click('chorus-start-peer');
+  h.click('chorus-start-peer');
+  await h.settle();
+  assert.equal(h.launches.length, 1);
+  assert.deepEqual(h.launches[0].target, target);
+  assert.equal(h.launches[0].agent.yolo, false);
+  assert.deepEqual(h.sharedStore, {}, 'the channel chooser does not rewrite team settings');
+  h.render();
+  assert.match(h.texts.join(' '), /when it joins #reports/);
+});
+
+test('a client without a supported local connection cannot start from Add agent', async () => {
+  const target = { space: 'sp2', root: '/example', swarm: 'work', channel: '#reports', attempt: 'attempt' };
+  const h = harness({ addContext: target, agents: [{ key: 'unknown', name: 'Other client', installed: true, run: ['agent'] }] });
+  await h.settle();
+  h.render();
+  assert.equal(h.view.ready(), false);
+  assert.match(h.texts.join(' '), /Install Codex, Claude Code, or Cursor/);
+  assert.deepEqual(h.launches, []);
+});
+
+test('a supported client with incompatible setup has a recovery without hiding other choices', async () => {
+  const target = { space: 'sp2', root: '/example', swarm: 'work', channel: '#reports', attempt: 'attempt' };
+  const h = harness({ addContext: target, blockedClients: ['claude'] });
+  await h.settle();
+  h.render();
+  assert.deepEqual(Array.from(h.view.agents, agent => agent.key), ['codex']);
+  assert.match(h.texts.join(' '), /Connect Claude Code to this local Chorus server/);
+  assert.deepEqual(h.launches, []);
+});
 
 for (const notice of ['Update available: chorus v0.9.0 -> v0.10.0 (https://github.com/goadesign/chorus/releases/tag/v0.10.0)', 'Restart needed: chorus binary is v0.10.0, running server is v0.9.0']) {
   test(`${notice.split(':')[0]} requires a click and preserves existing conversations and launch choices`, async () => {

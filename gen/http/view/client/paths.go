@@ -9,6 +9,21 @@ package client
 
 import "fmt"
 
+// HerdrTeamsViewPath returns the URL path to the view service herdr_teams HTTP endpoint.
+func HerdrTeamsViewPath(swarm string, channel string) string {
+	return fmt.Sprintf("/swarms/%v/channels/%v/herdr-teams", swarm, channel)
+}
+
+// OpenAgentChooserViewPath returns the URL path to the view service open_agent_chooser HTTP endpoint.
+func OpenAgentChooserViewPath(swarm string, channel string) string {
+	return fmt.Sprintf("/swarms/%v/channels/%v/agent-chooser", swarm, channel)
+}
+
+// PrepareAgentJoinViewPath returns the URL path to the view service prepare_agent_join HTTP endpoint.
+func PrepareAgentJoinViewPath(swarm string, channel string) string {
+	return fmt.Sprintf("/swarms/%v/channels/%v/prepare-agent-join", swarm, channel)
+}
+
 // SwarmsViewPath returns the URL path to the view service swarms HTTP endpoint.
 func SwarmsViewPath() string {
 	return "/swarms"

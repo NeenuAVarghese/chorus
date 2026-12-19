@@ -11,6 +11,8 @@ const markedSource = await readFile(new URL('./ui/marked.umd.js', import.meta.ur
 const streamSource = await readFile(new URL('./ui/stream.js', import.meta.url), 'utf8');
 const catchUpSource = await readFile(new URL('./ui/catch-up.js', import.meta.url), 'utf8');
 const appSource = await readFile(new URL('./ui/app.js', import.meta.url), 'utf8');
+const agentLaunchSource = await readFile(new URL('./ui/agent-launch.js', import.meta.url), 'utf8');
+const workspaceHTML = await readFile(new URL('./ui/index.html', import.meta.url), 'utf8');
 
 // classSet simulates DOMTokenList for classList checks.
 function classSet(initial = '') {
@@ -111,7 +113,7 @@ function unseenCounter(source, oldest, count, peer) {
 
 // createWorkspaceHarness boots marked.umd.js, stream.js, and app.js inside an
 // isolated vm context with deterministic fetch/long-poll control.
-function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], viewsBySwarm = null, handle = '', hash = '', conflictSender = '', reducedMotion = false, initialStorage = [], draftStorage = new Map(), now = null, paintFrames = false } = {}) {
+function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], viewsBySwarm = null, handle = '', hash = '', conflictSender = '', reducedMotion = false, initialStorage = [], draftStorage = new Map(), now = null, paintFrames = false, agentLaunchFetch } = {}) {
   let currentView = initialView;
   let currentEtag = '"v1"';
   const posted = [];
@@ -373,6 +375,9 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
       this.dispatchSync('focusout', { target: this, relatedTarget: null, bubbles: true });
     }
     select() {}
+    showModal() { this.open = true; }
+    show() { this.open = true; }
+    close() { this.open = false; }
     scrollIntoView(options = {}) {
       scrolledIntoView.push({ key: this.dataset?.messageKey || '', behavior: options.behavior || '' });
     }
@@ -452,6 +457,10 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     makeId('div', 'send-failures'),
     composerDock,
   );
+  if (agentLaunchFetch) {
+    assert.match(workspaceHTML, /<button\b[^>]*\bid="add-channel-agent"[^>]*\bhidden\b/);
+    stageColumn.append(makeId('button', 'add-channel-agent', { hidden: true }));
+  }
   const sendtoPopover = makeId('div', 'sendto-popover', { hidden: true });
   sendtoPopover.append(
     makeId('input', 'sendto-filter'),
@@ -484,6 +493,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
 
   const documentListeners = new Map();
   const document = {
+    body: root,
     readyState: 'complete',
     visibilityState: 'visible',
     title: 'Chorus',
@@ -588,6 +598,9 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   }
 
   async function fetch(url, opts = {}) {
+    if (agentLaunchFetch && /\/(?:herdr-teams|agent-chooser)$/.test(url)) {
+      return agentLaunchFetch(url, opts);
+    }
     if (url === '/swarms') {
       return { ok: true, status: 200, headers: new Map(), async json() { return { swarms }; } };
     }
@@ -733,6 +746,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   vm.runInNewContext(markedSource, context);
   vm.runInNewContext(streamSource, context);
   vm.runInNewContext(catchUpSource, context);
+  if (agentLaunchFetch) vm.runInNewContext(agentLaunchSource, context);
   vm.runInNewContext(appSource, context);
 
   const flush = async () => {
@@ -916,6 +930,71 @@ test('Catch me up sends only an explicit channel request and keeps drafts throug
   await failures[0].dispatch('click');
   assert.equal(state.selectedTarget.name, '#shipping');
   assert.equal(page.byId.get('send-failures').children.length, 0, 'opening the channel clears its entry');
+});
+
+test('Add agent opens a chooser for the channel being read and never posts to chat', async () => {
+  const channel = name => ({
+    name, head_seq: 1, positions: [],
+    messages: [{ seq: 1, sender: 'builder', text: 'Ready.', sent_at_ms: 1000 }],
+  });
+  const opened = [];
+  const reads = [];
+  const h = createWorkspaceHarness({
+    hash: '#swarm=work&target=%23reports',
+    swarms: ['work'],
+    initialView: {
+      swarm: 'work', agents: [], inboxes: [], agent_launch_available: true,
+      channels: [channel('#reports'), channel('#notes')],
+    },
+    agentLaunchFetch: async (url, opts) => {
+      if (opts.method === 'POST') {
+        opened.push([url, JSON.parse(opts.body)]);
+        return { ok: true, status: 204 };
+      }
+      reads.push(url);
+      if (reads.length === 1) return { ok: false, status: 503 };
+      return { ok: true, status: 200, json: async () => ({
+        generation: '7',
+        teams: [
+          { id: 'one', space: 'First checkout', folder: '/example/one' },
+          { id: 'two', space: 'Second checkout', folder: '/example/two' },
+        ],
+      }) };
+    },
+  });
+  await h.flush();
+  const button = h.byId.get('add-channel-agent');
+  assert.equal(button.hidden, false);
+  assert.deepEqual(reads, [], 'reading the channel does not contact Herdr');
+  await button.click();
+  await h.flush();
+  const dialog = h.document.body.querySelector('.agent-launch-dialog');
+  assert.match(nodeText(dialog), /Could not check local Herdr teams/);
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+  assert.deepEqual(opened, []);
+  const retry = dialog.querySelector('.agent-launch-retry');
+  assert.equal(retry.hidden, false);
+  assert.equal(retry.disabled, false);
+  await retry.click();
+  await h.flush();
+  assert.deepEqual(reads, Array(2).fill('/swarms/work/channels/reports/herdr-teams'));
+  assert.equal(dialog.open, true);
+  assert.match(nodeText(dialog), /Add agent to #reports/);
+  assert.equal(opened.length, 0, 'opening the team picker does not start a chooser');
+  await dialog.querySelectorAll('.agent-launch-target')[1].click();
+  assert.deepEqual(opened, [['/swarms/work/channels/reports/agent-chooser', { team: 'two', generation: '7' }]]);
+  assert.match(nodeText(dialog), /after it joins the channel/);
+  assert.equal(dialog.classList.contains('agent-launch-notice'), true, 'the notice leaves the conversation usable');
+  h.window.ChorusUI.actions.revealMessage('#notes', 1);
+  await h.flush();
+  assert.equal(dialog.open, false);
+  assert.equal(button.hidden, false);
+  assert.equal(reads.length, 2, 'navigating to another channel does not contact Herdr');
+  h.pushLiveView({ swarm: 'work', agents: [], inboxes: [], channels: [channel('#notes')] });
+  await h.flush();
+  assert.equal(button.hidden, true, 'an unsupported dashboard never offers the action');
+  assert.deepEqual(h.posted, []);
 });
 
 test('connection status announces transitions once and keeps retry ticks outside the live region', async () => {

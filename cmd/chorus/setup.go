@@ -64,6 +64,9 @@ type (
 		serversKey string
 		// entry is the JSON object written at serversKey["chorus"].
 		entry map[string]any
+		// keepExisting protects the checkout's explicit Claude connection
+		// when project setup installs its default connection.
+		keepExisting bool
 	}
 )
 
@@ -144,11 +147,19 @@ func setupMCPConfigs(cwd, homeDir, mcpURL string, global bool) ([]string, error)
 	httpEntry := func() map[string]any {
 		return map[string]any{"type": "http", "url": mcpURL}
 	}
+	claudeEntry := func() map[string]any {
+		entry := httpEntry()
+		if localMCPDestination(mcpURL) {
+			entry["headers"] = map[string]string{chorus.TerminalHeader: "${" + terminalIDEnv + ":-}"}
+		}
+		return entry
+	}
 	if !global {
 		jsonTargets = append(jsonTargets, jsonMCPTarget{
-			path:       filepath.Join(cwd, ".mcp.json"),
-			serversKey: "mcpServers",
-			entry:      httpEntry(),
+			path:         filepath.Join(cwd, ".mcp.json"),
+			serversKey:   "mcpServers",
+			entry:        claudeEntry(),
+			keepExisting: true,
 		})
 		if info, err := os.Stat(filepath.Join(cwd, ".vscode")); err == nil && info.IsDir() {
 			jsonTargets = append(jsonTargets, jsonMCPTarget{
@@ -218,14 +229,10 @@ func setupMCPConfigs(cwd, homeDir, mcpURL string, global bool) ([]string, error)
 			claudeConfig = filepath.Join(dir, ".claude.json")
 		}
 		if claudeInstalled(homeDir, claudeDir, claudeConfig) {
-			entry := httpEntry()
-			if localMCPDestination(mcpURL) {
-				entry["headers"] = map[string]string{chorus.TerminalHeader: "${" + terminalIDEnv + ":-}"}
-			}
 			jsonTargets = append(jsonTargets, jsonMCPTarget{
 				path:       claudeConfig,
 				serversKey: "mcpServers",
-				entry:      entry,
+				entry:      claudeEntry(),
 			})
 			skillTargets = append(skillTargets, filepath.Join(claudeDir, "skills", "chorus", "SKILL.md"))
 		}
@@ -266,10 +273,13 @@ func setupMCPConfigs(cwd, homeDir, mcpURL string, global bool) ([]string, error)
 
 	updated := make([]string, 0, len(jsonTargets)+len(tomlTargets)+len(skillTargets))
 	for _, target := range jsonTargets {
-		if err := mergeJSONMCPConfigFile(target); err != nil {
+		wrote, err := mergeJSONMCPConfigFile(target)
+		if err != nil {
 			return nil, err
 		}
-		updated = append(updated, target.path)
+		if wrote {
+			updated = append(updated, target.path)
+		}
 	}
 	for _, target := range tomlTargets {
 		if err := mergeCodexConfigFile(target, mcpURL); err != nil {
@@ -316,7 +326,7 @@ func setupHerdrLauncher(homeDir string, out io.Writer) (string, error) {
 	const source = "herdr/chorus-launcher"
 	modDir := filepath.Join(herdrHome, "mods", "chorus-launcher")
 	// The overlay manifest must exist before Herdr can load the new UI script.
-	for _, name := range []string{"mod.json", "launch.py", "team_cli.py", "main.js"} {
+	for _, name := range []string{"mod.json", "launch.py", "team_cli.py", "add_agent.py", "main.js"} {
 		content, err := skills.HerdrLauncher.ReadFile(source + "/" + name)
 		if err != nil {
 			return "", fmt.Errorf("read bundled Herdr launcher %s: %w", name, err)
@@ -594,15 +604,16 @@ func writeIntegrationFile(path string, content []byte) error {
 // mergeJSONMCPConfigFile idempotently inserts or updates target.entry under
 // target.serversKey["chorus"] in a JSON configuration file while preserving all
 // existing top-level keys and peer MCP server entries. A missing or empty file
-// starts from an empty object. It returns an error, writing nothing, when the
+// starts from an empty object. It reports whether it wrote the file so setup
+// only lists connections it registered. It returns an error when the
 // file is not a JSON object (for example "null" or an array) or its servers map
 // is present but not an object, so a malformed setting is reported instead of
 // silently replaced.
-func mergeJSONMCPConfigFile(target jsonMCPTarget) error {
+func mergeJSONMCPConfigFile(target jsonMCPTarget) (bool, error) {
 	path := target.path
 	serversKey := cmp.Or(target.serversKey, "mcpServers")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create config directory for %s: %w", path, err)
+		return false, fmt.Errorf("create config directory for %s: %w", path, err)
 	}
 
 	root := make(map[string]any)
@@ -611,14 +622,14 @@ func mergeJSONMCPConfigFile(target jsonMCPTarget) error {
 		perm = info.Mode().Perm()
 		raw, readErr := os.ReadFile(path)
 		if readErr != nil {
-			return fmt.Errorf("read %s: %w", path, readErr)
+			return false, fmt.Errorf("read %s: %w", path, readErr)
 		}
 		if len(strings.TrimSpace(string(raw))) > 0 {
 			if unmarshalErr := json.Unmarshal(raw, &root); unmarshalErr != nil {
-				return fmt.Errorf("parse JSON in %s: %w", path, unmarshalErr)
+				return false, fmt.Errorf("parse JSON in %s: %w", path, unmarshalErr)
 			}
 			if root == nil {
-				return fmt.Errorf("%s must contain a JSON object, not null", path)
+				return false, fmt.Errorf("%s must contain a JSON object, not null", path)
 			}
 		}
 	}
@@ -627,21 +638,24 @@ func mergeJSONMCPConfigFile(target jsonMCPTarget) error {
 	if existing, present := root[serversKey]; present {
 		var ok bool
 		if servers, ok = existing.(map[string]any); !ok || servers == nil {
-			return fmt.Errorf("%s: %s must be a JSON object", path, serversKey)
+			return false, fmt.Errorf("%s: %s must be a JSON object", path, serversKey)
 		}
+	}
+	if _, exists := servers["chorus"]; exists && target.keepExisting {
+		return false, nil
 	}
 	servers["chorus"] = target.entry
 	root[serversKey] = servers
 
 	encoded, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode JSON for %s: %w", path, err)
+		return false, fmt.Errorf("encode JSON for %s: %w", path, err)
 	}
 	encoded = append(encoded, '\n')
 	if err := os.WriteFile(path, encoded, perm); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		return false, fmt.Errorf("write %s: %w", path, err)
 	}
-	return nil
+	return true, nil
 }
 
 // mergeCodexConfigFile sets mcp_servers.chorus.url to mcpURL in an OpenAI

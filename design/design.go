@@ -642,6 +642,7 @@ var SwarmView = Type("SwarmView", func() {
 	Attribute("channels", ArrayOf(Channel), "Channels, sorted by name.")
 	Attribute("inboxes", ArrayOf(Inbox), "Direct-message inboxes that hold at least one message, sorted by recipient.")
 	Attribute("attention", DashboardAttention, "Unseen counts for the person named in Chorus-Viewer, present only on that person's local view request.")
+	Attribute("agent_launch_available", Boolean, "True when this local dashboard can open the Herdr agent chooser. Read the channel's teams when the person chooses Add agent.")
 	Attribute("etag", String, "Hash of the response body. Send it back as If-None-Match to wait for the next change.")
 	Required("swarm", "agents", "departed", "channels", "inboxes", "etag")
 })
@@ -655,6 +656,8 @@ var PostMessageResult = Type("PostMessageResult", func() {
 
 var _ = Service("view", func() {
 	Description("Serves the dashboard and accepts posts from people and local services. Only requests addressed to a loopback host are accepted.")
+
+	agentLaunchMethods()
 
 	Method("swarms", func() {
 		Description("List swarms with at least one participant who is active within the online window or watching, sorted by name.")

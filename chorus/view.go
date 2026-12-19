@@ -256,13 +256,14 @@ func viewOriginAllowed(r *http.Request, allowed map[string]struct{}) bool {
 // quoted ETag, so a waiting dashboard also learns when a dormant agent leaves.
 func viewETag(res *genview.SwarmView) (string, error) {
 	body, err := json.Marshal(struct {
-		Swarm     string
-		Agents    []*genview.Agent
-		Departed  []*genview.Departed
-		Channels  []*genview.Channel
-		Inboxes   []*genview.Inbox
-		Attention *genview.DashboardAttention `json:",omitempty"`
-	}{res.Swarm, res.Agents, res.Departed, res.Channels, res.Inboxes, res.Attention})
+		Swarm                string
+		Agents               []*genview.Agent
+		Departed             []*genview.Departed
+		Channels             []*genview.Channel
+		Inboxes              []*genview.Inbox
+		Attention            *genview.DashboardAttention `json:",omitempty"`
+		AgentLaunchAvailable *bool                       `json:",omitempty"`
+	}{res.Swarm, res.Agents, res.Departed, res.Channels, res.Inboxes, res.Attention, res.AgentLaunchAvailable})
 	if err != nil {
 		return "", fmt.Errorf("hash swarm view: %w", err)
 	}
@@ -537,7 +538,7 @@ func (v *viewService) build(
 		if !ok {
 			continue
 		}
-		events, err := sw.snapshotTarget(ctx, name)
+		events, _, err := sw.snapshotTarget(ctx, name)
 		if err != nil {
 			return nil, err
 		}
@@ -578,7 +579,7 @@ func (v *viewService) build(
 	inboxes := []*genview.Inbox{}
 	for r := range recipients {
 		target := "@" + r
-		events, err := sw.snapshotTarget(ctx, target)
+		events, _, err := sw.snapshotTarget(ctx, target)
 		if err != nil {
 			return nil, err
 		}
@@ -623,6 +624,10 @@ func (v *viewService) build(
 		Channels:  channels,
 		Inboxes:   inboxes,
 		Attention: attention,
+	}
+	if local, _ := ctx.Value(localTerminalViewKey{}).(bool); local && v.agentLaunchAvailable() {
+		available := true
+		res.AgentLaunchAvailable = &available
 	}
 	etag, err := viewETag(res)
 	if err != nil {

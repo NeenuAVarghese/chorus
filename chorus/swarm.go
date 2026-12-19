@@ -54,6 +54,8 @@ type (
 		// verifyTerminal asks Herdr whether the process bound to a handle's
 		// terminal still runs, before that handle's expiry is recorded.
 		verifyTerminal func(context.Context, string, string) (bool, error)
+		// ownerIdentity checks the particular Herdr program a pending join names.
+		ownerIdentity func(context.Context, string, string, string) (string, bool, error)
 		// watchMu guards watching.
 		watchMu sync.Mutex
 		// watching tracks agent handles with an active blocking watch on this swarm handle.
@@ -221,6 +223,7 @@ func openSwarm(
 	clock func() time.Time,
 	onLeft func(context.Context, string, string),
 	verifyTerminal func(context.Context, string, string) (bool, error),
+	ownerIdentity func(context.Context, string, string, string) (string, bool, error),
 ) (*swarmHandle, error) {
 	state, err := rmap.Join(ctx, swarmStateMapName(name), rdb, rmap.WithSlidingTTL(swarmTTL))
 	if err != nil {
@@ -236,6 +239,7 @@ func openSwarm(
 		clock:          clock,
 		onLeft:         onLeft,
 		verifyTerminal: verifyTerminal,
+		ownerIdentity:  ownerIdentity,
 		watching:       make(map[string]*activeWatch),
 	}, nil
 }
@@ -616,11 +620,16 @@ func (s *swarmHandle) registerPresence(ctx context.Context, agent string, record
 	if record.RegistrationID == "" {
 		record.RegistrationID = uuid.NewString()
 	}
-	encoded, err := encodeAgentRecord(agentRecord{
+	next := agentRecord{
 		LastSeenUnix:   now.Unix(),
 		RegistrationID: record.RegistrationID,
 		Origin:         record.Origin,
-	})
+		InitialChannel: record.InitialChannel,
+	}
+	if next.InitialChannel != nil {
+		next.Gone = goneLeft
+	}
+	encoded, err := encodeAgentRecord(next)
 	if err != nil {
 		return err
 	}
@@ -703,7 +712,7 @@ func (s *swarmHandle) directory(ctx context.Context, caller string) (string, err
 	backlogs := make(map[string]mentionBacklog)
 	undecoded := make(map[string]int)
 	for _, channel := range slices.Sorted(maps.Keys(readers)) {
-		events, err := s.snapshotTarget(ctx, channel)
+		events, _, err := s.snapshotTarget(ctx, channel)
 		if err != nil {
 			return "", err
 		}
@@ -886,16 +895,26 @@ func (s *swarmHandle) joinChannels(
 	channels []string,
 	topic string,
 	tail int,
+	initialChannel *ChannelLifetime,
 ) (string, error) {
+	if initialChannel != nil {
+		channels = []string{initialChannel.Name}
+		topic = ""
+	}
 	now := s.clock()
 	unique := deduplicateStrings(channels)
 	joined := make([]joinedChannel, 0, len(unique))
 	for _, ch := range unique {
-		jc, err := s.joinChannel(ctx, agent, ch, topic, tail)
+		jc, err := s.joinChannel(ctx, agent, ch, topic, tail, initialChannel)
 		if err != nil {
 			return "", err
 		}
 		joined = append(joined, jc)
+	}
+	if initialChannel != nil {
+		if err := s.completeInitialJoin(ctx, agent); err != nil {
+			return "", err
+		}
 	}
 	if err := s.state.Sync(ctx); err != nil {
 		return "", fmt.Errorf("sync channels for %q: %w", agent, err)
@@ -941,7 +960,7 @@ func (s *swarmHandle) joinChannels(
 // and keeps the channel, or after the channel was removed, and creates it anew;
 // it can never be written into a channel that is being removed.
 func (s *swarmHandle) joinChannel(
-	ctx context.Context, agent, channel, topic string, tail int,
+	ctx context.Context, agent, channel, topic string, tail int, initial *ChannelLifetime,
 ) (joinedChannel, error) {
 	ctx, release, err := s.acquireTargetLease(ctx, channel)
 	if err != nil {
@@ -955,7 +974,11 @@ func (s *swarmHandle) joinChannel(
 	}
 
 	chKey := channelMapKey(channel)
-	if topic != "" {
+	if initial != nil {
+		if _, exists := s.state.Get(chKey); !exists {
+			return joinedChannel{}, initialChannelClosed(channel)
+		}
+	} else if topic != "" {
 		if _, err := s.state.Set(ctx, chKey, topic); err != nil {
 			return joinedChannel{}, fmt.Errorf("set topic for %s: %w", channel, err)
 		}
@@ -965,9 +988,12 @@ func (s *swarmHandle) joinChannel(
 		}
 	}
 
-	events, err := s.snapshotTarget(ctx, channel)
+	events, generation, err := s.snapshotTarget(ctx, channel)
 	if err != nil {
 		return joinedChannel{}, err
+	}
+	if initial != nil && generation != initial.Generation {
+		return joinedChannel{}, initialChannelClosed(channel)
 	}
 	snap := s.state.Map()
 	lines, headSeq, undecoded := formatTailLines(
@@ -1169,6 +1195,10 @@ func (s *swarmHandle) departuresDue(
 			continue
 		}
 		switch {
+		case rec.InitialChannel != nil && !rec.Forgetting:
+			if now.Sub(time.Unix(rec.LastSeenUnix, 0)) > s.onlineWindow {
+				forgotten = append(forgotten, handle)
+			}
 		case rec.Gone == "":
 			if _, live := parseLiveAgentRecord(now, s.onlineWindow, raw, s.hasActiveWatch(handle)); !live {
 				expired = append(expired, handle)
@@ -1324,7 +1354,7 @@ func (s *swarmHandle) appendDeparture(
 	if _, exists := s.state.Get(channelMapKey(channel)); !exists {
 		return nil
 	}
-	events, err := s.snapshotTarget(ctx, channel)
+	events, _, err := s.snapshotTarget(ctx, channel)
 	if err != nil {
 		return err
 	}
@@ -1429,6 +1459,16 @@ func (s *swarmHandle) forget(ctx context.Context, handle string, now time.Time) 
 	key := agentMapKey(handle)
 	raw, _ := s.state.Get(key)
 	rec, valid := parseAgentRecord(raw)
+	if valid && rec.InitialChannel != nil && !rec.Forgetting {
+		if now.Sub(time.Unix(rec.LastSeenUnix, 0)) <= s.onlineWindow {
+			return nil
+		}
+		owner, matched, err := s.ownerIdentity(ctx, rec.Origin.Terminal, s.name, handle)
+		if err != nil || matched && owner == rec.Origin.Owner {
+			return nil
+		}
+		return s.dropRegistration(ctx, handle, raw)
+	}
 	due := rec.Gone != "" && now.Sub(time.Unix(rec.LastSeenUnix, 0)) > s.swarmTTL
 	if !valid || !due && !rec.Forgetting {
 		return nil
@@ -2412,7 +2452,7 @@ func (s *swarmHandle) findMessageSender(ctx context.Context, target string, seq 
 			return pinMsg.Sender, nil
 		}
 	}
-	events, err := s.snapshotTarget(ctx, target)
+	events, _, err := s.snapshotTarget(ctx, target)
 	if err != nil {
 		return "", err
 	}
@@ -2794,7 +2834,7 @@ func (s *swarmHandle) collectUnread(
 			}
 		}
 
-		events, err := s.snapshotTarget(ctx, target)
+		events, _, err := s.snapshotTarget(ctx, target)
 		if err != nil {
 			return unreadBatch{}, err
 		}
@@ -2871,7 +2911,7 @@ func (s *swarmHandle) collectAnnounced(
 		if mentionsOnly && channel && (mentionSeq <= after || headSeq < mentionSeq) {
 			continue
 		}
-		events, err := s.snapshotTarget(ctx, target)
+		events, _, err := s.snapshotTarget(ctx, target)
 		if err != nil {
 			return unreadBatch{}, err
 		}
@@ -2908,22 +2948,44 @@ func (s *swarmHandle) readTargets(agent, from string) []string {
 }
 
 // snapshotTarget reads the bounded event history of target using Pulse's
-// generation-fenced Stream.Snapshot. If the stream has not been created yet or
-// its previous generation was destroyed when a channel was removed,
-// snapshotTarget returns an empty slice and nil error.
-func (s *swarmHandle) snapshotTarget(ctx context.Context, target string) ([]streaming.SnapshotEvent, error) {
+// generation-fenced Stream.Snapshot and returns that generation even when
+// the stream has no posts. A missing or destroyed stream has no generation.
+func (s *swarmHandle) snapshotTarget(ctx context.Context, target string) ([]streaming.SnapshotEvent, string, error) {
 	stream, err := s.openStream(target)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	events, err := stream.Snapshot(ctx)
 	if errors.Is(err, streaming.ErrStreamNotFound) || errors.Is(err, streaming.ErrStreamDestroyed) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("snapshot stream %s: %w", target, err)
+		return nil, "", fmt.Errorf("snapshot stream %s: %w", target, err)
 	}
-	return events, nil
+	return events, stream.Generation(), nil
+}
+
+// openChannelGeneration establishes a generation for an existing channel
+// with no posts. Callers verify the channel while holding its lease.
+func (s *swarmHandle) openChannelGeneration(ctx context.Context, channel string) (string, error) {
+	stream, err := s.openStream(channel)
+	if err != nil {
+		return "", err
+	}
+	if err := stream.Open(ctx); err != nil {
+		return "", fmt.Errorf("open the stream for %s: %w", channel, err)
+	}
+	return stream.Generation(), nil
+}
+
+// currentChannelGeneration reads the generation without opening a missing or
+// destroyed stream. It also works when the channel has no posts.
+func (s *swarmHandle) currentChannelGeneration(ctx context.Context, channel string) (string, error) {
+	generation, _, err := s.replayTargetPosition(ctx, channel, "0-0")
+	if errors.Is(err, streaming.ErrStreamDestroyed) {
+		return "", nil
+	}
+	return generation, err
 }
 
 // replayTargetPosition reads a stream's current generation and a specific

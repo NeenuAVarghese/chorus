@@ -27,6 +27,8 @@ type (
 	viewDoc struct {
 		// Swarm is the swarm name echoed by the server.
 		Swarm string `json:"swarm"`
+		// AgentLaunchAvailable is advertised only by a local dashboard with a launcher.
+		AgentLaunchAvailable *bool `json:"agent_launch_available"`
 		// Agents lists present participants sorted by handle.
 		Agents []struct {
 			Handle string `json:"handle"`

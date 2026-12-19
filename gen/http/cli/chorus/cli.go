@@ -24,14 +24,14 @@ import (
 //	command (subcommand1|subcommand2|...)
 func UsageCommands() []string {
 	return []string{
-		"view (swarms|view|post-message|request-departure|withdraw-departure|seen|observe-terminal)",
+		"view (herdr-teams|open-agent-chooser|prepare-agent-join|swarms|view|post-message|request-departure|withdraw-departure|seen|observe-terminal)",
 		"watch (collect|confirm|claim-wake)",
 	}
 }
 
 // UsageExamples produces an example of a valid invocation of the CLI tool.
 func UsageExamples() string {
-	return os.Args[0] + " " + "view swarms" + "\n" +
+	return os.Args[0] + " " + "view herdr-teams --swarm \"zD\" --channel \"m\" --generation \"3\"" + "\n" +
 		os.Args[0] + " " + "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"fresh\": false,\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'" + "\n" +
 		""
 }
@@ -68,6 +68,21 @@ func ParseEndpoint(
 ) (goa.Endpoint, any, error) {
 	var (
 		viewFlags = flag.NewFlagSet("view", flag.ContinueOnError)
+
+		viewHerdrTeamsFlags          = flag.NewFlagSet("herdr-teams", flag.ExitOnError)
+		viewHerdrTeamsSwarmFlag      = new(cliStringFlag)
+		viewHerdrTeamsChannelFlag    = new(cliStringFlag)
+		viewHerdrTeamsGenerationFlag = new(cliStringFlag)
+
+		viewOpenAgentChooserFlags       = flag.NewFlagSet("open-agent-chooser", flag.ExitOnError)
+		viewOpenAgentChooserBodyFlag    = new(cliStringFlag)
+		viewOpenAgentChooserSwarmFlag   = new(cliStringFlag)
+		viewOpenAgentChooserChannelFlag = new(cliStringFlag)
+
+		viewPrepareAgentJoinFlags       = flag.NewFlagSet("prepare-agent-join", flag.ExitOnError)
+		viewPrepareAgentJoinBodyFlag    = new(cliStringFlag)
+		viewPrepareAgentJoinSwarmFlag   = new(cliStringFlag)
+		viewPrepareAgentJoinChannelFlag = new(cliStringFlag)
 
 		viewSwarmsFlags = flag.NewFlagSet("swarms", flag.ExitOnError)
 
@@ -111,6 +126,15 @@ func ParseEndpoint(
 		watchClaimWakeFlags    = flag.NewFlagSet("claim-wake", flag.ExitOnError)
 		watchClaimWakeBodyFlag = new(cliStringFlag)
 	)
+	viewHerdrTeamsFlags.Var(viewHerdrTeamsSwarmFlag, "swarm", "Swarm containing the channel.")
+	viewHerdrTeamsFlags.Var(viewHerdrTeamsChannelFlag, "channel", "Existing channel name without its leading number sign.")
+	viewHerdrTeamsFlags.Var(viewHerdrTeamsGenerationFlag, "generation", "")
+	viewOpenAgentChooserFlags.Var(viewOpenAgentChooserBodyFlag, "body", "")
+	viewOpenAgentChooserFlags.Var(viewOpenAgentChooserSwarmFlag, "swarm", "Swarm containing the channel.")
+	viewOpenAgentChooserFlags.Var(viewOpenAgentChooserChannelFlag, "channel", "Existing channel name without its leading number sign.")
+	viewPrepareAgentJoinFlags.Var(viewPrepareAgentJoinBodyFlag, "body", "")
+	viewPrepareAgentJoinFlags.Var(viewPrepareAgentJoinSwarmFlag, "swarm", "Swarm containing the channel.")
+	viewPrepareAgentJoinFlags.Var(viewPrepareAgentJoinChannelFlag, "channel", "Existing channel name without its leading number sign.")
 	viewViewFlags.Var(viewViewSwarmFlag, "swarm", "Swarm name.")
 	viewViewFlags.Var(viewViewIfNoneMatchFlag, "if-none-match", "")
 	viewViewFlags.Var(viewViewViewerFlag, "viewer", "")
@@ -132,6 +156,9 @@ func ParseEndpoint(
 	watchClaimWakeFlags.Var(watchClaimWakeBodyFlag, "body", "")
 
 	viewFlags.Usage = viewUsage
+	viewHerdrTeamsFlags.Usage = viewHerdrTeamsUsage
+	viewOpenAgentChooserFlags.Usage = viewOpenAgentChooserUsage
+	viewPrepareAgentJoinFlags.Usage = viewPrepareAgentJoinUsage
 	viewSwarmsFlags.Usage = viewSwarmsUsage
 	viewViewFlags.Usage = viewViewUsage
 	viewPostMessageFlags.Usage = viewPostMessageUsage
@@ -181,6 +208,15 @@ func ParseEndpoint(
 		switch svcn {
 		case "view":
 			switch epn {
+			case "herdr-teams":
+				epf = viewHerdrTeamsFlags
+
+			case "open-agent-chooser":
+				epf = viewOpenAgentChooserFlags
+
+			case "prepare-agent-join":
+				epf = viewPrepareAgentJoinFlags
+
 			case "swarms":
 				epf = viewSwarmsFlags
 
@@ -240,6 +276,15 @@ func ParseEndpoint(
 		case "view":
 			c := viewc.NewClient(scheme, host, doer, enc, dec, restore, dialer, viewConfigurer)
 			switch epn {
+			case "herdr-teams":
+				endpoint = c.HerdrTeams()
+				data, err = viewc.BuildHerdrTeamsPayload(viewHerdrTeamsSwarmFlag.value, viewHerdrTeamsChannelFlag.value, viewHerdrTeamsGenerationFlag.value)
+			case "open-agent-chooser":
+				endpoint = c.OpenAgentChooser()
+				data, err = viewc.BuildOpenAgentChooserPayload(viewOpenAgentChooserBodyFlag.value, viewOpenAgentChooserSwarmFlag.value, viewOpenAgentChooserChannelFlag.value)
+			case "prepare-agent-join":
+				endpoint = c.PrepareAgentJoin()
+				data, err = viewc.BuildPrepareAgentJoinPayload(viewPrepareAgentJoinBodyFlag.value, viewPrepareAgentJoinSwarmFlag.value, viewPrepareAgentJoinChannelFlag.value)
 			case "swarms":
 				endpoint = c.Swarms()
 			case "view":
@@ -288,6 +333,9 @@ func viewUsage() {
 	fmt.Fprintln(os.Stderr, `Serves the dashboard and accepts posts from people and local services. Only requests addressed to a loopback host are accepted.`)
 	fmt.Fprintf(os.Stderr, "Usage:\n    %s [globalflags] view COMMAND [flags]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "COMMAND:")
+	fmt.Fprintln(os.Stderr, `    herdr-teams: List the local Herdr teams that can add an agent to the selected channel. An empty list means the person must first open a subscribed team in Herdr.`)
+	fmt.Fprintln(os.Stderr, `    open-agent-chooser: Open the local Herdr chooser for a subscribed team's checkout. Herdr starts an agent only after the person confirms its settings.`)
+	fmt.Fprintln(os.Stderr, `    prepare-agent-join: Record the channel selected in Herdr before starting its new agent. Chorus verifies the new local terminal, then uses this channel for the agent's first join. The agent is listed only after it declares its model and joins.`)
 	fmt.Fprintln(os.Stderr, `    swarms: List swarms with at least one participant who is active within the online window or watching, sorted by name.`)
 	fmt.Fprintln(os.Stderr, `    view: Return one swarm's agents, channels, inboxes, and retained messages. A local viewer can request their own unseen addressed message counts. The view omits those counts if the handle is reserved or belongs to an active agent or local service. With If-None-Match and wait, block until the snapshot differs or the wait ends.`)
 	fmt.Fprintln(os.Stderr, `    post-message: Publish as a person or local service and return the saved message. Posting to a channel creates it if needed and subscribes the sender.`)
@@ -299,6 +347,72 @@ func viewUsage() {
 	fmt.Fprintln(os.Stderr, "Additional help:")
 	fmt.Fprintf(os.Stderr, "    %s view COMMAND --help\n", os.Args[0])
 }
+func viewHerdrTeamsUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view herdr-teams", os.Args[0])
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -channel STRING")
+	fmt.Fprint(os.Stderr, " -generation STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `List the local Herdr teams that can add an agent to the selected channel. An empty list means the person must first open a subscribed team in Herdr.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the channel.`)
+	fmt.Fprintln(os.Stderr, `    -channel STRING: Existing channel name without its leading number sign.`)
+	fmt.Fprintln(os.Stderr, `    -generation STRING: `)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view herdr-teams --swarm \"zD\" --channel \"m\" --generation \"3\"")
+}
+
+func viewOpenAgentChooserUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view open-agent-chooser", os.Args[0])
+	fmt.Fprint(os.Stderr, " -body JSON")
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -channel STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `Open the local Herdr chooser for a subscribed team's checkout. Herdr starts an agent only after the person confirms its settings.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -body JSON: `)
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the channel.`)
+	fmt.Fprintln(os.Stderr, `    -channel STRING: Existing channel name without its leading number sign.`)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view open-agent-chooser --body '{\n      \"generation\": \"4\",\n      \"team\": \"14256b778a993b72dd85b66e55a6f0e51bb372b754bee1a27ca916542c7edb0f\"\n   }' --swarm \"I\" --channel \"j1H\"")
+}
+
+func viewPrepareAgentJoinUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view prepare-agent-join", os.Args[0])
+	fmt.Fprint(os.Stderr, " -body JSON")
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -channel STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `Record the channel selected in Herdr before starting its new agent. Chorus verifies the new local terminal, then uses this channel for the agent's first join. The agent is listed only after it declares its model and joins.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -body JSON: `)
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the channel.`)
+	fmt.Fprintln(os.Stderr, `    -channel STRING: Existing channel name without its leading number sign.`)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view prepare-agent-join --body '{\n      \"agent\": \"2Sp\",\n      \"generation\": \"48\"\n   }' --swarm \"Vy\" --channel \"wHw\"")
+}
+
 func viewSwarmsUsage() {
 	// Header with flags
 	fmt.Fprintf(os.Stderr, "%s [flags] view swarms", os.Args[0])
