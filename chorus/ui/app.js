@@ -610,10 +610,9 @@
     return dmPeer(target, handle) ? "mine" : "team";
   }
 
-  // Direct links always win. When channels and DMs coexist, show both kinds
-  // on arrival. A single audience keeps its question or plan in reach.
+  // Direct links always win. A bare workspace opens a channel when it has
+  // one. The question control can still open a direct message.
   function resolveTarget(hashTarget, channels, pairedDMs, attention) {
-    if (!hashTarget && channels.length && pairedDMs.length) return { kind: "conversations" };
     if (hashTarget === "conversations" && (channels.length || pairedDMs.length)) {
       state.conversationFilter = readHashState().filter;
       return { kind: "conversations" };
@@ -649,26 +648,26 @@
       if (bestName) return { kind: "channel", name: bestName };
     }
 
-    // 2. DM with an unanswered message to the user.
-    if (attention && attention.byDMPair.size > 0) {
-      let best = null;
-      for (const info of attention.byDMPair.values()) {
-        if (!best || info.newestMs > best.newestMs) best = info;
-      }
-      if (best) return { kind: "dm", pairKey: `${best.a}↔${best.b}`, a: best.a, b: best.b };
-    }
-
-    // 3. Channel with an active pinned plan (newest message tie-breaker).
+    // 2. Channel with an active pinned plan (newest message tie-breaker).
     const pinnedChannels = channels.filter((c) => Boolean(c.pin));
     if (pinnedChannels.length > 0) {
       pinnedChannels.sort((a, b) => latestMsgMs(b.messages) - latestMsgMs(a.messages) || a.name.localeCompare(b.name));
       return { kind: "channel", name: pinnedChannels[0].name };
     }
 
-    // 4. Most recently active channel, then DM, else workspace cold-start state.
+    // 3. Most recently active channel.
     if (channels.length > 0) {
       const byRecent = [...channels].sort((a, b) => latestMsgMs(b.messages) - latestMsgMs(a.messages) || a.name.localeCompare(b.name));
       return { kind: "channel", name: byRecent[0].name };
+    }
+
+    // With no channel, open the newest unanswered direct question or DM.
+    if (attention && attention.byDMPair.size > 0) {
+      let best = null;
+      for (const info of attention.byDMPair.values()) {
+        if (!best || info.newestMs > best.newestMs) best = info;
+      }
+      if (best) return { kind: "dm", pairKey: `${best.a}↔${best.b}`, a: best.a, b: best.b };
     }
     if (pairedDMs.length > 0) {
       const p = pairedDMs[0];

@@ -863,7 +863,8 @@ test('Catch me up sends only an explicit channel request and keeps drafts throug
     inboxes: [{ recipient: 'eli', head_seq: 1, read_seq: 1,
       messages: [{ seq: 1, sender: 'nora', sent_at_ms: 1000, text: 'A team conversation.' }] }],
   };
-  const page = createWorkspaceHarness({ initialView: view, swarms: ['deliveries'], handle: 'sam' });
+  const page = createWorkspaceHarness({ initialView: view, swarms: ['deliveries'], handle: 'sam',
+    hash: '#swarm=deliveries&target=conversations' });
   await page.flush();
   const { actions, state } = page.window.ChorusUI;
   const trigger = page.byId.get('btn-catch-up');
@@ -873,7 +874,7 @@ test('Catch me up sends only an explicit channel request and keeps drafts throug
   const buttons = () => options.querySelectorAll('button');
   const select = (label) => buttons().find(button => button.textContent.startsWith(label));
 
-  assert.equal(state.selectedTarget.kind, 'conversations', 'the return view is All conversations');
+  assert.equal(state.selectedTarget.kind, 'conversations', 'the explicit link opens All conversations');
   assert.equal(page.byId.get('catch-up-action').hidden, false);
   await trigger.dispatch('click');
   assert.equal(panel.hidden, false);
@@ -1501,10 +1502,17 @@ test('a delayed direct answer addresses only the selected question', async () =>
     initialView: {
       swarm: 'release',
       agents: ['codex', 'Codex'].map((handle) => ({ handle, model: 'test', channels: [], last_seen_unix: 100, watching_on_this_server: true })),
-      channels: [{
-        name: '#ops', head_seq: 1, positions: [], pin: null,
-        messages: [{ seq: 1, sender: 'codex', sent_at_ms: 500, text: 'Deploy notes are in the wiki.' }],
-      }],
+      channels: [
+        {
+          name: '#ops', head_seq: 1, positions: [],
+          pin: { seq: 1, sender: 'codex', lead: 'codex', text: 'Lead: @codex | Coordinate the release.' },
+          messages: [{ seq: 1, sender: 'codex', sent_at_ms: 500, text: 'Lead: @codex | Coordinate the release.' }],
+        },
+        {
+          name: '#work', head_seq: 1, positions: [],
+          messages: [{ seq: 1, sender: 'Codex', sent_at_ms: 750, text: 'The draft is ready.' }],
+        },
+      ],
       inboxes: [{
         recipient: 'dana',
         head_seq: 4,
@@ -1516,6 +1524,11 @@ test('a delayed direct answer addresses only the selected question', async () =>
   await h.flush();
   const bar = h.byId.get('composer-context-bar');
   const textarea = h.byId.get('send-text');
+  assert.equal(h.window.ChorusUI.state.selectedTarget.name, '#ops', 'the bare URL opens the channel with a plan');
+  assert.equal(h.byId.get('question-link').getAttribute('aria-label'), 'Question from @codex · DM');
+  assert.equal(h.byId.get('send-target').value, '#ops', 'an unanswered direct question keeps the channel open');
+  await h.byId.get('nav-conversations').click();
+  await h.flush();
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
   assert.equal(h.byId.get('nav-conversations').getAttribute('aria-current'), 'page');
   assert.equal(h.byId.get('composer-dock').hidden, false);
@@ -2184,6 +2197,7 @@ test('All with a member filter, a channel, and a DM acknowledge only the rows ea
   const message = (seq, sender) => ({ seq, sender, sent_at_ms: 1000 * seq, text: '@sam an update' });
   const h = createWorkspaceHarness({
     handle: 'sam', paintFrames: true, reducedMotion: true,
+    hash: '#swarm=passkey-rollout&target=conversations',
     initialView: {
       swarm: 'passkey-rollout',
       attention: { viewer: 'sam', conversations: [
@@ -2686,10 +2700,11 @@ test('popover omits redundant filter action and light-dismisses, tucked search o
     ],
   };
 
-  const h = createWorkspaceHarness({ initialView, handle: 'raphael' });
+  const h = createWorkspaceHarness({ initialView, handle: 'raphael',
+    hash: '#swarm=passkey-rollout&target=conversations' });
   await h.flush();
 
-  // 1. Mixed channels and DMs land on All conversations; opening @alice's DM via its clickable source badge and replying targets @alice, NOT self (@raphael).
+  // 1. Open @alice's DM from its source badge in All conversations. A reply goes to @alice.
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
   await h.byId.get('message-stream').querySelector('[data-nav-key="dm:alice↔raphael"]').click();
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'dm');
@@ -4972,6 +4987,7 @@ test('seen unanswered questions stay visible outside top-5 DMs, question focus r
     initialView,
     swarms: ['library'],
     handle: 'sam',
+    hash: '#swarm=library&target=conversations',
   });
   await h.flush();
   const textarea = h.byId.get('send-text');
@@ -4979,7 +4995,7 @@ test('seen unanswered questions stay visible outside top-5 DMs, question focus r
   const mapEl = h.byId.get('discussion-map');
   const qLink = h.byId.get('question-link');
 
-  // 1. Mixed channels and DMs land on All conversations with active rail item and title tooltip.
+  // 1. The explicit All conversations link sets the active rail item and tooltip.
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
   assert.equal(h.byId.get('nav-conversations').getAttribute('aria-current'), 'page');
   assert.equal(titleEl.title, 'All conversations');
@@ -5098,7 +5114,8 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
     ],
   };
 
-  const h = createWorkspaceHarness({ initialView, swarms: ['scale-swarm'], handle: 'dana' });
+  const h = createWorkspaceHarness({ initialView, swarms: ['scale-swarm'], handle: 'dana',
+    hash: '#swarm=scale-swarm&target=conversations' });
   await h.flush();
 
   const { state } = h.window.ChorusUI;
@@ -5524,7 +5541,8 @@ test('the Filter menu narrows All conversations by audience, channel and DM view
     ],
   };
 
-  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam' });
+  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam',
+    hash: '#swarm=studio&target=conversations' });
   await h.flush();
   const { state } = h.window.ChorusUI;
   const filtersEl = h.byId.get('conversation-filters');
@@ -5716,6 +5734,7 @@ test('All conversations composer requires an explicit Send to destination first,
   const h = createWorkspaceHarness({
     initialView,
     swarms: ['library', 'ops-swarm'],
+    hash: '#swarm=library&target=conversations',
     viewsBySwarm: {
       library: initialView,
       'ops-swarm': {
@@ -6037,7 +6056,8 @@ test('B202: clicking sender names and inline @mentions in stream, parent quotes,
     ],
   };
 
-  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam', draftStorage });
+  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam', draftStorage,
+    hash: '#swarm=studio&target=conversations' });
   await h.flush();
   const { state } = h.window.ChorusUI;
   const streamEl = h.byId.get('message-stream');
