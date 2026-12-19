@@ -95,6 +95,11 @@
     // for human posts the server accepted while state.view has not yet caught up,
     // without storing extra copies of message text.
     acceptedAnswers: [],
+    // acceptedLeaveCalls holds the latest accepted result for each agent
+    // session and channel while state.view catches up. Each entry is
+    // { registration, channel, request }, where request is null after a
+    // withdrawal. The first fresh view replaces these results.
+    acceptedLeaveCalls: [],
     awaiting: null, // null | { swarm, handle, sentKey, sentAtMs }
     pinnedToBottom: true,
     hasNewBelow: false,
@@ -1997,6 +2002,24 @@
       if (fromMobileNav) focusConversation();
     },
 
+    // askToLeave asks the agent handle, in registration, to hand off its work
+    // and leave channel, and keeps the request Chorus saved until the next
+    // view.
+    async askToLeave(handle, channel, registration) {
+      const swarm = state.activeSwarm;
+      const request = await askAgentToLeave(swarm, handle, channel, registration);
+      acceptLeaveCall(swarm, { registration, channel, request });
+    },
+
+    // withdrawLeaveRequest withdraws request, the pending request that the
+    // agent in registration leave its channel, and keeps that until the next
+    // view.
+    async withdrawLeaveRequest(request, registration) {
+      const swarm = state.activeSwarm;
+      await withdrawLeaveRequest(swarm, request.id);
+      acceptLeaveCall(swarm, { registration, channel: request.channel, request: null });
+    },
+
     // openTerminal replaces the visible Plan or terminal and moves focus into the pane.
     openTerminal(handle) {
       state.terminalHandle = handle;
@@ -2664,7 +2687,8 @@
     function add(target, label, messages, question) {
       const group = conversationGroup(target, handle);
       if (state.conversationFilter !== "all" && state.conversationFilter !== group) return;
-      const last = (messages || []).findLast((message) => !message.gone && matchesMember(message, state.memberFilter) &&
+      const last = (messages || []).findLast((message) => !window.ChorusStream.writtenByChorus(message) &&
+        matchesMember(message, state.memberFilter) &&
         matchesSearch(target.name || message.target, message, state.searchQuery));
       if (!last && (state.searchQuery || state.memberFilter)) return;
       rows.push({ target, key: sidebarTargetKey(target), label, group, last, question, time: last?.sent_at_ms || 0 });
@@ -2921,6 +2945,10 @@
     const showProblem = Boolean(wakeProblem) && (Boolean(unread) || member.wake_problem === "signalled_not_reading");
     const about = member.role || (member.model && !isHuman ? member.model : "");
     const membershipStatus = member.gone ? window.ChorusStream.goneSummary(member) : "";
+    // A pending request that the member leave a channel says so in place of
+    // its role. Its unread count comes first: the request line itself is
+    // one until the agent reads it.
+    const leaving = member.gone ? null : window.ChorusStream.leaveSummary(state.view, member.handle);
     const statusTitle = (membershipStatus || (isHuman
       ? "Human participant"
       : listening
@@ -2956,7 +2984,9 @@
         membershipStatus ? el("span", { className: "team-role", title: membershipStatus }, membershipStatus) : null,
         unread
           ? el("span", { className: "team-role is-unread", title: unreadTitle }, unread)
-          : about && !membershipStatus && !showProblem ? el("span", { className: "team-role", title: about }, about) : null,
+          : leaving
+            ? el("span", { className: "team-role is-leaving", title: leaving.detail }, leaving.label)
+            : about && !membershipStatus && !showProblem ? el("span", { className: "team-role", title: about }, about) : null,
         showProblem ? el("span", { className: "team-role", title: wakeProblem }, wakeProblem) : null));
     actions.bindMemberPreview(member.handle, button);
     return el("li", { className: `team-item${left ? " is-departed" : ""}` }, button);
@@ -3173,9 +3203,11 @@
     const me = state.awaiting.handle;
     if (target.startsWith("#")) {
       const ch = (state.view.channels || []).find((c) => c.name === target);
-      // A departure line (m.gone) is Chorus reporting that a member is gone,
-      // not an answer, so it does not end the wait.
-      if (ch && (ch.messages || []).some((m) => m.seq > sentSeq && !m.gone && m.sender !== me)) {
+      // A line Chorus wrote, such as a member leaving, is not an answer, and
+      // neither is a line that records an action, such as another person
+      // asking an agent to leave, so neither ends the wait.
+      if (ch && (ch.messages || []).some((m) => m.seq > sentSeq && window.ChorusStream.canAnswer(m) &&
+        m.sender !== me)) {
         state.awaiting = null;
       }
     } else if (target.startsWith("@")) {
@@ -3404,6 +3436,7 @@
 
     if (switchedSwarm || !nextSwarm) {
       state.acceptedAnswers = [];
+      state.acceptedLeaveCalls = [];
       state.planOpen = false;
       state.terminalHandle = "";
       state.departedTeamOpen = false;
@@ -3509,6 +3542,7 @@
         // earlier fetch (checked above after every await) and resetting state.etag,
         // so this first non-aborted 200 view is post-acceptance for every entry.
         state.acceptedAnswers = [];
+        state.acceptedLeaveCalls = [];
         state.connectionState = "live";
         state.retryCountdownSec = 0;
         retryDelaySec = 1;
@@ -3599,6 +3633,65 @@
       replyToSeq: payload.message.reply_to,
       standalone: payload.message.standalone,
     };
+  }
+
+  // askAgentToLeave asks agent handle, in the registration the dashboard
+  // showed, to hand off its work and leave channel, as the person
+  // (POST /swarms/{swarm}/departures), and returns the pending request Chorus
+  // saved. Chorus posts the request in the channel and the next view lists it.
+  async function askAgentToLeave(swarm, handle, channel, registration) {
+    const res = await departureCall(swarm, "POST", `/swarms/${encodeURIComponent(swarm)}/departures`, {
+      channel, handle, registration_id: registration,
+    }, {
+      agent_unavailable: `@${handle} is no longer in ${channel} as the session shown here. Check its details again.`,
+    });
+    return res.json();
+  }
+
+  // withdrawLeaveRequest withdraws pending request id as the person
+  // (DELETE /swarms/{swarm}/departures/{id}). Chorus posts the withdrawal in
+  // the channel, and the request line stops asking the agent.
+  async function withdrawLeaveRequest(swarm, id) {
+    await departureCall(swarm, "DELETE", `/swarms/${encodeURIComponent(swarm)}/departures/${encodeURIComponent(id)}`,
+      null, { request_ended: "This request already ended." });
+  }
+
+  // acceptLeaveCall records call, a request to leave a channel or its
+  // withdrawal that Chorus accepted in swarm, and restarts the swarm's view
+  // poll the way an accepted send does. The restart discards every earlier
+  // view fetch, so the first view that arrives was read after the call and
+  // alone says whether the request is pending; until then, also while views
+  // fail to load, the agent's card shows the call's result. A swarm the
+  // person left meanwhile loads a fresh view on return.
+  function acceptLeaveCall(swarm, call) {
+    if (state.activeSwarm !== swarm) return;
+    const previous = state.acceptedLeaveCalls.findIndex((accepted) =>
+      accepted.registration === call.registration && accepted.channel === call.channel);
+    if (previous === -1) {
+      state.acceptedLeaveCalls.push(call);
+    } else {
+      state.acceptedLeaveCalls[previous] = call;
+    }
+    void startSwarmLoop(swarm);
+  }
+
+  // departureCall sends one departure request as the person, the viewer the
+  // server registers, and returns the response. It throws the explanation to
+  // show beside the control when Chorus refuses it: the text in refusals for a
+  // known error name, otherwise the server's message.
+  async function departureCall(swarm, method, path, body, refusals) {
+    const viewer = effectivePersonHandle();
+    if (!swarm || state.view?.swarm !== swarm) throw new Error(`Return to workspace ${swarm} and wait for it to load.`);
+    if (!viewer) throw new Error("No available participant handle in this workspace.");
+    const headers = { Accept: "application/json", "Chorus-Viewer": viewer };
+    if (body) headers["Content-Type"] = "application/json";
+    const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      throw new Error(refusals[payload?.name] || payload?.message || `Chorus refused the request (HTTP ${res.status}).`);
+    }
+    localStorage.setItem(`chorus_handle:${swarm}`, viewer);
+    return res;
   }
 
   // updateTextareaHeight provides a JS height fallback when CSS field-sizing is unsupported.

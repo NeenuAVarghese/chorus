@@ -173,6 +173,12 @@ type Channel struct {
 	Undecoded int
 	// Pending requests that an agent leave this channel, sorted by handle.
 	Departures []*DepartureRequest
+	// The agent the pin identifies as the channel's lead, as described for the
+	// pin's lead, when the channel has at least one other agent. Asked to leave,
+	// this agent first waits for a teammate to re-pin the board as the lead.
+	// Absent when the pin identifies no agent, and when the lead is the channel's
+	// only agent.
+	LeadWithTeam *string
 }
 
 type ConversationAttention struct {
@@ -245,8 +251,12 @@ type DepartureRequest struct {
 	// Sequence number of the channel line that asked the agent. The agent's
 	// handoff report replies to it.
 	Seq int
-	// True once the agent replied to the request line with its handoff report.
-	Reported bool
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor string
 }
 
 // A change to a person's request that one agent leave one channel.
@@ -918,6 +928,12 @@ type jsonChannelTransport struct {
 	Undecoded *channelIntTransport `json:"undecoded"`
 	// Pending requests that an agent leave this channel, sorted by handle.
 	Departures []*jsonDepartureRequestTransport `json:"departures"`
+	// The agent the pin identifies as the channel's lead, as described for the
+	// pin's lead, when the channel has at least one other agent. Asked to leave,
+	// this agent first waits for a teammate to re-pin the board as the lead.
+	// Absent when the pin identifies no agent, and when the lead is the channel's
+	// only agent.
+	LeadWithTeam *string `json:"lead_with_team,omitempty"`
 }
 
 // validatejsonChannelTransport checks decoded JSON before it becomes a service value.
@@ -978,6 +994,9 @@ func validatejsonChannelTransport(value *jsonChannelTransport) (err error) {
 				err = goa.MergeErrors(err, err2)
 			}
 		}
+	}
+	if value.LeadWithTeam != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.lead_with_team", *value.LeadWithTeam, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return err
 }
@@ -1210,8 +1229,12 @@ type jsonDepartureRequestTransport struct {
 	// Sequence number of the channel line that asked the agent. The agent's
 	// handoff report replies to it.
 	Seq *channelIntTransport `json:"seq"`
-	// True once the agent replied to the request line with its handoff report.
-	Reported *bool `json:"reported"`
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor *string `json:"waiting_for"`
 }
 
 // validatejsonDepartureRequestTransport checks decoded JSON before it becomes a service value.
@@ -1237,8 +1260,8 @@ func validatejsonDepartureRequestTransport(value *jsonDepartureRequestTransport)
 	if value.Seq == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("seq", "body"))
 	}
-	if value.Reported == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("reported", "body"))
+	if value.WaitingFor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("waiting_for", "body"))
 	}
 	if value.Channel != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *value.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
@@ -1252,6 +1275,11 @@ func validatejsonDepartureRequestTransport(value *jsonDepartureRequestTransport)
 	if value.Seq != nil {
 		if int(*value.Seq) < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", int(*value.Seq), 1, true))
+		}
+	}
+	if value.WaitingFor != nil {
+		if !(*value.WaitingFor == "report" || *value.WaitingFor == "new_lead" || *value.WaitingFor == "leave") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.waiting_for", *value.WaitingFor, []any{"report", "new_lead", "leave"}))
 		}
 	}
 	return err
@@ -1986,6 +2014,9 @@ func validateChannelOriginal(value *Channel) (err error) {
 			}
 		}
 	}
+	if value.LeadWithTeam != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.lead_with_team", *value.LeadWithTeam, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	return err
 }
 
@@ -2078,6 +2109,9 @@ func validateDepartureRequestOriginal(value *DepartureRequest) (err error) {
 	err = goa.MergeErrors(err, goa.ValidatePattern("value.by", value.By, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	if value.Seq < 1 {
 		err = goa.MergeErrors(err, goa.InvalidRangeError("value.seq", value.Seq, 1, true))
+	}
+	if !(value.WaitingFor == "report" || value.WaitingFor == "new_lead" || value.WaitingFor == "leave") {
+		err = goa.MergeErrors(err, goa.InvalidEnumValueError("value.waiting_for", value.WaitingFor, []any{"report", "new_lead", "leave"}))
 	}
 	return err
 }
@@ -2616,8 +2650,9 @@ func EncodeChannel(in *Channel) ([]byte, error) {
 	var body *jsonChannelTransport
 	{
 		body = &jsonChannelTransport{
-			Name:  &in.Name,
-			Topic: in.Topic,
+			Name:         &in.Name,
+			Topic:        in.Topic,
+			LeadWithTeam: in.LeadWithTeam,
 		}
 		headSeq := channelIntTransport(in.HeadSeq)
 		body.HeadSeq = &headSeq
@@ -2679,8 +2714,9 @@ func ValidateChannelValue(in *Channel) error {
 	var body *jsonChannelTransport
 	{
 		body = &jsonChannelTransport{
-			Name:  &in.Name,
-			Topic: in.Topic,
+			Name:         &in.Name,
+			Topic:        in.Topic,
+			LeadWithTeam: in.LeadWithTeam,
 		}
 		headSeq := channelIntTransport(in.HeadSeq)
 		body.HeadSeq = &headSeq
@@ -2746,10 +2782,11 @@ func DecodeChannel(data []byte) (out *Channel, err error) {
 	}
 	{
 		out = &Channel{
-			Name:      *body.Name,
-			Topic:     body.Topic,
-			HeadSeq:   int(*body.HeadSeq),
-			Undecoded: int(*body.Undecoded),
+			Name:         *body.Name,
+			Topic:        body.Topic,
+			HeadSeq:      int(*body.HeadSeq),
+			Undecoded:    int(*body.Undecoded),
+			LeadWithTeam: body.LeadWithTeam,
 		}
 		if body.Pin != nil {
 			out.Pin = decodePinTransportToPin(body.Pin)
@@ -3217,11 +3254,11 @@ func EncodeDepartureRequest(in *DepartureRequest) ([]byte, error) {
 	var body *jsonDepartureRequestTransport
 	{
 		body = &jsonDepartureRequestTransport{
-			ID:       &in.ID,
-			Channel:  &in.Channel,
-			Handle:   &in.Handle,
-			By:       &in.By,
-			Reported: &in.Reported,
+			ID:         &in.ID,
+			Channel:    &in.Channel,
+			Handle:     &in.Handle,
+			By:         &in.By,
+			WaitingFor: &in.WaitingFor,
 		}
 		requestedUnix := channelInt64Transport(in.RequestedUnix)
 		body.RequestedUnix = &requestedUnix
@@ -3256,11 +3293,11 @@ func ValidateDepartureRequestValue(in *DepartureRequest) error {
 	var body *jsonDepartureRequestTransport
 	{
 		body = &jsonDepartureRequestTransport{
-			ID:       &in.ID,
-			Channel:  &in.Channel,
-			Handle:   &in.Handle,
-			By:       &in.By,
-			Reported: &in.Reported,
+			ID:         &in.ID,
+			Channel:    &in.Channel,
+			Handle:     &in.Handle,
+			By:         &in.By,
+			WaitingFor: &in.WaitingFor,
 		}
 		requestedUnix := channelInt64Transport(in.RequestedUnix)
 		body.RequestedUnix = &requestedUnix
@@ -3305,7 +3342,7 @@ func DecodeDepartureRequest(data []byte) (out *DepartureRequest, err error) {
 			By:            *body.By,
 			RequestedUnix: int64(*body.RequestedUnix),
 			Seq:           int(*body.Seq),
-			Reported:      *body.Reported,
+			WaitingFor:    *body.WaitingFor,
 		}
 	}
 	return out, nil
@@ -4869,10 +4906,11 @@ func decodeAgentTransportToAgent(v *jsonAgentTransport) *Agent {
 
 func decodeChannelTransportToChannel(v *jsonChannelTransport) *Channel {
 	res := &Channel{
-		Name:      *v.Name,
-		Topic:     v.Topic,
-		HeadSeq:   int(*v.HeadSeq),
-		Undecoded: int(*v.Undecoded),
+		Name:         *v.Name,
+		Topic:        v.Topic,
+		HeadSeq:      int(*v.HeadSeq),
+		Undecoded:    int(*v.Undecoded),
+		LeadWithTeam: v.LeadWithTeam,
 	}
 	if v.Pin != nil {
 		res.Pin = decodePinTransportToPin(v.Pin)
@@ -4983,7 +5021,7 @@ func decodeDepartureRequestTransportToDepartureRequest(v *jsonDepartureRequestTr
 		By:            *v.By,
 		RequestedUnix: int64(*v.RequestedUnix),
 		Seq:           int(*v.Seq),
-		Reported:      *v.Reported,
+		WaitingFor:    *v.WaitingFor,
 	}
 
 	return res
@@ -5120,8 +5158,9 @@ func encodeAgentToAgentTransport(v *Agent) *jsonAgentTransport {
 
 func encodeChannelToChannelTransport(v *Channel) *jsonChannelTransport {
 	res := &jsonChannelTransport{
-		Name:  &v.Name,
-		Topic: v.Topic,
+		Name:         &v.Name,
+		Topic:        v.Topic,
+		LeadWithTeam: v.LeadWithTeam,
 	}
 	headSeq := channelIntTransport(v.HeadSeq)
 	res.HeadSeq = &headSeq
@@ -5234,11 +5273,11 @@ func encodeDepartureRequestEventToDepartureRequestEventTransport(v *DepartureReq
 
 func encodeDepartureRequestToDepartureRequestTransport(v *DepartureRequest) *jsonDepartureRequestTransport {
 	res := &jsonDepartureRequestTransport{
-		ID:       &v.ID,
-		Channel:  &v.Channel,
-		Handle:   &v.Handle,
-		By:       &v.By,
-		Reported: &v.Reported,
+		ID:         &v.ID,
+		Channel:    &v.Channel,
+		Handle:     &v.Handle,
+		By:         &v.By,
+		WaitingFor: &v.WaitingFor,
 	}
 	requestedUnix := channelInt64Transport(v.RequestedUnix)
 	res.RequestedUnix = &requestedUnix
@@ -5641,6 +5680,13 @@ func validateChannelJSONValue(path string, value any, description string) error 
 			); err != nil {
 				return err
 			}
+		case "lead_with_team":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "The agent the pin identifies as the channel's lead, as described for the pin's lead, when the channel has at least one other agent. Asked to leave, this agent first waits for a teammate to re-pin the board as the lead. Absent when the pin identifies no agent, and when the lead is the channel's only agent.",
+			); err != nil {
+				return err
+			}
 		case "messages":
 			if err := validateChannelJSONValue4(
 				generatedJSONChildPath(path, key, false),
@@ -5687,6 +5733,7 @@ func validateChannelJSONValue(path string, value any, description string) error 
 			return unknownJSONFieldError(path, key, []string{
 				"departures",
 				"head_seq",
+				"lead_with_team",
 				"messages",
 				"name",
 				"pin",
@@ -5774,13 +5821,6 @@ func validateChannelJSONValue3(path string, value any, description string) error
 			); err != nil {
 				return err
 			}
-		case "reported":
-			if err := validateAgentJSONValue5(
-				generatedJSONChildPath(path, key, false),
-				typed[key], "True once the agent replied to the request line with its handoff report.",
-			); err != nil {
-				return err
-			}
 		case "requested_unix":
 			if err := validateAgentJSONValue4(
 				generatedJSONChildPath(path, key, false),
@@ -5795,15 +5835,22 @@ func validateChannelJSONValue3(path string, value any, description string) error
 			); err != nil {
 				return err
 			}
+		case "waiting_for":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "What the agent's leave of the channel still waits for: 'report' until the agent replies to the request line with its handoff report, 'new_lead' when the agent leads the channel and waits for a teammate to re-pin the board as the lead, and 'leave' when nothing else is needed, including for the channel's last agent. The agent's leave is refused until it is 'leave'.",
+			); err != nil {
+				return err
+			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
 				"by",
 				"channel",
 				"handle",
 				"id",
-				"reported",
 				"requested_unix",
 				"seq",
+				"waiting_for",
 			})
 		}
 	}
@@ -7513,6 +7560,11 @@ func checkChannelChannelValue(in *Channel, active map[any]bool) (string, error) 
 				return generatedJSONChildPath(generatedJSONChildPath("", "departures", false), strconv.Itoa(index1), true) + suffix, err
 			}
 		}
+		if in.LeadWithTeam != nil {
+			if !utf8.ValidString(string(*in.LeadWithTeam)) {
+				return generatedJSONChildPath("", "lead_with_team", false), fmt.Errorf("invalid UTF-8")
+			}
+		}
 	}
 	return "", nil
 }
@@ -7683,6 +7735,9 @@ func checkChannelDepartureRequestValue(in *DepartureRequest, active map[any]bool
 		}
 		if !utf8.ValidString(string(in.By)) {
 			return generatedJSONChildPath("", "by", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.WaitingFor)) {
+			return generatedJSONChildPath("", "waiting_for", false), fmt.Errorf("invalid UTF-8")
 		}
 	}
 	return "", nil

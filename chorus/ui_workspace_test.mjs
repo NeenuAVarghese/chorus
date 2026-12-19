@@ -113,7 +113,7 @@ function unseenCounter(source, oldest, count, peer) {
 
 // createWorkspaceHarness boots marked.umd.js, stream.js, and app.js inside an
 // isolated vm context with deterministic fetch/long-poll control.
-function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], viewsBySwarm = null, handle = '', hash = '', conflictSender = '', reducedMotion = false, initialStorage = [], draftStorage = new Map(), now = null, paintFrames = false, agentLaunchFetch } = {}) {
+function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], viewsBySwarm = null, handle = '', hash = '', conflictSender = '', reducedMotion = false, initialStorage = [], draftStorage = new Map(), now = null, paintFrames = false, agentLaunchFetch, departureFetch } = {}) {
   let currentView = initialView;
   let currentEtag = '"v1"';
   const posted = [];
@@ -571,6 +571,9 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   // heldView, while set, makes every view request wait the same way, so a
   // test can act between a send and the view that shows it.
   let heldView = null;
+  // failingViews, while set, makes every view request fail the way an
+  // unreachable server does.
+  let failingViews = false;
   let heldAcknowledgement = null;
   let rejectAcknowledgement = false;
   const unchangedView = { ok: false, status: 304, headers: { get: () => null } };
@@ -602,6 +605,9 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   async function fetch(url, opts = {}) {
     if (agentLaunchFetch && /\/(?:herdr-teams|agent-chooser)$/.test(url)) {
       return agentLaunchFetch(url, opts);
+    }
+    if (departureFetch && /\/departures(?:\/|$)/.test(url)) {
+      return departureFetch(url, opts);
     }
     if (url === '/swarms') {
       return { ok: true, status: 200, headers: new Map(), async json() { return { swarms }; } };
@@ -682,6 +688,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     }
     viewRequests.push(url);
     if (heldView) await heldView;
+    if (failingViews) return { ok: false, status: 503, headers: { get: () => null }, async json() { return {}; } };
     if (opts.headers["If-None-Match"] !== currentEtag) return viewReply(opts.headers, url);
     if (url.endsWith('/view?wait=0')) return unchangedView;
     // Hold long-polls until explicitly settled or aborted so tests stay deterministic.
@@ -785,6 +792,12 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
       let release;
       heldView = new Promise((resolve) => { release = resolve; });
       return () => { heldView = null; release(); };
+    },
+    // failViews makes every view request fail until the returned function is
+    // called.
+    failViews() {
+      failingViews = true;
+      return () => { failingViews = false; };
     },
     holdAcknowledgements() {
       let release;
@@ -4025,11 +4038,27 @@ test('waiting for an answer continues past the line about another member leaving
   const streamEl = h.byId.get('message-stream');
   assert.match(streamEl.querySelector('.waiting-row')?.textContent || '', /Waiting for @codex/);
 
+  // The person asks @ops to leave, and another person withdraws that: a line
+  // that records an action is no answer, so the person is still waiting.
+  const actionsView = structuredClone(initialView);
+  const sent = actionsView.channels[0].messages.at(-1);
+  const sentSeq = sent.seq;
+  actionsView.channels[0].messages.push(
+    { seq: sentSeq + 1, sender: sent.sender, human: true, sent_at_ms: Date.now(),
+      text: 'asked @ops to hand off its work and leave #passkeys',
+      departure: { request_id: 'q1', handle: 'ops', state: 'requested' } },
+    { seq: sentSeq + 2, sender: 'riley', human: true, sent_at_ms: Date.now(),
+      text: 'withdrew the request for @ops to leave #passkeys',
+      departure: { request_id: 'q1', handle: 'ops', state: 'withdrawn' } });
+  h.pushLiveView(actionsView, '"v-actions"');
+  await h.flush();
+  assert.match(streamEl.querySelector('.waiting-row')?.textContent || '', /Waiting for @codex/,
+    'asking an agent to leave, or withdrawing that, does not answer');
+
   // @ops leaves the channel before @codex answers: the person is still waiting.
-  const leftView = structuredClone(initialView);
-  const sentSeq = leftView.channels[0].messages.at(-1).seq;
+  const leftView = structuredClone(actionsView);
   leftView.channels[0].messages.push({
-    seq: sentSeq + 1, sender: 'ops', model: 'gpt-5.4', sent_at_ms: Date.now(),
+    seq: sentSeq + 3, sender: 'ops', model: 'gpt-5.4', sent_at_ms: Date.now(),
     text: 'ops left #passkeys', gone: 'left', last_seen_unix: Math.floor(Date.now() / 1000),
   });
   h.pushLiveView(leftView, '"v-left"');
@@ -4038,7 +4067,7 @@ test('waiting for an answer continues past the line about another member leaving
   assert.match(streamEl.querySelector('.waiting-row')?.textContent || '', /Waiting for @codex/);
 
   const repliedView = structuredClone(leftView);
-  repliedView.channels[0].messages.push({ seq: sentSeq + 2, sender: 'codex', sent_at_ms: Date.now(), text: 'Keeping it.' });
+  repliedView.channels[0].messages.push({ seq: sentSeq + 4, sender: 'codex', sent_at_ms: Date.now(), text: 'Keeping it.' });
   h.pushLiveView(repliedView, '"v-replied"');
   await h.flush();
   assert.equal(streamEl.querySelector('.waiting-row'), null);
@@ -6356,4 +6385,326 @@ test('question navigation reveals waiting and deferred questions while preservin
   holdDMView();
   await h.flush();
   h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('Ask to leave confirms in place of the card actions, shows what the request waits for after a reload, and withdraws', async () => {
+  const plan = { seq: 1, sender: 'nora', model: 'fixture', sent_at_ms: 1000, lead: 'nora', text: 'Lead: @nora | Ship orders.' };
+  const question = { seq: 2, sender: 'nora', model: 'fixture', sent_at_ms: 2000, text: '@sam should I ship the refund fix today?' };
+  const asked = { seq: 3, sender: 'sam', human: true, sent_at_ms: 3000,
+    text: 'asked @nora to hand off its work and leave #shipping',
+    departure: { request_id: 'q1', handle: 'nora', state: 'requested' } };
+  const withdrawn = { seq: 4, sender: 'sam', human: true, sent_at_ms: 4000,
+    text: 'withdrew the request for @nora to leave #shipping',
+    departure: { request_id: 'q1', handle: 'nora', state: 'withdrawn' } };
+  const pending = (waiting_for) => ({
+    id: 'q1', channel: '#shipping', handle: 'nora', by: 'sam', requested_unix: 3, seq: 3, waiting_for,
+  });
+  // The pin names nora as the lead of both channels, but only #shipping has
+  // a teammate to take over, so only there does Chorus name nora the lead
+  // that waits for one.
+  const supportPlan = { seq: 1, sender: 'nora', model: 'fixture', sent_at_ms: 1000, lead: 'nora', text: 'Lead: @nora | Answer tickets.' };
+  const viewWith = (messages, departures, { registration = 'r-nora', unread = 0, support = [] } = {}) => ({
+    swarm: 'deliveries',
+    channels: [
+      { name: '#shipping', pin: plan, head_seq: messages.at(-1).seq, undecoded: 0, positions: [], messages, departures, lead_with_team: 'nora' },
+      { name: '#support', pin: supportPlan, head_seq: 2, undecoded: 0, positions: [], messages: [supportPlan], departures: support },
+    ],
+    agents: [
+      { handle: 'nora', registration_id: registration, channels: ['#shipping', '#support'], model: 'fixture',
+        watching_on_this_server: true, last_seen_unix: 100, unread_mentions: unread },
+      { handle: 'eli', registration_id: 'r-eli', channels: ['#shipping'], model: 'fixture',
+        watching_on_this_server: true, last_seen_unix: 100 },
+    ],
+    inboxes: [],
+  });
+  const calls = [];
+  let answer = null;
+  const departureFetch = async (url, opts) => {
+    calls.push({ url, method: opts.method, viewer: opts.headers['Chorus-Viewer'], body: opts.body ? JSON.parse(opts.body) : null });
+    return answer();
+  };
+  const created = { ok: true, status: 201, async json() { return pending('report'); } };
+  const openPage = async (view, handle = 'nora') => {
+    const page = createWorkspaceHarness({ initialView: view, swarms: ['deliveries'], handle: 'sam', departureFetch });
+    await page.flush();
+    await page.byId.get('team-list').querySelector(`[data-focus-key="team:${handle}"]`).click();
+    await page.byId.get('member-filter').querySelector('.member-filter-details').click();
+    const card = page.byId.get('agent-details');
+    assert.equal(card.hidden, false);
+    return { page, card };
+  };
+  const control = (card, key) => card.querySelector(`[data-focus-key="${key}"]`);
+  const status = (card) => card.querySelectorAll('.agent-leave-status').map(nodeText);
+  const confirmation = (card) => card.querySelector('.agent-leave.is-confirming');
+
+  // 1. The card's actions are buttons at rest. Opening the confirmation puts
+  // it in place of them, naming the agent and the channel, and says the lead
+  // step only where Chorus names the agent the lead with a teammate.
+  // Opening and cancelling post nothing, and focus returns to the action.
+  const { page, card } = await openPage(viewWith([plan, question], []));
+  for (const key of ['dm:nora', 'leave:nora:#shipping', 'leave:nora:#support']) {
+    assert.ok(control(card, key).classList.contains('btn-tonal'), `${key} looks like a button`);
+  }
+  assert.equal(nodeText(control(card, 'leave:nora:#shipping')), 'Ask to leave #shipping');
+  control(card, 'leave:nora:#shipping').focus();
+  await control(card, 'leave:nora:#shipping').click();
+  assert.equal(nodeText(confirmation(card).querySelector('.agent-leave-title')), 'Ask @nora to leave #shipping?');
+  assert.equal(confirmation(card).attributes['aria-label'], 'Ask @nora to leave #shipping?');
+  assert.deepEqual(status(card), ['@nora will finish or hand off its work. It leads #shipping, ' +
+    'so a teammate must take over first. Its other channels and its terminal stay open.']);
+  assert.equal(nodeText(control(card, 'leave-confirm:nora:#shipping')), 'Ask to leave #shipping');
+  for (const key of ['dm:nora', 'leave:nora:#support']) {
+    assert.equal(control(card, key), null, `${key} is out of the way while confirming`);
+  }
+  assert.equal(nodeText(page.document.activeElement), 'Cancel', 'focus moves to Cancel');
+  await page.document.activeElement.click();
+  assert.equal(confirmation(card), null);
+  assert.ok(control(card, 'dm:nora'));
+  assert.equal(nodeText(page.document.activeElement), 'Ask to leave #shipping', 'Cancel returns focus to the action');
+  await control(card, 'leave:nora:#support').click();
+  assert.doesNotMatch(status(card)[0], /leads/, 'the only agent of #support has nobody to take over');
+  await control(card, 'leave:nora:#support').click();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(page.posted, []);
+
+  // 2. A new session of nora closes a confirmation opened for the old one, so
+  // the person never asks a session they did not confirm for.
+  await control(card, 'leave:nora:#shipping').click();
+  page.pushLiveView(viewWith([plan, question], [], { registration: 'r-nora-2' }), '"new-session"');
+  await page.flush();
+  assert.equal(confirmation(card), null, 'the confirmation closes for a new session');
+  assert.ok(control(card, 'leave:nora:#shipping'));
+  page.pushLiveView(viewWith([plan, question], []), '"old-session"');
+  await page.flush();
+  assert.equal(confirmation(card), null, 'a confirmation closed for another session does not come back');
+
+  // 3. Confirming asks once as the person, for the session shown. Until a
+  // view read after the ask arrives, the card shows the request Chorus saved
+  // and offers no second request.
+  await control(card, 'leave:nora:#shipping').click();
+  answer = () => created;
+  const releaseAfterAsk = page.holdViews();
+  const viewsBeforeAsk = page.viewRequests.length;
+  await control(card, 'leave-confirm:nora:#shipping').click();
+  await page.flush();
+  assert.equal(page.viewRequests.at(-1), '/swarms/deliveries/view?wait=0', 'an accepted ask asks for a fresh view');
+  assert.ok(page.viewRequests.length > viewsBeforeAsk);
+  assert.deepEqual(calls, [{
+    url: '/swarms/deliveries/departures', method: 'POST', viewer: 'sam',
+    body: { channel: '#shipping', handle: 'nora', registration_id: 'r-nora' },
+  }]);
+  assert.deepEqual(status(card), ['Asked to leave #shipping · waiting for its handoff report']);
+  assert.ok(control(card, 'leave-withdraw:nora:#shipping'));
+  assert.equal(control(card, 'leave:nora:#shipping'), null, 'no second request while the view catches up');
+  assert.ok(control(card, 'leave:nora:#support'), 'the other channel keeps its own action');
+
+  // 4. The view read after the ask lists the request and decides from then
+  // on: the roster says what it waits for once nora has read the request
+  // line, the line takes no reply, and it answers none of the agent's
+  // questions.
+  page.pushLiveView(viewWith([plan, question, asked], [pending('report')], { unread: 1 }), '"unread"');
+  releaseAfterAsk();
+  await page.flush();
+  assert.equal(page.window.ChorusUI.state.acceptedLeaveCalls.length, 0, 'the view read after the ask replaces its result');
+  assert.deepEqual(status(card), ['Asked to leave #shipping · waiting for its handoff report']);
+  const roster = () => page.byId.get('team-list').querySelector('[data-focus-key="team:nora"]');
+  assert.equal(roster().querySelector('.team-role.is-leaving'), null, 'an unread mention keeps its place in the roster');
+  assert.ok(roster().querySelector('.team-role.is-unread'));
+  const askedView = viewWith([plan, question, asked], [pending('report')]);
+  page.pushLiveView(askedView, '"asked"');
+  await page.flush();
+  const leaving = roster().querySelector('.team-role.is-leaving');
+  assert.equal(nodeText(leaving), 'Asked to leave #shipping');
+  assert.equal(leaving.attributes.title, 'Asked to leave #shipping · waiting for its handoff report');
+  await page.byId.get('member-filter').querySelector('.member-filter-clear').click();
+  await page.byId.get('primary-nav').querySelector('[data-nav-key="channel:#shipping"]').click();
+  const stream = page.byId.get('message-stream');
+  assert.ok(stream.querySelector('[data-focus-key="reply:#shipping:2"]'));
+  assert.equal(stream.querySelector('[data-focus-key="reply:#shipping:3"]'), null, 'a request line takes no reply');
+  const questions = page.window.ChorusStream.computeAttention(askedView, 'sam').questions;
+  assert.deepEqual(Array.from(questions, (q) => q.message.seq), [2], 'asking @nora to leave answers none of its questions');
+
+  // 5. After the report, the lead waits for a teammate; a reload shows the
+  // same state from the view alone.
+  const reported = await openPage(viewWith([plan, question, asked], [pending('new_lead')]));
+  assert.deepEqual(status(reported.card),
+    ['Asked to leave #shipping · handoff reported · waiting for a teammate to take over as lead']);
+  assert.ok(control(reported.card, 'leave:nora:#support'), 'the other channel can still be asked');
+
+  // 6. Withdrawing ends the request at once, while the only view still lists
+  // it, and the view read after the withdrawal decides.
+  answer = () => ({ ok: true, status: 204 });
+  const releaseAfterWithdraw = reported.page.holdViews();
+  await control(reported.card, 'leave-withdraw:nora:#shipping').click();
+  await reported.page.flush();
+  assert.deepEqual(calls.at(-1), { url: '/swarms/deliveries/departures/q1', method: 'DELETE', viewer: 'sam', body: null });
+  assert.deepEqual(status(reported.card), []);
+  assert.equal(nodeText(control(reported.card, 'leave:nora:#shipping')), 'Ask to leave #shipping');
+  reported.page.pushLiveView(viewWith([plan, question, asked, withdrawn], []), '"withdrawn"');
+  releaseAfterWithdraw();
+  await reported.page.flush();
+  assert.equal(reported.page.byId.get('team-list').querySelector('.team-role.is-leaving'), null);
+  assert.ok(control(reported.card, 'leave:nora:#shipping'));
+
+  // 7. A refusal stays beside the confirmation, which stays open.
+  answer = () => ({
+    ok: false, status: 409,
+    async json() { return { name: 'agent_unavailable', message: 'the agent is not in this channel' }; },
+  });
+  await control(reported.card, 'leave:nora:#shipping').click();
+  await control(reported.card, 'leave-confirm:nora:#shipping').click();
+  await reported.page.flush();
+  const refusal = reported.card.querySelector('.agent-leave-error');
+  assert.equal(refusal.attributes.role, 'alert');
+  assert.equal(nodeText(refusal), '@nora is no longer in #shipping as the session shown here. Check its details again.');
+  assert.ok(control(reported.card, 'leave-confirm:nora:#shipping'), 'the confirmation stays open');
+
+  // 8. Nothing of an ask outlives the view read after it. #shipping is then
+  // removed and created again, starting over at seq 1, and nora joins it in
+  // the same session: the new channel has no request, and the card offers
+  // to ask.
+  const late = await openPage(viewWith([plan, question], []));
+  answer = () => created;
+  const releaseLate = late.page.holdViews();
+  await control(late.card, 'leave:nora:#shipping').click();
+  await control(late.card, 'leave-confirm:nora:#shipping').click();
+  await late.page.flush();
+  assert.ok(control(late.card, 'leave-withdraw:nora:#shipping'));
+  late.page.pushLiveView(viewWith([plan, question, asked], [pending('report')]), '"late-asked"');
+  releaseLate();
+  await late.page.flush();
+  assert.ok(control(late.card, 'leave-withdraw:nora:#shipping'));
+  const restart = { seq: 1, sender: 'eli', model: 'fixture', sent_at_ms: 9000, text: 'Starting #shipping again.' };
+  late.page.pushLiveView(viewWith([restart], []), '"late-recreated"');
+  await late.page.flush();
+  assert.equal(control(late.card, 'leave-withdraw:nora:#shipping'), null, 'a channel created again has no request');
+  assert.ok(control(late.card, 'leave:nora:#shipping'));
+
+  // 9. An agent in one channel keeps only its terminal.
+  const single = await openPage(viewWith([plan, question], []), 'eli');
+  await control(single.card, 'leave:eli:#shipping').click();
+  assert.deepEqual(status(single.card), ['@eli will finish or hand off its work. Its terminal stays open.']);
+
+  // 10. Each call owns its progress. While the request for #shipping is
+  // being sent, withdrawing the request for #support neither re-enables
+  // #shipping's confirmation nor ends its wait, and #shipping's answer
+  // leaves the #support withdrawal standing.
+  const supportRequest = { id: 'q2', channel: '#support', handle: 'nora', by: 'sam', requested_unix: 5, seq: 2, waiting_for: 'leave' };
+  const both = await openPage(viewWith([plan, question], [], { support: [supportRequest] }));
+  const releaseBoth = both.page.holdViews();
+  await control(both.card, 'leave:nora:#shipping').click();
+  let answerAsk = null;
+  answer = () => new Promise((resolve) => { answerAsk = () => resolve(created); });
+  const shippingConfirm = control(both.card, 'leave-confirm:nora:#shipping');
+  const callsBeforeShipping = calls.length;
+  await shippingConfirm.click();
+  await both.page.flush();
+  assert.equal(control(both.card, 'leave-confirm:nora:#shipping').disabled, true, 'the #shipping request is being sent');
+  await shippingConfirm.click();
+  assert.equal(calls.length, callsBeforeShipping + 1, 'another activation cannot resend a busy channel action');
+  answer = () => ({ ok: true, status: 204 });
+  await control(both.card, 'leave-withdraw:nora:#support').click();
+  await both.page.flush();
+  assert.deepEqual(calls.at(-1), { url: '/swarms/deliveries/departures/q2', method: 'DELETE', viewer: 'sam', body: null });
+  assert.equal(control(both.card, 'leave-withdraw:nora:#support'), null, 'the #support withdrawal is accepted');
+  assert.equal(control(both.card, 'leave-confirm:nora:#shipping').disabled, true, 'the #shipping request is still being sent');
+  answerAsk();
+  await both.page.flush();
+  assert.deepEqual(status(both.card), ['Asked to leave #shipping · waiting for its handoff report']);
+  assert.ok(control(both.card, 'leave:nora:#support'), 'the #shipping answer leaves the #support withdrawal standing');
+  both.page.pushLiveView(viewWith([plan, question, asked], [pending('report')]), '"both-settled"');
+  releaseBoth();
+  await both.page.flush();
+  assert.deepEqual(status(both.card), ['Asked to leave #shipping · waiting for its handoff report']);
+  assert.ok(control(both.card, 'leave:nora:#support'));
+
+  // 11. With the view down, only the latest accepted ask or withdrawal for
+  // this session and channel stands. The recovering view takes over again.
+  const failing = await openPage(viewWith([plan, question], []));
+  const restoreViews = failing.page.failViews();
+  answer = () => created;
+  await control(failing.card, 'leave:nora:#shipping').click();
+  await control(failing.card, 'leave-confirm:nora:#shipping').click();
+  await failing.page.flush();
+  assert.equal(failing.page.window.ChorusUI.state.connectionState, 'error', 'the view failed to load');
+  assert.deepEqual(status(failing.card), ['Asked to leave #shipping · waiting for its handoff report']);
+  assert.equal(control(failing.card, 'leave:nora:#shipping'), null, 'no second request while the view fails');
+  answer = () => ({ ok: true, status: 204 });
+  await control(failing.card, 'leave-withdraw:nora:#shipping').click();
+  await failing.page.flush();
+  assert.ok(control(failing.card, 'leave:nora:#shipping'), 'the withdrawal restores the ask action while the view is down');
+  const laterRequest = { ...pending('report'), id: 'q3', seq: 5 };
+  answer = () => ({ ok: true, status: 201, async json() { return laterRequest; } });
+  await control(failing.card, 'leave:nora:#shipping').click();
+  await control(failing.card, 'leave-confirm:nora:#shipping').click();
+  await failing.page.flush();
+  const accepted = () => failing.page.window.ChorusUI.state.acceptedLeaveCalls;
+  assert.equal(accepted().length, 1, 'ask, withdraw, and ask again retain only the latest outcome');
+  assert.equal(accepted()[0].request.id, 'q3');
+  assert.ok(control(failing.card, 'leave-withdraw:nora:#shipping'));
+  assert.equal(control(failing.card, 'leave:nora:#shipping'), null);
+  restoreViews();
+  const askedAgain = { ...asked, seq: 5, departure: { ...asked.departure, request_id: 'q3' } };
+  const handoff = { seq: 6, sender: 'nora', model: 'fixture', sent_at_ms: 6000, text: 'Eli will take over.' };
+  failing.page.pushLiveView(viewWith([plan, question, asked, withdrawn, askedAgain, handoff],
+    [{ ...laterRequest, waiting_for: 'new_lead' }]), '"recovered"');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await failing.page.flush();
+  assert.equal(accepted().length, 0, 'the first recovered view clears the saved outcome');
+  assert.deepEqual(status(failing.card),
+    ['Asked to leave #shipping · handoff reported · waiting for a teammate to take over as lead']);
+  failing.page.window.ChorusUI.state.pollAbort?.abort();
+
+  // 12. An answer that arrives after the person moved on closes nothing it
+  // does not own. The person confirms #shipping, closes the card while the
+  // request is sent, reopens it and opens the confirmation for #support:
+  // the #shipping answer leaves that confirmation open.
+  const moved = await openPage(viewWith([plan, question], []));
+  const releaseMoved = moved.page.holdViews();
+  let answerMoved = null;
+  answer = () => new Promise((resolve) => { answerMoved = () => resolve(created); });
+  await control(moved.card, 'leave:nora:#shipping').click();
+  await control(moved.card, 'leave-confirm:nora:#shipping').click();
+  await moved.page.flush();
+  await control(moved.card, 'close-agent').click();
+  await moved.page.byId.get('member-filter').querySelector('.member-filter-details').click();
+  assert.equal(control(moved.card, 'leave:nora:#shipping').disabled, true, 'the #shipping request is still being sent');
+  await control(moved.card, 'leave:nora:#support').click();
+  answerMoved();
+  await moved.page.flush();
+  assert.equal(nodeText(confirmation(moved.card).querySelector('.agent-leave-title')), 'Ask @nora to leave #support?',
+    'the #shipping answer leaves the #support confirmation open');
+  assert.deepEqual(status(moved.card).at(-1), 'Asked to leave #shipping · waiting for its handoff report');
+  releaseMoved();
+  moved.page.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('The line that ends a request to leave is written by Chorus, not by the agent', async () => {
+  const report = { seq: 1, sender: 'nora', model: 'fixture', sent_at_ms: 1000, text: 'Refunds ship tomorrow.' };
+  const ended = { seq: 2, sender: 'nora', sent_at_ms: 2000,
+    text: 'the request for nora to leave #shipping ended: its session ended',
+    departure: { request_id: 'q1', handle: 'nora', state: 'dropped' } };
+  const view = {
+    swarm: 'deliveries',
+    channels: [{ name: '#shipping', head_seq: 2, undecoded: 0, positions: [], messages: [report, ended], departures: [] }],
+    agents: [{ handle: 'nora', registration_id: 'r-nora', channels: ['#shipping'], model: 'fixture', last_seen_unix: 100 }],
+    inboxes: [{ recipient: 'sam', head_seq: 1, read_seq: 1, messages: [{
+      seq: 1, sender: 'nora', sent_at_ms: 1500, text: 'Please share the release date.', channel: '#shipping',
+    }] }],
+  };
+  const page = createWorkspaceHarness({ initialView: view, swarms: ['deliveries'], handle: 'sam' });
+  await page.flush();
+  const stream = page.window.ChorusStream;
+  assert.equal(stream.writtenByChorus(ended), true);
+  assert.equal(stream.writtenByChorus({ ...ended, departure: { ...ended.departure, state: 'requested' } }), false);
+  assert.equal(stream.matchesMember(ended, 'nora'), false, 'filtering by @nora leaves out the line Chorus wrote');
+  await page.byId.get('primary-nav').querySelector('[data-nav-key="channel:#shipping"]').click();
+  const row = page.byId.get('message-stream').querySelector('[data-message-key="#shipping:2"]');
+  assert.ok(row.classList.contains('is-departure-event'));
+  assert.equal(nodeText(row.querySelector('.plan-event-summary')), ended.text);
+  assert.equal(row.querySelector('.plan-event-author'), null, 'the line names the agent in its text only');
+  assert.equal(row.querySelector('[data-focus-key^="reply:"]'), null);
+  const map = page.byId.get('discussion-map');
+  assert.deepEqual(map.querySelectorAll('.map-dot').map((dot) => dot.dataset.focusKey),
+    ['map-dot:#shipping:1', 'map-dot:@sam:1'], 'the channel timeline plots the messages people sent');
 });

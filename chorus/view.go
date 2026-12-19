@@ -539,11 +539,18 @@ func (v *viewService) build(
 	backlogs := make(map[string]mentionBacklog)
 	channels := []*genview.Channel{}
 	current := newCurrentChannels(sw)
-	for key, topic := range snap {
-		name, ok := strings.CutPrefix(key, prefixChannel)
-		if !ok {
-			continue
+	// One pass over the snapshot finds each channel's topic and the handles
+	// with a stored departure request in it.
+	topics := make(map[string]string)
+	requested := make(map[string][]string)
+	for key, value := range snap {
+		if name, ok := strings.CutPrefix(key, prefixChannel); ok {
+			topics[name] = value
+		} else if handle, name, ok := parseDepartureMapKey(key); ok {
+			requested[name] = append(requested[name], handle)
 		}
+	}
+	for name, topic := range topics {
 		events, generation, err := sw.snapshotTarget(ctx, name)
 		if err != nil {
 			return nil, err
@@ -553,7 +560,7 @@ func (v *viewService) build(
 		if err != nil {
 			return nil, err
 		}
-		channel := viewChannel(snap, subsByAgent, name, topic, msgs, undecoded)
+		channel := viewChannel(snap, subsByAgent, name, topic, msgs, undecoded, requested[name])
 		addUnreadMentions(backlogs, msgs, channel.HeadSeq, readers[name])
 		channels = append(channels, channel)
 		if attention != nil && len(msgs) > 0 {
@@ -678,14 +685,16 @@ func channelPin(raw string) *genview.Pin {
 
 // viewChannel builds one channel's entry: its topic, pin, the read position
 // and mention state of each present subscribed member, msgs, its retained
-// messages, and undecoded, the number of stored entries that are missing
-// from msgs because they could not be decoded.
+// messages, undecoded, the number of stored entries that are missing from
+// msgs because they could not be decoded, and the pending departure requests
+// among those stored for the requested handles.
 func viewChannel(
 	snap map[string]string,
 	subsByAgent map[string][]string,
 	name, topic string,
 	msgs []storedMessage,
 	undecoded int,
+	requested []string,
 ) *genview.Channel {
 	head := parseSeq(snap[headMapKey(name)])
 	ch := &genview.Channel{
@@ -693,19 +702,18 @@ func viewChannel(
 		HeadSeq:   head,
 		Positions: []*genview.Position{},
 		Undecoded: undecoded,
-		// Each request is listed only while pending, by the same predicate
-		// read, send, and leave use.
-		Departures: channelDepartures(snap, name),
 	}
 	if topic != "" {
 		ch.Topic = &topic
 	}
 	ch.Pin = channelPin(snap[pinMapKey(name)])
 	mentionAll := parseSeq(snap[mentionMapKey("all", name)])
+	var members channelMembers
 	for handle, subs := range subsByAgent {
 		if !slices.Contains(subs, name) {
 			continue
 		}
+		members.add(snap, handle)
 		read := parseSeq(snap[cursorMapKey(handle, name)])
 		mention := max(parseSeq(snap[mentionMapKey(strings.ToLower(handle), name)]), mentionAll)
 		ch.Positions = append(ch.Positions, &genview.Position{
@@ -716,6 +724,14 @@ func viewChannel(
 		})
 	}
 	slices.SortFunc(ch.Positions, func(a, b *genview.Position) int { return strings.Compare(a.Handle, b.Handle) })
+	// Each request is listed only while pending, by the same predicate read,
+	// send, and leave use, and says what it waits for by the rule the leave
+	// refusal uses; the lead that would wait for a teammate comes from the
+	// same rule, so the dashboard can say so before anyone is asked.
+	ch.Departures = channelDepartures(snap, name, requested, members)
+	if lead := leadWithTeam(snap, name, members); lead != "" {
+		ch.LeadWithTeam = &lead
+	}
 	ch.Messages = viewMessages(msgs)
 	return ch
 }

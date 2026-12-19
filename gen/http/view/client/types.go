@@ -148,8 +148,12 @@ type RequestDepartureResponseBody struct {
 	// Sequence number of the channel line that asked the agent. The agent's
 	// handoff report replies to it.
 	Seq *int `form:"seq,omitempty" json:"seq,omitempty" xml:"seq,omitempty"`
-	// True once the agent replied to the request line with its handoff report.
-	Reported *bool `form:"reported,omitempty" json:"reported,omitempty" xml:"reported,omitempty"`
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor *string `form:"waiting_for,omitempty" json:"waiting_for,omitempty" xml:"waiting_for,omitempty"`
 }
 
 // ObserveTerminalResponseBody is the type of the "view" service
@@ -599,6 +603,12 @@ type ChannelResponseBody struct {
 	Undecoded *int `form:"undecoded,omitempty" json:"undecoded,omitempty" xml:"undecoded,omitempty"`
 	// Pending requests that an agent leave this channel, sorted by handle.
 	Departures []*DepartureRequestResponseBody `form:"departures,omitempty" json:"departures,omitempty" xml:"departures,omitempty"`
+	// The agent the pin identifies as the channel's lead, as described for the
+	// pin's lead, when the channel has at least one other agent. Asked to leave,
+	// this agent first waits for a teammate to re-pin the board as the lead.
+	// Absent when the pin identifies no agent, and when the lead is the channel's
+	// only agent.
+	LeadWithTeam *string `form:"lead_with_team,omitempty" json:"lead_with_team,omitempty" xml:"lead_with_team,omitempty"`
 }
 
 // PinResponseBody is used to define fields on response body types.
@@ -735,8 +745,12 @@ type DepartureRequestResponseBody struct {
 	// Sequence number of the channel line that asked the agent. The agent's
 	// handoff report replies to it.
 	Seq *int `form:"seq,omitempty" json:"seq,omitempty" xml:"seq,omitempty"`
-	// True once the agent replied to the request line with its handoff report.
-	Reported *bool `form:"reported,omitempty" json:"reported,omitempty" xml:"reported,omitempty"`
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor *string `form:"waiting_for,omitempty" json:"waiting_for,omitempty" xml:"waiting_for,omitempty"`
 }
 
 // InboxResponseBody is used to define fields on response body types.
@@ -1369,7 +1383,7 @@ func NewRequestDepartureDepartureRequestCreated(body *RequestDepartureResponseBo
 		By:            *body.By,
 		RequestedUnix: *body.RequestedUnix,
 		Seq:           *body.Seq,
-		Reported:      *body.Reported,
+		WaitingFor:    *body.WaitingFor,
 	}
 
 	return v
@@ -1630,8 +1644,8 @@ func ValidateRequestDepartureResponseBody(body *RequestDepartureResponseBody) (e
 	if body.Seq == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("seq", "body"))
 	}
-	if body.Reported == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("reported", "body"))
+	if body.WaitingFor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("waiting_for", "body"))
 	}
 	if body.Channel != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
@@ -1645,6 +1659,11 @@ func ValidateRequestDepartureResponseBody(body *RequestDepartureResponseBody) (e
 	if body.Seq != nil {
 		if *body.Seq < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", *body.Seq, 1, true))
+		}
+	}
+	if body.WaitingFor != nil {
+		if !(*body.WaitingFor == "report" || *body.WaitingFor == "new_lead" || *body.WaitingFor == "leave") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.waiting_for", *body.WaitingFor, []any{"report", "new_lead", "leave"}))
 		}
 	}
 	return
@@ -2339,6 +2358,9 @@ func ValidateChannelResponseBody(body *ChannelResponseBody) (err error) {
 			}
 		}
 	}
+	if body.LeadWithTeam != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.lead_with_team", *body.LeadWithTeam, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	return
 }
 
@@ -2398,6 +2420,9 @@ func validateChannelResponseBody(body *ChannelResponseBody, path string) (err er
 				err = goa.MergeErrors(err, err2)
 			}
 		}
+	}
+	if body.LeadWithTeam != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".lead_with_team", *body.LeadWithTeam, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return
 }
@@ -2722,8 +2747,8 @@ func ValidateDepartureRequestResponseBody(body *DepartureRequestResponseBody) (e
 	if body.Seq == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("seq", "body"))
 	}
-	if body.Reported == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("reported", "body"))
+	if body.WaitingFor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("waiting_for", "body"))
 	}
 	if body.Channel != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
@@ -2737,6 +2762,11 @@ func ValidateDepartureRequestResponseBody(body *DepartureRequestResponseBody) (e
 	if body.Seq != nil {
 		if *body.Seq < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", *body.Seq, 1, true))
+		}
+	}
+	if body.WaitingFor != nil {
+		if !(*body.WaitingFor == "report" || *body.WaitingFor == "new_lead" || *body.WaitingFor == "leave") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.waiting_for", *body.WaitingFor, []any{"report", "new_lead", "leave"}))
 		}
 	}
 	return
@@ -2763,8 +2793,8 @@ func validateDepartureRequestResponseBody(body *DepartureRequestResponseBody, pa
 	if body.Seq == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("seq", path))
 	}
-	if body.Reported == nil {
-		err = goa.MergeErrors(err, goa.MissingFieldError("reported", path))
+	if body.WaitingFor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("waiting_for", path))
 	}
 	if body.Channel != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern(path+".channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
@@ -2778,6 +2808,11 @@ func validateDepartureRequestResponseBody(body *DepartureRequestResponseBody, pa
 	if body.Seq != nil {
 		if *body.Seq < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".seq", *body.Seq, 1, true))
+		}
+	}
+	if body.WaitingFor != nil {
+		if !(*body.WaitingFor == "report" || *body.WaitingFor == "new_lead" || *body.WaitingFor == "leave") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError(path+".waiting_for", *body.WaitingFor, []any{"report", "new_lead", "leave"}))
 		}
 	}
 	return

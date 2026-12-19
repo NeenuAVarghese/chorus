@@ -901,6 +901,11 @@ html, body {
   font-weight: 600;
 }
 
+/* A member asked to leave a channel: the line says so in place of its role. */
+.team-role.is-leaving {
+  color: var(--text-secondary);
+}
+
 /* An agent that expired or left: still listed, visibly not there. */
 .team-item.is-departed .team-avatar {
   opacity: 0.5;
@@ -3432,10 +3437,62 @@ input[type="search"]::-webkit-search-decoration {
   border-block-start: 1px solid var(--border);
 }
 
-.detail-actions .stream-action {
-  min-block-size: 34px;
-  padding: 0 11px;
+/* A long handle or channel name wraps inside its button, from its start,
+   rather than pushing the card wider than the screen. */
+.detail-actions > button,
+.agent-leave-actions > button {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+/* Asking an agent to leave a channel: the confirmation, in place of the
+   card's actions, and each pending request with what it waits for. */
+.agent-leave {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+.agent-leave.is-confirming {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.agent-leave-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.agent-leave-status {
+  margin: 0;
+  color: var(--text-primary);
   font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.agent-leave-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.agent-leave-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* Shared Buttons & Badges */

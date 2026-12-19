@@ -321,7 +321,7 @@ paths:
                             - by
                             - requested_unix
                             - seq
-                            - reported
+                            - waiting_for
                 "409":
                     description: |-
                         invalid_viewer: The viewer handle is reserved or belongs to an active agent or local service.
@@ -811,36 +811,41 @@ definitions:
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
             head_seq:
                 type: integer
                 description: Sequence number of the latest message published to the channel.
                 example: 14
                 format: int64
                 minimum: 0
+            lead_with_team:
+                type: string
+                description: The agent the pin identifies as the channel's lead, as described for the pin's lead, when the channel has at least one other agent. Asked to leave, this agent first waits for a teammate to re-pin the board as the lead. Absent when the pin identifies no agent, and when the lead is the channel's only agent.
+                example: lead
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
             messages:
                 type: array
                 items:
@@ -947,31 +952,32 @@ definitions:
                   channel: '#docs'
                   handle: api
                   id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                  reported: false
                   requested_unix: 1793467312
                   seq: 40
+                  waiting_for: report
                 - by: you
                   channel: '#docs'
                   handle: api
                   id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                  reported: false
                   requested_unix: 1793467312
                   seq: 40
+                  waiting_for: report
                 - by: you
                   channel: '#docs'
                   handle: api
                   id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                  reported: false
                   requested_unix: 1793467312
                   seq: 40
+                  waiting_for: report
                 - by: you
                   channel: '#docs'
                   handle: api
                   id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                  reported: false
                   requested_unix: 1793467312
                   seq: 40
+                  waiting_for: report
             head_seq: 14
+            lead_with_team: lead
             messages:
                 - channel: '#h'
                   departure:
@@ -1291,10 +1297,6 @@ definitions:
                 type: string
                 description: Request ID. Withdrawing names it, so a request made later for the same agent is never affected.
                 example: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-            reported:
-                type: boolean
-                description: True once the agent replied to the request line with its handoff report.
-                example: false
             requested_unix:
                 type: integer
                 description: Unix time in seconds of the request.
@@ -1306,15 +1308,23 @@ definitions:
                 example: 40
                 format: int64
                 minimum: 1
+            waiting_for:
+                type: string
+                description: 'What the agent''s leave of the channel still waits for: ''report'' until the agent replies to the request line with its handoff report, ''new_lead'' when the agent leads the channel and waits for a teammate to re-pin the board as the lead, and ''leave'' when nothing else is needed, including for the channel''s last agent. The agent''s leave is refused until it is ''leave''.'
+                example: report
+                enum:
+                    - report
+                    - new_lead
+                    - leave
         description: A person's pending request that one registration of an agent leave one channel. It stays pending until the agent's leave fulfills it, a person withdraws it, or another session registers the handle.
         example:
             by: you
             channel: '#docs'
             handle: api
             id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-            reported: false
             requested_unix: 1793467312
             seq: 40
+            waiting_for: report
         required:
             - id
             - channel
@@ -1322,7 +1332,7 @@ definitions:
             - by
             - requested_unix
             - seq
-            - reported
+            - waiting_for
     DepartureRequestEvent:
         title: DepartureRequestEvent
         type: object
@@ -1917,31 +1927,32 @@ definitions:
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                       head_seq: 14
+                      lead_with_team: lead
                       messages:
                         - channel: '#h'
                           departure:
@@ -2030,31 +2041,32 @@ definitions:
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                       head_seq: 14
+                      lead_with_team: lead
                       messages:
                         - channel: '#h'
                           departure:
@@ -2143,31 +2155,32 @@ definitions:
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                         - by: you
                           channel: '#docs'
                           handle: api
                           id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
                           requested_unix: 1793467312
                           seq: 40
+                          waiting_for: report
                       head_seq: 14
+                      lead_with_team: lead
                       messages:
                         - channel: '#h'
                           departure:
@@ -2642,31 +2655,32 @@ definitions:
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                   head_seq: 14
+                  lead_with_team: lead
                   messages:
                     - channel: '#h'
                       departure:
@@ -2755,31 +2769,32 @@ definitions:
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                   head_seq: 14
+                  lead_with_team: lead
                   messages:
                     - channel: '#h'
                       departure:
@@ -2868,31 +2883,32 @@ definitions:
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                     - by: you
                       channel: '#docs'
                       handle: api
                       id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                      reported: false
                       requested_unix: 1793467312
                       seq: 40
+                      waiting_for: report
                   head_seq: 14
+                  lead_with_team: lead
                   messages:
                     - channel: '#h'
                       departure:

@@ -26,6 +26,9 @@
     inspectAgent,
     bindMemberPreview,
     matchesMember,
+    writtenByChorus,
+    canAnswer,
+    leaveSummary,
     closeAgentDrawer,
     unreadMentionsSummary,
     wakeProblemSummary,
@@ -1221,7 +1224,7 @@
       const repliedPositions = new Set();
       const lastMentionSeq = new Map();
       for (const m of ch.messages || []) {
-        if (m.sender !== me || m.gone || m.standalone) continue;
+        if (m.sender !== me || !canAnswer(m) || m.standalone) continue;
         if (m.reply_position) {
           const position = positionKey(m.reply_position);
           if (position) repliedPositions.add(position);
@@ -1249,8 +1252,8 @@
       }
       let newestUnansweredMs;
       for (const m of ch.messages || []) {
-        // A departure line (m.gone) is addressed to nobody.
-        if (m.sender === me || m.gone) continue;
+        // A line Chorus wrote is addressed to nobody.
+        if (m.sender === me || writtenByChorus(m)) continue;
         if (ch.pin && ch.pin.seq === m.seq) continue;
         // A reply addresses the exact author, even after the parent post is trimmed.
         const addressed = m.reply_to
@@ -1435,7 +1438,7 @@
             if (group !== filter) continue;
           }
           for (const message of channel.messages || []) {
-            if (!message.gone) out.push({ target: channel.name, message });
+            if (!writtenByChorus(message)) out.push({ target: channel.name, message });
           }
         }
       }
@@ -1444,7 +1447,7 @@
           const recipient = inbox.recipient;
           const targetAddr = `@${recipient}`;
           for (const message of inbox.messages || []) {
-            if (message.gone) continue;
+            if (writtenByChorus(message)) continue;
             if (filter !== "all") {
               const [a, b] = message.sender <= recipient
                 ? [message.sender, recipient]
@@ -1499,9 +1502,25 @@
     return retainedMessages(view);
   }
 
-  // Member filtering matches an exact sender and excludes system departures.
+  // Member filtering matches an exact sender and excludes lines Chorus wrote.
   function matchesMember(message, handle) {
-    return !handle || (!message?.gone && message?.sender === handle);
+    return !handle || (!writtenByChorus(message) && message?.sender === handle);
+  }
+
+  // writtenByChorus reports whether Chorus wrote message rather than its
+  // sender: a departure line, or the line that ends a request that an agent
+  // leave a channel. Nobody sent such a line, so it answers nothing,
+  // addresses nobody, and is never a member's latest message.
+  function writtenByChorus(message) {
+    return Boolean(message?.gone) || message?.departure?.state === "dropped";
+  }
+
+  // canAnswer reports whether message is something its sender said, which
+  // can answer a question or end a wait for a reply. A line Chorus wrote
+  // cannot, and neither can a line that records what a person did rather
+  // than said: asking an agent to leave a channel, or withdrawing that.
+  function canAnswer(message) {
+    return !message?.gone && !message?.departure;
   }
 
   // The stream combines the sender filter with the reader’s text query.
@@ -1912,8 +1931,8 @@
     function addConversation(conversation, messages, pinSeq) {
       if (overview && filter !== "all" && window.ChorusUI.conversationGroup(conversation, me) !== filter) return;
       for (const message of messages || []) {
-        // A departure notice does not stand for a message someone sent.
-        if (message.gone) continue;
+        // A line Chorus wrote does not stand for a message someone sent.
+        if (writtenByChorus(message)) continue;
         const target = conversation.kind === "channel" ? conversation.name : message.target;
         const turn = { target, message, key: `${target}:${message.seq}`, isPin: message.seq === pinSeq };
         if ((!overview && !state.memberFilter) || matches(turn, state)) turns.push(turn);
@@ -1924,7 +1943,7 @@
     // ordered entries. Standalone timeline updates build the same entries.
     if (channel) {
       for (const { target, message } of targetEntries ?? targetEntriesForScope(state)) {
-        if (message.gone) continue;
+        if (writtenByChorus(message)) continue;
         const turn = {
           target,
           message,
@@ -1965,7 +1984,7 @@
       for (const message of channel.messages || []) {
         if (message.seq !== lastSequence + 1) previous = undefined;
         lastSequence = message.seq;
-        if (message.gone) continue;
+        if (writtenByChorus(message)) continue;
 
         const before = previous;
         previous = message;
@@ -3597,9 +3616,11 @@
       return planArticle;
     }
 
-    // A departure line gets the same quiet single line as the plan caption:
-    // the member did not write it, so it has no avatar and no reply action.
-    if (message.gone) {
+    // A line Chorus wrote gets the same quiet single line as the plan
+    // caption: the member did not write it, so it has no avatar and no reply
+    // action. A departure line names its member; the line that ends a request
+    // already names the agent in its text.
+    if (writtenByChorus(message)) {
       const departure = element("article", `message-row is-departure-event${isSelected ? " is-selected" : ""}`);
       departure.dataset.messageKey = key;
       departure.dataset.messageSender = message.sender;
@@ -3608,7 +3629,7 @@
       happenedAt.title = new Date(message.sent_at_ms).toLocaleString();
       departure.append(
         element("div", "plan-event-line",
-          makeSenderBtn(message.sender, "plan-event-author", `departed-sender:${key}`, false),
+          ...(message.gone ? [makeSenderBtn(message.sender, "plan-event-author", `departed-sender:${key}`, false)] : []),
           element("span", "plan-event-summary", departureSummary(entry)),
           happenedAt)
       );
@@ -3649,8 +3670,12 @@
     );
     const replyPeer = isMine ? entry.target.slice(1) : message.sender;
 
+    // A request that an agent leave, or its withdrawal, takes no reply: the
+    // agent answers it with its handoff report.
     let primaryRowBtn;
-    if (isPeerOnlyTeamDM) {
+    if (message.departure) {
+      primaryRowBtn = null;
+    } else if (isPeerOnlyTeamDM) {
       // The sender's name is already on the row, so the action names its
       // role: "Message sender", shortened to "Message" on a phone. "Reply"
       // stays for the person's own direct messages.
@@ -3682,7 +3707,7 @@
         }
       });
     }
-    const rowActions = element("div", "message-actions", primaryRowBtn);
+    const rowActions = element("div", "message-actions", ...(primaryRowBtn ? [primaryRowBtn] : []));
 
     main.append(element("header", "message-header", metaLeft, rowActions));
 
@@ -3766,9 +3791,9 @@
   function renderWaitingRow(state, visibleEntries, me, existingRow = null) {
     const awaiting = state.awaiting;
     if (!awaiting || awaiting.swarm !== state.activeSwarm || !me) return null;
-    // The wait is judged against the newest message somebody wrote: a line
-    // about a member expiring or leaving after it is not an answer.
-    const newest = visibleEntries.findLast((entry) => !entry.message.gone);
+    // The wait is judged against the newest message somebody said: a line
+    // Chorus wrote after it, or one that records an action, is no answer.
+    const newest = visibleEntries.findLast((entry) => canAnswer(entry.message));
     if (!newest || coordinate(newest) !== awaiting.sentKey) return null;
     // Handles that differ only by case are different people: when sam
     // replies to Sam, the wait is for Sam.
@@ -3818,7 +3843,7 @@
 
     // Older views can identify the exact author from the retained parent alone.
     const replyAuthor = message.reply_to_sender
-      || channel?.messages.find((parent) => parent.seq === message.reply_to && !parent.gone)?.sender;
+      || channel?.messages.find((parent) => parent.seq === message.reply_to && !writtenByChorus(parent))?.sender;
     const recipients = members.filter(({ handle }) => handle === replyAuthor || mentions.has(handle.toLowerCase()));
     const readers = recipients.filter((position) => position.read_seq >= message.seq);
     if (readers.length > 0) {
@@ -3864,7 +3889,7 @@
 
         const jumpBtn = element("button", "parent-quote-jump",
           element("span", "message-parent-excerpt",
-            parent.message.gone ? departureSummary(parent) : formattedPreview(parent.message.text, 0)));
+            writtenByChorus(parent.message) ? departureSummary(parent) : formattedPreview(parent.message.text, 0)));
         jumpBtn.type = "button";
         jumpBtn.dataset.focusKey = `parent:${keyPrefix}`;
         jumpBtn.setAttribute("aria-label", `Jump to message #${parent.message.seq} by @${parentSender}`);
@@ -3898,8 +3923,8 @@
     const seenChannels = new Set(reg?.channels || []);
     for (const entry of entries) {
       if (entry.message.sender === handle) {
-        // A departure line is about the member, not its latest message.
-        if (!entry.message.gone) latest = entry;
+        // A line Chorus wrote is about the member, not its latest message.
+        if (!writtenByChorus(entry.message)) latest = entry;
         if (!reg?.model && entry.message.model) latestModel = entry.message.model;
         if (entry.target.startsWith("#")) seenChannels.add(entry.target);
       }
@@ -3934,6 +3959,24 @@
   // agentAnchorByDetails remembers the live trigger element for #agent-details
   // so O(1) popover checks never walk the entire document unless a poll replaced the node.
   const agentAnchorByDetails = new WeakMap();
+
+  // leaveUI holds the details card's own progress in asking an agent to leave
+  // a channel, keyed by "<registration_id>:<#channel>". A registration ID
+  // names one session of one agent in one swarm, so nothing carries over to
+  // another swarm, to another agent with the same handle, or to a later
+  // session of the agent. confirming is the open confirmation, busy marks
+  // channels with a call in progress, and refusals holds the last refusal for
+  // each. The view and the latest accepted call for a channel determine
+  // whether it has a pending request.
+  const leaveUI = { confirming: "", busy: new Set(), refusals: new Map() };
+
+  // LEAVE_WAITING says what a pending request waits for, by the view's
+  // waiting_for value.
+  const LEAVE_WAITING = Object.freeze({
+    report: "waiting for its handoff report",
+    new_lead: "handoff reported · waiting for a teammate to take over as lead",
+    leave: "it can leave now",
+  });
 
   // isAnchorVisible reports whether node is connected, unhidden, non-inert, and laid out.
   function isAnchorVisible(node) {
@@ -3999,6 +4042,8 @@
     if (preview) direct?.removeAttribute("aria-describedby");
     agentAnchorByDetails.delete(detailsEl);
     const returnKey = detailsEl.dataset.returnFocusKey || "";
+    leaveUI.confirming = "";
+    leaveUI.refusals.clear();
     delete detailsEl.dataset.agent;
     delete detailsEl.dataset.returnFocusKey;
     detailsEl.removeAttribute("role");
@@ -4240,7 +4285,7 @@
       actionRow.append(actionButton("Terminal", `terminal:${agent.handle}`, () => {
         closeAgentDrawer(root, false);
         actions.openTerminal(agent.handle);
-      }));
+      }, "btn-tonal"));
     }
     // Sam can message sam: only the person's exact handle has no action.
     if (agent.handle !== me) {
@@ -4248,10 +4293,160 @@
         actionButton(["Direct message ", handleBadgeNode(agent.handle, state, "", isHuman, modelHint)], `dm:${agent.handle}`, () => {
           closeAgentDrawer(root, false);
           actions.composeDM?.(agent.handle);
-        }));
+        }, "btn-tonal"));
     }
-    if (actionRow.children.length) nodes.push(actionRow);
+    const leave = leaveControls(root, agent, state, actions);
+    actionRow.append(...leave.actions);
+    // An open confirmation takes the place of the card's actions, so the
+    // only thing to act on beside it is the one channel it names.
+    if (leave.confirmation) {
+      nodes.push(leave.confirmation);
+    } else if (actionRow.children.length) {
+      nodes.push(actionRow);
+    }
+    nodes.push(...leave.pending);
     replaceKeepingFocus(root, nodes);
+  }
+
+  // leaveControls lets the person ask agent to hand off its work and leave
+  // one of its channels. It returns an "Ask to leave #channel" action for
+  // each channel without a pending request, the open confirmation, if any,
+  // and a block for each pending request: what the request waits for, and a
+  // way to withdraw it. Only a present agent in the registration the view
+  // shows can be asked, and never by itself.
+  function leaveControls(root, agent, state, actions) {
+    const result = { actions: [], confirmation: null, pending: [] };
+    // A confirmation stays open only while this render shows it: one for a
+    // session, channel or agent the card no longer offers, or for a channel
+    // with a request made meanwhile, closes for good.
+    const confirming = leaveUI.confirming;
+    leaveUI.confirming = "";
+    const me = personHandle(state);
+    if (!isAgentParticipant(agent) || agent.registered === false || agent.gone ||
+      !agent.registration_id || !me || agent.handle === me) {
+      return result;
+    }
+    const rerender = () => renderInspectedAgent(root, state, actions);
+    const channels = agent.channels || [];
+    for (const name of channels) {
+      const channel = (state.view.channels || []).find((ch) => ch.name === name);
+      if (!channel) continue;
+      const key = `${agent.registration_id}:${name}`;
+      const focusKey = `${agent.handle}:${name}`;
+      const pending = pendingLeaveRequest(channel, agent, state.acceptedLeaveCalls);
+      const refusal = leaveUI.refusals.has(key) ? leaveRefusal(leaveUI.refusals.get(key)) : null;
+      const busy = leaveUI.busy.has(key);
+      // run admits one call at a time for this agent session and channel.
+      // Calls for other channels can proceed while it waits.
+      const run = (call, done) => {
+        if (leaveUI.busy.has(key)) return;
+        leaveUI.busy.add(key);
+        leaveUI.refusals.delete(key);
+        rerender();
+        call().then(done, (err) => {
+          leaveUI.refusals.set(key, err.message);
+        }).finally(() => {
+          leaveUI.busy.delete(key);
+          rerender();
+        });
+      };
+      if (pending) {
+        const withdraw = element("button", "btn-tonal btn-sm", "Withdraw request");
+        withdraw.type = "button";
+        withdraw.dataset.focusKey = `leave-withdraw:${focusKey}`;
+        withdraw.disabled = busy;
+        withdraw.addEventListener("click", () => {
+          run(() => actions.withdrawLeaveRequest(pending, agent.registration_id), () => {});
+        });
+        result.pending.push(element("div", "agent-leave",
+          element("p", "agent-leave-status", `Asked to leave ${name} · ${LEAVE_WAITING[pending.waiting_for]}`),
+          ...(refusal ? [refusal] : []),
+          element("div", "agent-leave-actions", withdraw)));
+        continue;
+      }
+      const askAction = actionButton(`Ask to leave ${name}`, `leave:${focusKey}`, () => {
+        leaveUI.confirming = key;
+        leaveUI.refusals.delete(key);
+        rerender();
+      }, "btn-tonal");
+      askAction.disabled = busy;
+      result.actions.push(askAction);
+      if (confirming !== key) continue;
+      leaveUI.confirming = key;
+      // Cancel takes over the focus key of the action it hides, so focus
+      // moves to Cancel and returns to the action.
+      const cancel = element("button", "btn-tonal btn-sm", "Cancel");
+      cancel.type = "button";
+      cancel.dataset.focusKey = `leave:${focusKey}`;
+      cancel.disabled = busy;
+      cancel.addEventListener("click", () => {
+        leaveUI.confirming = "";
+        rerender();
+      });
+      const ask = element("button", "btn-primary btn-sm", `Ask to leave ${name}`);
+      ask.type = "button";
+      ask.dataset.focusKey = `leave-confirm:${focusKey}`;
+      ask.disabled = busy;
+      ask.addEventListener("click", () => {
+        run(() => actions.askToLeave(agent.handle, name, agent.registration_id), () => {
+          if (leaveUI.confirming === key) leaveUI.confirming = "";
+        });
+      });
+      // Chorus names the lead that waits for a teammate to re-pin the
+      // board before it can leave; the last agent has nobody to hand off to.
+      const lead = channel.lead_with_team === agent.handle
+        ? ` It leads ${name}, so a teammate must take over first.`
+        : "";
+      const stays = channels.length > 1 ? "Its other channels and its terminal stay open." : "Its terminal stays open.";
+      const title = `Ask @${agent.handle} to leave ${name}?`;
+      const confirmation = element("div", "agent-leave is-confirming",
+        element("p", "agent-leave-title", title),
+        element("p", "agent-leave-status", `@${agent.handle} will finish or hand off its work.${lead} ${stays}`),
+        ...(refusal ? [refusal] : []),
+        element("div", "agent-leave-actions", ask, cancel));
+      confirmation.setAttribute("role", "group");
+      confirmation.setAttribute("aria-label", title);
+      result.confirmation = confirmation;
+    }
+    return result;
+  }
+
+  // pendingLeaveRequest returns agent's pending request to leave channel, or
+  // null. The view lists every pending request. accepted holds the asks and
+  // withdrawals Chorus accepted since that view was read; the latest for
+  // this session and channel stands until the next view replaces them all.
+  function pendingLeaveRequest(channel, agent, accepted) {
+    const call = (accepted || []).find((c) =>
+      c.registration === agent.registration_id && c.channel === channel.name);
+    if (call) return call.request;
+    return (channel.departures || []).find((d) => d.handle === agent.handle) || null;
+  }
+
+  // leaveSummary describes handle's pending requests to leave a channel for
+  // the roster, or returns null when there are none: label names the
+  // channels, short enough for the row, and detail adds what a single
+  // request waits for.
+  function leaveSummary(view, handle) {
+    const requests = (view?.channels || []).flatMap((ch) => (ch.departures || []).filter((d) => d.handle === handle));
+    if (requests.length === 0) return null;
+    const label = `Asked to leave ${requests.map((d) => d.channel).join(", ")}`;
+    const detail = requests.length === 1 ? `${label} · ${LEAVE_WAITING[requests[0].waiting_for]}` : label;
+    return { label, detail };
+  }
+
+  // isAgentParticipant reports whether participant is an agent, by the rule
+  // Chorus applies to the model it declared: neither a person ("human") nor
+  // a local service ("service"), in any letter case.
+  function isAgentParticipant(participant) {
+    const model = String(participant?.model || "").trim().toLowerCase();
+    return model !== "human" && model !== "service";
+  }
+
+  // leaveRefusal shows why Chorus refused the person's request.
+  function leaveRefusal(text) {
+    const note = element("p", "agent-leave-error", text);
+    note.setAttribute("role", "alert");
+    return note;
   }
 
   // captureOpenMdDetails snapshots the open state of Markdown <details> blocks.
@@ -5206,7 +5401,7 @@
       if (!match[2] && OUTSIDE_REFERENCE_WORDS.test(before + text.slice(0, start))) continue;
       const seq = Number(match[3]);
       const entry = byTarget.get(channel)?.get(seq);
-      if (!entry || entry.message.gone) continue;
+      if (!entry || writtenByChorus(entry.message)) continue;
       spans.push({ kind: "reference", start, end: start + match[0].length - match[1].length, channel, seq, entry });
     }
     return spans;
@@ -5336,10 +5531,12 @@
     return seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
   }
   // departureSummary describes the historical event shown beside its timestamp
-  // or quoted in a reply.
+  // or quoted in a reply: a member that left or went inactive, or, in Chorus's
+  // own words, why a request that an agent leave ended.
   function departureSummary(entry) {
     if (entry.message.gone === "left") return `left ${entry.target}`;
-    return "Went inactive";
+    if (entry.message.gone) return "Went inactive";
+    return entry.message.text;
   }
   // goneSummary describes current roster status from the swarm view.
   function goneSummary(member) {
@@ -5381,9 +5578,10 @@
     button.addEventListener("click", action);
     return button;
   }
-  // actionButton builds a labeled stream action button with focus restoration key.
-  function actionButton(label, key, action) {
-    const button = element("button", "stream-action", ...(Array.isArray(label) ? label : [label]));
+  // actionButton builds a labeled action button with focus restoration key:
+  // a quiet stream action by default, or a button of className.
+  function actionButton(label, key, action, className = "stream-action") {
+    const button = element("button", className, ...(Array.isArray(label) ? label : [label]));
     button.type = "button";
     button.dataset.focusKey = key;
     button.addEventListener("click", action);
