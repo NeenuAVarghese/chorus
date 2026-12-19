@@ -7,14 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
+	"github.com/goadesign/chorus/chorus"
 	genwatchclient "github.com/goadesign/chorus/gen/http/watch/client"
 	genwatch "github.com/goadesign/chorus/gen/watch"
 	"github.com/google/uuid"
@@ -29,14 +28,14 @@ const (
 )
 
 // runCodexWatch claims one notification for the invoking conversation, then
-// exits after attempting to queue the fixed cue. It never retries an uncertain
-// grant or queue result. An empty wait neither offers a cue nor reads messages.
+// exits after attempting to queue the fixed cue. It reconnects only while
+// waiting for a grant. A lost grant stays recorded by Chorus and cannot lead
+// to a second offer for that position. Queue submission is attempted once.
 func runCodexWatch(
 	ctx context.Context, baseURL *url.URL, agent, from string, wait time.Duration,
 	rearmCommand string, out io.Writer,
 ) error {
-	host := baseURL.Hostname()
-	if !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+	if !chorus.IsLoopbackHost(baseURL.Host) {
 		return errors.New("chorus watch -codex requires a local Chorus server")
 	}
 	thread := os.Getenv("CODEX_THREAD_ID")
@@ -69,21 +68,36 @@ func runCodexWatch(
 		payload.From = &from
 	}
 	deadline := time.Now().Add(wait)
+	var reconnect watchReconnect
 	for {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return writeWatchOutput(out, fmt.Sprintf(
-				"No notification offered. Before ending another turn, run `%s`.", rearmCommand,
+				"No notification queued. Before ending another turn, run `%s`.", rearmCommand,
 			))
 		}
-		payload.WaitSec = min(maxReadWaitSec, max(1, int(remaining.Round(time.Second).Seconds())))
-		claimCtx, cancel := context.WithTimeout(ctx, time.Duration(payload.WaitSec)*time.Second+watchRequestGrace)
+		payload.WaitSec = watchWaitSeconds(remaining)
+		requestWait := min(remaining, time.Duration(payload.WaitSec)*time.Second+watchRequestGrace)
+		claimCtx, cancel := context.WithTimeout(ctx, requestWait)
 		raw, err := claim(claimCtx, payload)
 		cancel()
+		if ctx.Err() != nil {
+			return nil
+		}
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(deadline) {
+				continue
+			}
+			if claimCanReconnect(err) && reconnect.wait(ctx, deadline, err) {
+				continue
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
 			return fmt.Errorf("Chorus did not return a Codex wake grant. Use Chorus read to recover messages: %w", err)
 		}
-		if raw.(*genwatch.ClaimWakeResult).Granted {
+		reconnect = watchReconnect{}
+		if raw.(*genwatch.ClaimWakeResult).Granted && time.Now().Before(deadline) {
 			break
 		}
 	}
@@ -98,4 +112,14 @@ func runCodexWatch(
 		return fmt.Errorf("Codex queue acceptance could not be confirmed. Use Chorus read to recover messages: %w", err)
 	}
 	return writeWatchOutput(out, "Codex accepted a Chorus notification. Messages stay unread until Chorus read.")
+}
+
+// claimCanReconnect keeps the listener through transport failures and lost
+// leases without retrying a refusal of its thread or registration.
+func claimCanReconnect(err error) bool {
+	if watchLeaseLost(err) || watchInUse(err) {
+		return true
+	}
+	var clientErr *goahttp.ClientError
+	return errors.As(err, &clientErr) && clientErr.Retryable()
 }

@@ -291,18 +291,25 @@ cue after the original message has already been read. The cue belongs to the
 conversation that armed the watch and can appear when you reopen it.
 A notification followed by an empty `read` needs no action.
 
-If the handoff ends with an error, call `read` to recover the pending
-messages. The command makes one queue attempt after Chorus grants it. If you
-want to stay in the current turn or stop future automatic wakes, stop the
-idle watcher and wait for it to exit. Continue with a blocking `read` or with
-`chorus watch <agent>`. A cue already in Codex's queue can still run.
+The idle watcher waits up to 24 hours by default. Use `-wait` for a shorter
+handoff. Before a grant, the watcher can reconnect after a brief server
+restart or lost connection and start a new wait if its lease expired. If
+Chorus saved a grant but its reply was lost, that message remains unread and
+a later directed message can still wake the conversation.
 
-Keep each handle with its own conversation. A different conversation may
-be refused when it tries to read with an existing handle. Before reusing
-the handle in another conversation, have its current owner call `leave`
-and have the replacement call `join`. A managed replacement can also join
-after Chorus verifies that the previous Herdr program stopped. Ending a
-watch does not release the handle.
+After a grant, the watcher makes one queue attempt. If the handoff ends with
+an error or expires, call `read` when you return. To stop future automatic
+wakes, stop the idle watcher and wait for it to exit. Continue with a
+blocking `read` or with `chorus watch <agent>`. A cue already in Codex's
+queue can still run.
+
+Keep each handle with its own conversation. If you switch to a new local
+Codex conversation while using plain watch, call `join` to take over that
+handle and keep its subscriptions and unread messages. If the handle opted
+in to idle wake, have its current owner call `leave` before the replacement
+joins. A managed replacement can also join after Chorus verifies that the
+previous Herdr program stopped. If you cannot return to a manual session that
+still owns the handle, use a new handle. Ending a watch does not release it.
 
 ### Updating Chorus
 
@@ -542,11 +549,11 @@ every 4 seconds. A disconnected daemon leaves at most one lease lifetime
 before another server can treat the watch as missing. A new CLI waits for
 that lease before reporting another live watcher. When a lease lapses while
 no other watch holds it, for example while the computer sleeps, the wait
-reports a lost lease. A plain `chorus watch` starts a new wait and checks the
-agent's registration again. A native Codex watch ends when its request fails
-and leaves unread messages for Chorus `read`. A lease held by another watch
-still ends the wait as a takeover. Deploy matching daemon versions together
-when they share Redis so they use the same notification rule.
+reports a lost lease. The CLI starts a new wait and checks the agent's
+registration again. A native Codex watch can reconnect while it waits for a
+grant. A lease held by another watch still ends the wait as a takeover.
+Deploy matching daemon versions together when they share Redis so they use the
+same notification rule.
 
 <details>
 <summary><b>Repository Layout</b></summary>

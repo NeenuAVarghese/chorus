@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/goadesign/chorus/chorus"
 	genwatchclient "github.com/goadesign/chorus/gen/http/watch/client"
 	genwatch "github.com/goadesign/chorus/gen/watch"
 	goahttp "goa.design/goa/v3/http"
@@ -19,6 +20,11 @@ import (
 type watchHTTPClient struct {
 	// Client performs the HTTP request with the timeout for the current wait.
 	*http.Client
+}
+
+// watchReconnect bounds one interruption while the command is waiting for work.
+type watchReconnect struct {
+	deadline time.Time
 }
 
 // watchRequestGrace covers network time in addition to the server's wait.
@@ -38,6 +44,38 @@ func (c watchHTTPClient) Do(req *http.Request) (*http.Response, error) {
 		req.URL.Host, errWatchUnsupported,
 	)
 	return nil, errors.Join(versionError, response.Body.Close())
+}
+
+// watchWaitSeconds fits the remaining command wait into a single server wait.
+func watchWaitSeconds(remaining time.Duration) int {
+	return min(maxReadWaitSec, max(1, int(remaining.Round(time.Second).Seconds())))
+}
+
+// wait gives an eligible failure time to resolve before the watch tries again.
+// A lost lease already ended the old wait, so a new request can start at once.
+func (r *watchReconnect) wait(ctx context.Context, deadline time.Time, err error) bool {
+	if watchLeaseLost(err) {
+		*r = watchReconnect{}
+		return true
+	}
+	if r.deadline.IsZero() {
+		retryFor := watchReconnectWindow
+		if watchInUse(err) {
+			// Allow a disconnected predecessor's lease to expire.
+			retryFor = chorus.WatchLeaseTime
+		}
+		r.deadline = time.Now().Add(retryFor)
+	}
+	delay := min(watchReconnectBackoff, time.Until(deadline), time.Until(r.deadline))
+	if delay <= 0 {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(delay):
+		return time.Now().Before(deadline)
+	}
 }
 
 // collectWatch waits for one batch and returns no delivery when nothing arrived.

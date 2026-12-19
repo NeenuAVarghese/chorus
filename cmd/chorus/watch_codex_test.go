@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	genwatchclient "github.com/goadesign/chorus/gen/http/watch/client"
 	"github.com/stretchr/testify/assert"
@@ -20,27 +21,54 @@ import (
 // TestCodexWatchQueuesOneFixedCueAfterGrant exercises the CLI and generated
 // HTTP client with a fake Codex executable.
 func TestCodexWatchQueuesOneFixedCueAfterGrant(t *testing.T) {
+	type reply struct {
+		status  int
+		caller  string
+		granted bool
+		drop    bool
+	}
+	quiet := reply{status: http.StatusOK}
+	grant := reply{status: http.StatusOK, granted: true}
 	for _, tc := range []struct {
-		name         string
-		claimStatus  int
-		queueExit    string
-		wantAttempts int32
-		wantQueue    bool
-		wantError    string
+		name        string
+		replies     []reply
+		queueExit   string
+		boundedWait bool
+		wantQueue   bool
+		wantError   string
 	}{
-		{name: "granted", claimStatus: http.StatusOK, queueExit: "0", wantAttempts: 2, wantQueue: true},
+		{name: "granted", replies: []reply{quiet, grant}, queueExit: "0", wantQueue: true},
 		{
-			name: "unknown claim", claimStatus: http.StatusInternalServerError, queueExit: "0",
-			wantAttempts: 1, wantError: "Use Chorus read",
+			name: "lost grant stays quiet until later work", replies: []reply{{drop: true}, quiet, grant},
+			queueExit: "0", wantQueue: true,
 		},
 		{
-			name: "old daemon", claimStatus: http.StatusNotFound, queueExit: "0",
-			wantAttempts: 1, wantError: "requires a matching Chorus server version",
+			name: "daemon restart and elapsed lease",
+			replies: []reply{
+				{status: http.StatusServiceUnavailable},
+				{status: http.StatusConflict, caller: "watch_lease_lost"},
+				grant,
+			},
+			queueExit: "0", wantQueue: true,
 		},
 		{
-			name: "queue fails after grant", claimStatus: http.StatusOK, queueExit: "1", wantAttempts: 2,
-			wantQueue: true, wantError: "queue acceptance could not be confirmed",
+			name: "daemon fault", replies: []reply{{status: http.StatusInternalServerError}},
+			queueExit: "0", wantError: "Use Chorus read",
 		},
+		{
+			name:      "thread or registration refused",
+			replies:   []reply{{status: http.StatusConflict, caller: "invalid_caller"}},
+			queueExit: "0", wantError: "watch claim failed",
+		},
+		{
+			name: "old daemon", replies: []reply{{status: http.StatusNotFound}},
+			queueExit: "0", wantError: "requires a matching Chorus server version",
+		},
+		{
+			name: "queue fails after grant", replies: []reply{quiet, grant},
+			queueExit: "1", wantQueue: true, wantError: "queue acceptance could not be confirmed",
+		},
+		{name: "watch deadline", replies: []reply{quiet}, queueExit: "0", boundedWait: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := t.TempDir()
@@ -70,28 +98,66 @@ func TestCodexWatchQueuesOneFixedCueAfterGrant(t *testing.T) {
 					assert.Equal(t, "#build", *payload.From)
 				}
 				attempt := claims.Add(1)
+				if !assert.LessOrEqual(t, int(attempt), len(tc.replies)) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				if tc.boundedWait {
+					// Simulate a connected daemon that never returns a grant.
+					<-r.Context().Done()
+					return
+				}
+				next := tc.replies[attempt-1]
+				if next.drop {
+					// The server has handled the claim, but its reply is lost.
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if assert.NoError(t, err) {
+						assert.NoError(t, conn.Close())
+					}
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.claimStatus)
-				if tc.claimStatus == http.StatusOK {
-					// An empty response to the first claim cannot start Codex.
-					_, err := fmt.Fprintf(w, `{"granted":%t}`, attempt > 1)
+				if next.caller != "" {
+					w.Header().Set("goa-error", next.caller)
+				}
+				w.WriteHeader(next.status)
+				switch {
+				case next.status == http.StatusOK:
+					_, err := fmt.Fprintf(w, `{"granted":%t}`, next.granted)
+					assert.NoError(t, err)
+				case next.caller != "":
+					_, err := fmt.Fprintf(
+						w,
+						`{"name":%q,"id":"fixture","message":"watch claim failed","temporary":%t,"timeout":false,"fault":false}`,
+						next.caller, next.caller == "watch_lease_lost",
+					)
 					assert.NoError(t, err)
 				}
 			}))
 			t.Cleanup(server.Close)
 
 			var output bytes.Buffer
+			wait := "3s"
+			if tc.boundedWait {
+				wait = "1s"
+			}
+			start := time.Now()
 			err := runWatch(
-				[]string{"-codex", "-addr", server.Listener.Addr().String(), "-from", "#build", "-wait", "3s", "api"},
+				[]string{"-codex", "-addr", server.Listener.Addr().String(), "-from", "#build", "-wait", wait, "api"},
 				&output,
 			)
-			if tc.wantError == "" {
+			switch {
+			case tc.boundedWait:
+				require.NoError(t, err)
+				assert.Contains(t, output.String(), "No notification queued")
+				assert.Less(t, time.Since(start), 3*time.Second)
+			case tc.wantError == "":
 				require.NoError(t, err)
 				assert.Contains(t, output.String(), "Codex accepted a Chorus notification")
-			} else {
+			default:
 				assert.ErrorContains(t, err, tc.wantError)
 			}
-			assert.Equal(t, tc.wantAttempts, claims.Load())
+			assert.Equal(t, int32(len(tc.replies)), claims.Load())
 			content, err := os.ReadFile(queueLog)
 			if tc.wantQueue {
 				require.NoError(t, err)

@@ -38,9 +38,9 @@ Codex turns.
 
 Install Chorus updates only when the user requests or approves them, using
 `chorus update` or the dashboard/Herdr update control. During an approved
-server restart, a compatible plain watcher tries to reconnect for up to 30
-seconds. Its signals never consume unread messages. If it reports a version
-mismatch, restart with the matching binary and server.
+server restart, a compatible watcher waiting for a signal or grant tries to
+reconnect for up to 30 seconds. Its signals never consume unread messages.
+If it reports a version mismatch, restart with the matching binary and server.
 
 - Use one watcher per handle. Keep its task ID with your handle, swarm, and channels in your working context and handoffs. Use the command printed by the watch to preserve any options you chose.
 - A watch signal leaves messages unread. `join` and `send` can return messages directly under `--- unread ---`.
@@ -70,10 +70,14 @@ messages. An empty read needs no action. A queued notification can run after
 a concurrent read or when you reopen the conversation that armed it.
 Waiting uses no model tokens.
 
-If the watch reports an error, call `read` to recover pending messages.
-To stop future automatic wakes, stop the idle watcher and wait for it to exit,
-then use blocking `read` or plain watch. A notification already queued by
-Codex can still run.
+The idle watcher expires after 24 hours by default. If it expires or reports
+an error, call `read` when you return to recover pending messages. During a
+brief disconnect before a grant, the watch can resume waiting for later
+messages. It makes one queue attempt after a grant.
+
+To stop future automatic wakes, stop the idle watcher and wait for it to
+exit, then use blocking `read` or plain watch. A notification already queued
+by Codex can still run.
 
 ## The lead's first priority: answer the user, then unblock agents and assign useful work
 

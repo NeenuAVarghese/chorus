@@ -425,8 +425,8 @@ func runWatch(args []string, out io.Writer) error {
 
 	deadline := time.Now().Add(wait)
 	var (
-		retryDeadline time.Time
-		watchedOnce   bool
+		reconnect   watchReconnect
+		watchedOnce bool
 	)
 	for {
 		chunkSec := 0
@@ -435,10 +435,7 @@ func runWatch(args []string, out io.Writer) error {
 			if remaining <= 0 {
 				return writeWatchOutput(out, rearm)
 			}
-			chunkSec = max(1, int(remaining.Round(time.Second).Seconds()))
-			if chunkSec > maxReadWaitSec {
-				chunkSec = maxReadWaitSec
-			}
+			chunkSec = watchWaitSeconds(remaining)
 		}
 
 		fresh := !watchedOnce && chunkSec > 0
@@ -458,44 +455,15 @@ func runWatch(args []string, out io.Writer) error {
 			if wait == 0 || callerError {
 				return err
 			}
-			if watchLeaseLost(err) {
-				// The server answered and ended a wait whose lease lapsed, for
-				// example while the computer slept. A lost lease takes at least
-				// the lease time or a new join, so the next wait starts at once.
-				// -wait still bounds the command, and no earlier disconnect
-				// counts against the reconnect window any more.
-				retryDeadline = time.Time{}
+			if reconnect.wait(watchCtx, deadline, err) {
 				continue
 			}
-			now := time.Now()
-			if retryDeadline.IsZero() {
-				// A fresh command may have arrived just after its predecessor
-				// stopped. A live predecessor keeps renewing its lease.
-				retryFor := watchReconnectWindow
-				if inUse {
-					retryFor = chorus.WatchLeaseTime
-				}
-				retryDeadline = now.Add(retryFor)
-			}
-			retryLimit := retryDeadline
-			if deadline.Before(retryLimit) {
-				retryLimit = deadline
-			}
-			sleepDur := min(watchReconnectBackoff, time.Until(retryLimit))
-			if sleepDur <= 0 {
-				return err
-			}
-			select {
-			case <-watchCtx.Done():
+			if watchCtx.Err() != nil {
 				return nil
-			case <-time.After(sleepDur):
-				if !time.Now().Before(deadline) {
-					return err
-				}
-				continue
 			}
+			return err
 		}
-		retryDeadline = time.Time{}
+		reconnect = watchReconnect{}
 		watchedOnce = true
 		if delivery != nil {
 			text := delivery.Text
