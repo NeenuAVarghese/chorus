@@ -9,6 +9,7 @@ import vm from 'node:vm';
 
 const markedSource = await readFile(new URL('./ui/marked.umd.js', import.meta.url), 'utf8');
 const streamSource = await readFile(new URL('./ui/stream.js', import.meta.url), 'utf8');
+const catchUpSource = await readFile(new URL('./ui/catch-up.js', import.meta.url), 'utf8');
 const appSource = await readFile(new URL('./ui/app.js', import.meta.url), 'utf8');
 
 // classSet simulates DOMTokenList for classList checks.
@@ -423,6 +424,11 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   const composerForm = makeId('form', 'composer-form');
   const links = makeId('div', 'question-links', { hidden: true });
   links.append(makeId('button', 'question-link'), makeId('nav', 'question-list', { hidden: true }));
+  const catchUp = makeId('div', 'catch-up-action', { hidden: true });
+  const catchUpPanel = makeId('section', 'catch-up-panel', { hidden: true });
+  catchUpPanel.append(makeId('div', 'catch-up-options'), makeId('p', 'catch-up-feedback'));
+  catchUp.append(makeId('button', 'btn-catch-up'), catchUpPanel, makeId('span', 'catch-up-sent'));
+  stageColumn.append(catchUp);
   stageColumn.append(links);
   composerDock.append(composerCard);
   stageColumn.append(
@@ -726,6 +732,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   }
   vm.runInNewContext(markedSource, context);
   vm.runInNewContext(streamSource, context);
+  vm.runInNewContext(catchUpSource, context);
   vm.runInNewContext(appSource, context);
 
   const flush = async () => {
@@ -776,6 +783,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
       const ev = {
         type,
         target: init.target || root,
+        composedPath: () => init.path || [init.target || root],
         key: init.key || '',
         keyCode: init.keyCode || 0,
         shiftKey: Boolean(init.shiftKey),
@@ -806,6 +814,109 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     },
   };
 }
+
+test('Catch me up sends only an explicit channel request and keeps drafts through a change of lead or view', async () => {
+  const channel = (name, handles, pin) => ({
+    name, pin, head_seq: pin?.seq ?? 0, undecoded: 0,
+    positions: handles.map(handle => ({ handle, read_seq: 0, behind: 0, mentioned: false })),
+    messages: [],
+  });
+  const agent = (handle, channels, watching_on_this_server = true) => ({
+    handle, channels, watching_on_this_server, model: 'fixture', last_seen_unix: 100,
+  });
+  const shipping = channel('#shipping', ['nora', 'eli'], { seq: 1, sender: 'eli', lead: 'nora', text: 'Lead: @nora | Ship orders.' });
+  const support = channel('#support', ['mira', 'eli', 'Eli', 'all']);
+  const view = {
+    swarm: 'deliveries',
+    channels: [shipping, support],
+    agents: [agent('nora', ['#shipping']), agent('eli', ['#shipping', '#support']),
+      agent('mira', ['#support'], false), agent('all', ['#support'])],
+    inboxes: [{ recipient: 'eli', head_seq: 1, read_seq: 1,
+      messages: [{ seq: 1, sender: 'nora', sent_at_ms: 1000, text: 'A team conversation.' }] }],
+  };
+  const page = createWorkspaceHarness({ initialView: view, swarms: ['deliveries'], handle: 'sam' });
+  await page.flush();
+  const { actions, state } = page.window.ChorusUI;
+  const trigger = page.byId.get('btn-catch-up');
+  const panel = page.byId.get('catch-up-panel');
+  const options = page.byId.get('catch-up-options');
+  const message = page.byId.get('send-text');
+  const buttons = () => options.querySelectorAll('button');
+  const select = (label) => buttons().find(button => button.textContent.startsWith(label));
+
+  assert.equal(state.selectedTarget.kind, 'conversations', 'the return view is All conversations');
+  assert.equal(page.byId.get('catch-up-action').hidden, false);
+  await trigger.dispatch('click');
+  assert.equal(panel.hidden, false);
+  assert.deepEqual(buttons().map(button => button.textContent), ['#shipping', '#support']);
+  const supportChoice = select('#support');
+  await supportChoice.dispatch('click');
+  await page.dispatchDocument('click', { target: supportChoice,
+    path: [supportChoice, options, panel, page.byId.get('catch-up-action')] });
+  assert.equal(panel.hidden, false, 'the channel choice stays open after the old button leaves the DOM');
+  assert.match(options.textContent, /Choose who to ask in #support/);
+  assert.match(options.textContent, /Replies may be delayed\./, 'a status every choice shares is said once');
+  assert.deepEqual(buttons().map(button => button.textContent), ['Ask @mira', 'Change channel']);
+  await trigger.dispatch('click');
+  assert.equal(panel.hidden, true);
+  assert.equal(page.posted.length, 0, 'opening and closing only draws the choices');
+
+  actions.selectTarget({ kind: 'channel', name: '#shipping' });
+  message.value = 'A draft about shipping.';
+  await message.dispatch('input');
+  await trigger.dispatch('click');
+  assert.deepEqual(buttons().map(button => button.textContent), ['Ask @nora'], 'the pin author is not inferred to be the lead');
+  const oldAsk = select('Ask @nora');
+  page.pushLiveView({ ...view, channels: [
+    { ...shipping, pin: { seq: 2, sender: 'eli', lead: 'eli', text: 'Lead: @eli\n\nShip orders.' } }, support,
+  ] });
+  await page.flush();
+  assert.equal(page.document.activeElement, oldAsk, 'a poll does not replace the button under the reader');
+  await oldAsk.dispatch('click');
+  assert.equal(page.posted.length, 0, 'asking against an old suggestion cannot post or silently redirect');
+  assert.match(page.byId.get('catch-up-feedback').textContent, /recipient changed/);
+
+  const release = page.holdPosts();
+  const ask = select('Ask @eli');
+  const request = ask.dispatch('click');
+  assert.equal(ask.disabled, true);
+  // The second click starts while the first post is held, so a missing guard
+  // posts twice instead of waiting behind the held request.
+  const repeat = ask.dispatch('click');
+  actions.selectTarget({ kind: 'channel', name: '#support' });
+  message.value = 'Leave this support draft here.';
+  await message.dispatch('input');
+  release();
+  await Promise.all([request, repeat]);
+  await page.flush();
+  assert.equal(page.posted.length, 1);
+  assert.equal(page.posted[0].kind, 'human');
+  assert.equal(page.posted[0].to, '#shipping');
+  assert.match(page.posted[0].text, /^@eli Catch me up in plain English, assuming no context\./);
+  assert.match(page.posted[0].text, /Reply here\.$/);
+  assert.equal(page.posted[0].reply_to, undefined);
+  assert.equal(state.selectedTarget.name, '#support');
+  assert.equal(message.value, 'Leave this support draft here.');
+  actions.selectTarget({ kind: 'channel', name: '#shipping' });
+  assert.equal(message.value, 'A draft about shipping.');
+
+  // A request that fails after its panel closed is still reported, with a way
+  // back to the channel it was meant for.
+  await trigger.dispatch('click');
+  const failPost = page.holdPosts();
+  const failing = select('Ask @eli').dispatch('click');
+  actions.selectTarget({ kind: 'channel', name: '#support' });
+  failPost(new Error('Temporary failure'));
+  await failing;
+  await page.flush();
+  assert.equal(page.posted.length, 1, 'the failed request was not stored');
+  const failures = page.byId.get('send-failures').querySelectorAll('button');
+  assert.deepEqual(failures.map(button => button.textContent),
+    ['Couldn’t confirm your request to @eli in #shipping. Open conversation']);
+  await failures[0].dispatch('click');
+  assert.equal(state.selectedTarget.name, '#shipping');
+  assert.equal(page.byId.get('send-failures').children.length, 0, 'opening the channel clears its entry');
+});
 
 test('connection status announces transitions once and keeps retry ticks outside the live region', async () => {
   const initialView = {

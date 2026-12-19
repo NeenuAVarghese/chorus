@@ -163,6 +163,17 @@
             </svg>
           </button>
         </div>
+
+        <div class="stage-conversation-actions" id="stage-conversation-actions">
+          <div id="catch-up-action" class="catch-up-action" hidden>
+            <button type="button" id="btn-catch-up" class="btn-tonal btn-sm" aria-expanded="false" aria-controls="catch-up-panel">Catch me up</button>
+            <section id="catch-up-panel" class="catch-up-panel" aria-label="Catch me up" hidden>
+              <div id="catch-up-options" class="catch-up-options"></div>
+              <p id="catch-up-feedback" class="catch-up-feedback" role="status"></p>
+            </section>
+            <span id="catch-up-sent" class="visually-hidden" role="status"></span>
+          </div>
+        </div>
       </header>
 
       <div id="conversation-filters" class="conversation-filters" role="group" aria-label="Show conversations" hidden>
@@ -271,6 +282,7 @@
   <script src="/ui/terminal.js" defer></script>
   <script src="/ui/mention.js" defer></script>
   <script src="/ui/update.js" defer></script>
+  <script src="/ui/catch-up.js" defer></script>
   <script src="/ui/app.js" defer></script>
 </body>
 </html>

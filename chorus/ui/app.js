@@ -44,6 +44,8 @@
   const composerDraft = { key: "", edit: 0 };
   // A pending send belongs to its conversation, even after navigating away.
   const sending = new Set();
+  // catchUp is the independent channel action that leaves composer drafts alone.
+  let catchUp;
   // mapFollowFrame is the animation frame already asked for to bring the
   // timeline in step with the stream, so a burst of scroll events updates
   // the timeline once per frame; 0 when none is pending.
@@ -3160,6 +3162,7 @@
     const attention = computeAttention(state.view, handle);
     reconcileSelectedTarget(state.view, state.pairedDMs, attention);
     reconcileComposeDestination();
+    catchUp?.update();
     const kind = document.getElementById("conversation-kind");
     const selected = state.selectedTarget;
     const chipShowsScope = hasMultiConversationScope() && ["channel", "dm"].includes(selected?.kind);
@@ -3579,7 +3582,6 @@
     const scrollTopAtSend = document.getElementById("message-stream")?.scrollTop ?? 0;
     const keyAtSend = composerDraft.key;
     if (!rawText.trim() || !keyAtSend || sending.has(keyAtSend)) return;
-    const recoveryHash = hashForTarget(swarm, sentTarget);
     setComposerFeedback("");
     const draftAtSend = currentComposerDraft(textInput);
     const replyAtSend = draftAtSend.reply;
@@ -3684,28 +3686,38 @@
         // us whether the server accepted the message, so never auto-resend.
         const draft = readComposerDraft(keyAtSend);
         if (draft) saveComposerDraft(keyAtSend, { ...draft, error });
-        document.getElementById("send-failures").appendChild(el("button", {
-          type: "button", dataset: { draft: keyAtSend },
-          textContent: `Couldn’t confirm delivery to ${to} in ${swarm}. Open conversation`,
-          onClick: () => {
-            if (state.activeSwarm !== swarm) {
-              window.location.hash = recoveryHash;
-              if (state.activeSwarm !== swarm) {
-                state.selectedTarget = null;
-                state.selectedMessage = null;
-                state.planOpen = false;
-                void startSwarmLoop(swarm);
-              }
-            } else {
-              actions.selectTarget(sentTarget);
-            }
-          },
-        }));
+        addSendFailure(swarm, sentTarget, keyAtSend, `Couldn’t confirm delivery to ${to} in ${swarm}.`);
       }
     } finally {
       sending.delete(keyAtSend);
       updateSendButtonState();
     }
+  }
+
+  // addSendFailure lists a send the person can no longer see fail: its
+  // conversation was closed or replaced while the post was in flight. The
+  // entry opens target, in its own workspace when that changed, and opening
+  // the composer for key removes it. A failed post may still have been
+  // stored, so the entry never resends.
+  function addSendFailure(swarm, target, key, problem) {
+    const recoveryHash = hashForTarget(swarm, target);
+    document.getElementById("send-failures").appendChild(el("button", {
+      type: "button", dataset: { draft: key },
+      textContent: `${problem} Open conversation`,
+      onClick: () => {
+        if (state.activeSwarm !== swarm) {
+          window.location.hash = recoveryHash;
+          if (state.activeSwarm !== swarm) {
+            state.selectedTarget = null;
+            state.selectedMessage = null;
+            state.planOpen = false;
+            void startSwarmLoop(swarm);
+          }
+        } else {
+          actions.selectTarget(target);
+        }
+      },
+    }));
   }
 
   // applyTheme sets documentElement[data-theme] ("dark", "light", or OS auto).
@@ -4297,6 +4309,30 @@
     } catch {
       state.mapCollapsed = false;
     }
+    catchUp = window.ChorusCatchUp?.mount({
+      el,
+      context: () => ({
+        view: state.view,
+        swarm: state.activeSwarm,
+        scope: state.selectedTarget?.kind === "channel" ? state.selectedTarget.name
+          : state.selectedTarget?.kind === "conversations" && state.conversationFilter === "all" ? "conversations" : "",
+        live: state.connectionState === "live",
+      }),
+      publish: (swarm, to, text) => publishHumanMessage(swarm, { agent: currentUserHandle(), to, text }),
+      onFailed: (swarm, channel, handle) => {
+        const target = { kind: "channel", name: channel };
+        addSendFailure(swarm, target, `chorus_draft:${targetSigFor(swarm, target)}`,
+          `Couldn’t confirm your request to @${handle} in ${channel}.`);
+      },
+      onPosted: (swarm, channel, openChannel) => {
+        if (state.activeSwarm !== swarm) return;
+        if (openChannel) {
+          actions.selectTarget({ kind: "channel", name: channel });
+          focusConversation();
+        }
+        void startSwarmLoop(swarm);
+      },
+    });
     initEvents();
     void preloadBrandIcons();
     window.ChorusUpdate?.start?.();
