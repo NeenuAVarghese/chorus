@@ -852,6 +852,7 @@ func TestDashboardPageServed(t *testing.T) {
 		{name: "terminal script", path: "/ui/terminal.js", wantStatus: http.StatusOK, wantType: "text/javascript; charset=utf-8", wantContent: "ChorusTerminal"},
 		{name: "mention script", path: "/ui/mention.js", wantStatus: http.StatusOK, wantType: "text/javascript; charset=utf-8", wantContent: "ChorusMention"},
 		{name: "update script", path: "/ui/update.js", wantStatus: http.StatusOK, wantType: "text/javascript; charset=utf-8", wantContent: "ChorusUpdate"},
+		{name: "catch-up script", path: "/ui/catch-up.js", wantStatus: http.StatusOK, wantType: "text/javascript; charset=utf-8", wantContent: "ChorusCatchUp"},
 		{name: "removed timeline script", path: "/ui/timeline.js", wantStatus: http.StatusNotFound},
 		{name: "removed chat script", path: "/ui/chat.js", wantStatus: http.StatusNotFound},
 		{name: "removed share script", path: "/ui/share.js", wantStatus: http.StatusNotFound},

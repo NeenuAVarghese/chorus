@@ -1248,6 +1248,73 @@ html, body {
   flex-shrink: 0;
 }
 
+.stage-conversation-actions {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.stage-conversation-actions:has(> :not([hidden])) {
+  display: flex;
+}
+
+.catch-up-action {
+  position: relative;
+}
+
+.catch-up-panel {
+  position: absolute;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  z-index: 30;
+  inline-size: min(19rem, calc(100vw - 24px));
+  max-block-size: 60dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+}
+
+.catch-up-options {
+  display: grid;
+  gap: 3px;
+}
+
+.catch-up-options p,
+.catch-up-feedback {
+  margin: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.catch-up-options .nav-item,
+.catch-up-options .catch-up-ask {
+  display: grid;
+  justify-items: start;
+  gap: 1px;
+  padding: 8px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.catch-up-options .catch-up-ask {
+  justify-content: start;
+  padding-inline: 12px;
+}
+
+.catch-up-options small {
+  color: var(--text-secondary);
+}
+
+.catch-up-feedback:empty {
+  margin: 0;
+}
+
 .scope-chip:not([hidden]),
 .member-filter:not([hidden]) {
   display: inline-flex;
@@ -3806,6 +3873,39 @@ input[type="search"]::-webkit-search-decoration {
     min-inline-size: 36px;
     min-block-size: 36px;
     padding: 6px;
+  }
+
+  .stage-header:has(.stage-conversation-actions > :not([hidden])) {
+    flex-wrap: wrap;
+    block-size: auto;
+    padding-block: 4px;
+  }
+
+  .stage-conversation-actions {
+    margin-inline-start: auto;
+    justify-content: flex-end;
+  }
+
+  .stage-conversation-actions:has(> :not([hidden]) ~ :not([hidden])) {
+    flex-basis: 100%;
+  }
+
+  .stage-conversation-actions .btn-tonal {
+    min-block-size: 36px;
+  }
+
+  .catch-up-action {
+    position: static;
+  }
+
+  .catch-up-panel {
+    inset-inline: 8px;
+    inline-size: auto;
+  }
+
+  .catch-up-options .nav-item,
+  .catch-up-options .catch-up-ask {
+    min-block-size: 44px;
   }
 
   .open-conversations {
