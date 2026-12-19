@@ -54,6 +54,8 @@ type (
 		terminalBindings *hcdriver.Bindings
 		// terminalObservation opens a dedicated connection for each browser pane.
 		terminalObservation func(context.Context) (io.ReadWriteCloser, error)
+		// agentLauncher opens an explicit local chooser for a verified channel team.
+		agentLauncher AgentLauncher
 		// mu guards swarms and closed.
 		mu sync.Mutex
 		// swarms holds active per-swarm replicated map handles keyed by swarm name.
@@ -214,6 +216,9 @@ func NewHTTPHandler(svc *Service, origins ...string) http.Handler {
 	viewSrv.Use(LocalOnly(origins...))
 	viewSrv.Use(uiBuildStamp)
 	viewSrv.View = localDashboardView(viewSrv.View)
+	viewSrv.HerdrTeams = localAgentLauncher(viewSrv.HerdrTeams)
+	viewSrv.OpenAgentChooser = localAgentLauncher(viewSrv.OpenAgentChooser)
+	viewSrv.PrepareAgentJoin = localAgentLauncher(terminalRequest(viewSrv.PrepareAgentJoin))
 	viewSrv.PostMessage = localDashboardPeer(viewSrv.PostMessage)
 	viewSrv.Seen = localDashboardPeer(viewSrv.Seen)
 	viewSrv.ObserveTerminal = localDashboardPeer(terminalObservationRequest(viewSrv.ObserveTerminal))
@@ -310,10 +315,10 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	var out string
 	var guard commitGuard
 	subscribe := func(ctx context.Context, sw *swarmHandle, claim terminalClaim) (err error) {
-		guard = s.verifiedClaimGuard(ctx, sw, p.Agent, claim)
-		if out, err = sw.joinChannels(ctx, p.Agent, p.Channels, topic, p.Tail); err != nil {
+		if out, err = sw.joinChannels(ctx, p.Agent, p.Channels, topic, p.Tail, claim.initialChannel); err != nil {
 			return err
 		}
+		guard = s.verifiedClaimGuard(ctx, sw, p.Agent, claim)
 		return nil
 	}
 	sw, err := s.registerMCPAgent(ctx, p.Agent, p.Swarm, p.Model, p.Role, subscribe)
@@ -521,7 +526,7 @@ func (s *Service) swarm(ctx context.Context, name string) (*swarmHandle, error) 
 
 	created, err := openSwarm(
 		ctx, s.rdb, name, s.swarmTTL, s.streamMaxLen, s.onlineWindow, s.clock, s.releaseTerminal,
-		s.verifyBoundProcess,
+		s.verifyBoundProcess, s.ownerIdentity,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("open swarm %q: %w", name, err)
@@ -604,7 +609,9 @@ func (s *Service) checkAgentSwarmAvailable(
 		if err := other.state.Sync(ctx); err != nil {
 			return nil, fmt.Errorf("sync swarm %q for %q: %w", boundSwarm, agent, err)
 		}
-		if other.isRegistered(agent) {
+		raw, _ := other.state.Get(agentMapKey(agent))
+		record, _ := parseAgentRecord(raw)
+		if record.InitialChannel != nil || other.isRegistered(agent) {
 			return nil, fmt.Errorf(
 				"%w: agent %q is already registered in swarm %q; choose a distinct handle or leave %q first",
 				errHandleInUse, agent, other.name, other.name,

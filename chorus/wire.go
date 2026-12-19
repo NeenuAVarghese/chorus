@@ -116,6 +116,9 @@ type (
 		// Origin distinguishes registrations written by older servers from
 		// an ordinary caller or a particular local Codex thread.
 		Origin *registrationOrigin `json:"origin,omitempty"`
+		// InitialChannel holds the exact channel a person chose until Join
+		// saves the new terminal's first subscription.
+		InitialChannel *ChannelLifetime `json:"initial_channel,omitempty"`
 		// Gone is empty while the handle is reachable. The departure check
 		// sets it to goneExpired once it has found the handle unreachable
 		// and told its channels, and leave sets it to goneLeft when the
@@ -137,6 +140,15 @@ type (
 		// leaves a record that says the channels are still owed their line;
 		// the next check finishes the job and clears the flag.
 		Untold bool `json:"untold,omitempty"`
+	}
+
+	// ChannelLifetime identifies one channel using its Pulse stream generation.
+	// A new channel of the same name has a different generation.
+	ChannelLifetime struct {
+		// Name is the channel's name within its swarm.
+		Name string `json:"name"`
+		// Generation identifies the current Pulse stream lifetime for Name.
+		Generation string `json:"generation"`
 	}
 
 	// leaveRecord is the value stored under leavingMapKey while a member's

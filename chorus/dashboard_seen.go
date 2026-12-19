@@ -228,7 +228,7 @@ func (sw *swarmHandle) acknowledgeDashboardMessages(
 	if sw.dashboardViewerClaimed(snap, viewer, sw.clock(), bindings) {
 		return errInvalidViewer
 	}
-	events, err := sw.snapshotTarget(ctx, group.Source)
+	events, _, err := sw.snapshotTarget(ctx, group.Source)
 	if err != nil || len(events) == 0 {
 		return err
 	}

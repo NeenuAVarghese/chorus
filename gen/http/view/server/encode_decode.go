@@ -20,6 +20,322 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
+// EncodeHerdrTeamsResponse returns an encoder for responses returned by the
+// view herdr_teams endpoint.
+func EncodeHerdrTeamsResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
+	return func(ctx context.Context, w http.ResponseWriter, v any) error {
+		res, _ := v.(*view.HerdrTeamsResult)
+		enc := encoder(ctx, w)
+		body := NewHerdrTeamsResponseBody(res)
+		w.WriteHeader(http.StatusOK)
+		return enc.Encode(body)
+	}
+}
+
+// DecodeHerdrTeamsRequest returns a decoder for requests sent to the view
+// herdr_teams endpoint.
+func DecodeHerdrTeamsRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*view.HerdrTeamsPayload, error) {
+	return func(r *http.Request) (*view.HerdrTeamsPayload, error) {
+		var payload *view.HerdrTeamsPayload
+		var (
+			swarm      string
+			channel    string
+			generation *string
+			err        error
+
+			params = mux.Vars(r)
+		)
+		swarm = params["swarm"]
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		channel = params["channel"]
+		err = goa.MergeErrors(err, goa.ValidatePattern("channel", channel, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		generationRaw := r.URL.Query().Get("generation")
+		if generationRaw != "" {
+			generation = &generationRaw
+		}
+		if generation != nil {
+			err = goa.MergeErrors(err, goa.ValidatePattern("generation", *generation, "^[1-9][0-9]*$"))
+		}
+		if err != nil {
+			return payload, err
+		}
+		payload = NewHerdrTeamsPayload(swarm, channel, generation)
+
+		return payload, nil
+	}
+}
+
+// EncodeHerdrTeamsError returns an encoder for errors returned by the
+// herdr_teams view endpoint.
+func EncodeHerdrTeamsError(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder, formatter func(ctx context.Context, err error) goahttp.Statuser) func(context.Context, http.ResponseWriter, error) error {
+	encodeError := goahttp.ErrorEncoder(encoder, formatter)
+	return func(ctx context.Context, w http.ResponseWriter, v error) error {
+		var en goa.GoaErrorNamer
+		if !errors.As(v, &en) {
+			return encodeError(ctx, w, v)
+		}
+		switch en.GoaErrorName() {
+		case "not_found":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewHerdrTeamsNotFoundResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusNotFound)
+			return enc.Encode(body)
+		case "conflict":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewHerdrTeamsConflictResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusConflict)
+			return enc.Encode(body)
+		case "unavailable":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewHerdrTeamsUnavailableResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return enc.Encode(body)
+		default:
+			return encodeError(ctx, w, v)
+		}
+	}
+}
+
+// EncodeOpenAgentChooserResponse returns an encoder for responses returned by
+// the view open_agent_chooser endpoint.
+func EncodeOpenAgentChooserResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
+	return func(ctx context.Context, w http.ResponseWriter, v any) error {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+// DecodeOpenAgentChooserRequest returns a decoder for requests sent to the
+// view open_agent_chooser endpoint.
+func DecodeOpenAgentChooserRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*view.OpenAgentChooserPayload, error) {
+	return func(r *http.Request) (*view.OpenAgentChooserPayload, error) {
+		var payload *view.OpenAgentChooserPayload
+		var (
+			body OpenAgentChooserRequestBody
+			err  error
+		)
+		err = decoder(r).Decode(&body)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return payload, goa.MissingPayloadError()
+			}
+			var gerr *goa.ServiceError
+			if errors.As(err, &gerr) {
+				return payload, gerr
+			}
+			return payload, goa.DecodePayloadError(err.Error())
+		}
+		err = ValidateOpenAgentChooserRequestBody(&body)
+		if err != nil {
+			return payload, err
+		}
+
+		var (
+			swarm   string
+			channel string
+
+			params = mux.Vars(r)
+		)
+		swarm = params["swarm"]
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		channel = params["channel"]
+		err = goa.MergeErrors(err, goa.ValidatePattern("channel", channel, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if err != nil {
+			return payload, err
+		}
+		payload = NewOpenAgentChooserPayload(&body, swarm, channel)
+
+		return payload, nil
+	}
+}
+
+// EncodeOpenAgentChooserError returns an encoder for errors returned by the
+// open_agent_chooser view endpoint.
+func EncodeOpenAgentChooserError(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder, formatter func(ctx context.Context, err error) goahttp.Statuser) func(context.Context, http.ResponseWriter, error) error {
+	encodeError := goahttp.ErrorEncoder(encoder, formatter)
+	return func(ctx context.Context, w http.ResponseWriter, v error) error {
+		var en goa.GoaErrorNamer
+		if !errors.As(v, &en) {
+			return encodeError(ctx, w, v)
+		}
+		switch en.GoaErrorName() {
+		case "not_found":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewOpenAgentChooserNotFoundResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusNotFound)
+			return enc.Encode(body)
+		case "conflict":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewOpenAgentChooserConflictResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusConflict)
+			return enc.Encode(body)
+		case "unavailable":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewOpenAgentChooserUnavailableResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return enc.Encode(body)
+		default:
+			return encodeError(ctx, w, v)
+		}
+	}
+}
+
+// EncodePrepareAgentJoinResponse returns an encoder for responses returned by
+// the view prepare_agent_join endpoint.
+func EncodePrepareAgentJoinResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
+	return func(ctx context.Context, w http.ResponseWriter, v any) error {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+}
+
+// DecodePrepareAgentJoinRequest returns a decoder for requests sent to the
+// view prepare_agent_join endpoint.
+func DecodePrepareAgentJoinRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*view.PrepareAgentJoinPayload, error) {
+	return func(r *http.Request) (*view.PrepareAgentJoinPayload, error) {
+		var payload *view.PrepareAgentJoinPayload
+		var (
+			body PrepareAgentJoinRequestBody
+			err  error
+		)
+		err = decoder(r).Decode(&body)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return payload, goa.MissingPayloadError()
+			}
+			var gerr *goa.ServiceError
+			if errors.As(err, &gerr) {
+				return payload, gerr
+			}
+			return payload, goa.DecodePayloadError(err.Error())
+		}
+		err = ValidatePrepareAgentJoinRequestBody(&body)
+		if err != nil {
+			return payload, err
+		}
+
+		var (
+			swarm   string
+			channel string
+
+			params = mux.Vars(r)
+		)
+		swarm = params["swarm"]
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		channel = params["channel"]
+		err = goa.MergeErrors(err, goa.ValidatePattern("channel", channel, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if err != nil {
+			return payload, err
+		}
+		payload = NewPrepareAgentJoinPayload(&body, swarm, channel)
+
+		return payload, nil
+	}
+}
+
+// EncodePrepareAgentJoinError returns an encoder for errors returned by the
+// prepare_agent_join view endpoint.
+func EncodePrepareAgentJoinError(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder, formatter func(ctx context.Context, err error) goahttp.Statuser) func(context.Context, http.ResponseWriter, error) error {
+	encodeError := goahttp.ErrorEncoder(encoder, formatter)
+	return func(ctx context.Context, w http.ResponseWriter, v error) error {
+		var en goa.GoaErrorNamer
+		if !errors.As(v, &en) {
+			return encodeError(ctx, w, v)
+		}
+		switch en.GoaErrorName() {
+		case "not_found":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewPrepareAgentJoinNotFoundResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusNotFound)
+			return enc.Encode(body)
+		case "conflict":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewPrepareAgentJoinConflictResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusConflict)
+			return enc.Encode(body)
+		case "unavailable":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewPrepareAgentJoinUnavailableResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return enc.Encode(body)
+		default:
+			return encodeError(ctx, w, v)
+		}
+	}
+}
+
 // EncodeSwarmsResponse returns an encoder for responses returned by the view
 // swarms endpoint.
 func EncodeSwarmsResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
@@ -580,6 +896,18 @@ func EncodeObserveTerminalError(encoder func(context.Context, http.ResponseWrite
 			return encodeError(ctx, w, v)
 		}
 	}
+}
+
+// marshalViewHerdrTeamToHerdrTeamResponseBody builds a value of type
+// *HerdrTeamResponseBody from a value of type *view.HerdrTeam.
+func marshalViewHerdrTeamToHerdrTeamResponseBody(v *view.HerdrTeam) *HerdrTeamResponseBody {
+	res := &HerdrTeamResponseBody{
+		ID:     v.ID,
+		Space:  v.Space,
+		Folder: v.Folder,
+	}
+
+	return res
 }
 
 // marshalViewAgentToAgentResponseBody builds a value of type

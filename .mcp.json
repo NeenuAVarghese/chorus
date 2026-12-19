@@ -2,7 +2,10 @@
   "mcpServers": {
     "chorus": {
       "type": "http",
-      "url": "http://localhost:9440/mcp"
+      "url": "http://localhost:9440/mcp",
+      "headers": {
+        "Chorus-Terminal": "${HC_TERMINAL_ID:-}"
+      }
     }
   }
 }

@@ -5,9 +5,41 @@ package hcdriver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
+
+// VerifiedLaunchTerminals returns local terminals owned by subscribed agents.
+// A bare label, stale process, duplicate owner or remote terminal supplies no target.
+func (b *Bindings) VerifiedLaunchTerminals(
+	ctx context.Context, swarm string, subscribed map[string]bool,
+) ([]Terminal, error) {
+	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
+	defer cancel()
+	release, err := b.beginCheck(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	terms, err := b.hc.Terminals(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	var verified []Terminal
+	for id, term := range b.labeledOwners(terms) {
+		if id.swarm == swarm && subscribed[id.handle] {
+			start := boundProcessIdentity(term)
+			if start != "" && b.processIdentity(boundPID(term)) == start {
+				verified = append(verified, term)
+			}
+		}
+	}
+	slices.SortFunc(verified, func(a, b Terminal) int {
+		return strings.Compare(a.Address, b.Address)
+	})
+	return verified, nil
+}
 
 // terminalParticipant names the Chorus identity a terminal's labels carry.
 type terminalParticipant struct{ swarm, handle string }

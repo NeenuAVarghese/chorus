@@ -214,6 +214,9 @@ func runServe(args []string, releases releaseSource, exe string) (*restartTarget
 	}
 	if bindings != nil && chorus.IsLoopbackHost(cfg.addr) {
 		serviceOptions = append(serviceOptions, chorus.WithTerminalObservation(hc.observeConnection))
+		if launcher := localHerdrAgentLauncher(homeDir, cfg.addr); launcher != nil {
+			serviceOptions = append(serviceOptions, chorus.WithAgentLauncher(launcher))
+		}
 	}
 	svc, err := chorus.New(rdb, serviceOptions...)
 	if err != nil {

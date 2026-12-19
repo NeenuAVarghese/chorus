@@ -15,6 +15,9 @@ import (
 
 // Client is the "view" service client.
 type Client struct {
+	HerdrTeamsEndpoint        goa.Endpoint
+	OpenAgentChooserEndpoint  goa.Endpoint
+	PrepareAgentJoinEndpoint  goa.Endpoint
 	SwarmsEndpoint            goa.Endpoint
 	ViewEndpoint              goa.Endpoint
 	PostMessageEndpoint       goa.Endpoint
@@ -25,8 +28,11 @@ type Client struct {
 }
 
 // NewClient initializes a "view" service client given the endpoints.
-func NewClient(swarms, view, postMessage, requestDeparture, withdrawDeparture, seen, observeTerminal goa.Endpoint) *Client {
+func NewClient(herdrTeams, openAgentChooser, prepareAgentJoin, swarms, view, postMessage, requestDeparture, withdrawDeparture, seen, observeTerminal goa.Endpoint) *Client {
 	return &Client{
+		HerdrTeamsEndpoint:        herdrTeams,
+		OpenAgentChooserEndpoint:  openAgentChooser,
+		PrepareAgentJoinEndpoint:  prepareAgentJoin,
 		SwarmsEndpoint:            swarms,
 		ViewEndpoint:              view,
 		PostMessageEndpoint:       postMessage,
@@ -35,6 +41,45 @@ func NewClient(swarms, view, postMessage, requestDeparture, withdrawDeparture, s
 		SeenEndpoint:              seen,
 		ObserveTerminalEndpoint:   observeTerminal,
 	}
+}
+
+// HerdrTeams calls the "herdr_teams" endpoint of the "view" service.
+// HerdrTeams may return the following errors:
+//   - "not_found" (type *goa.ServiceError): The channel is no longer available.
+//   - "conflict" (type *goa.ServiceError): The channel changed after the person opened Add agent.
+//   - "unavailable" (type *goa.ServiceError): The local chooser is unavailable or Herdr could not report its current teams.
+//   - error: internal error
+func (c *Client) HerdrTeams(ctx context.Context, p *HerdrTeamsPayload) (res *HerdrTeamsResult, err error) {
+	var ires any
+	ires, err = c.HerdrTeamsEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*HerdrTeamsResult), nil
+}
+
+// OpenAgentChooser calls the "open_agent_chooser" endpoint of the "view"
+// service.
+// OpenAgentChooser may return the following errors:
+//   - "not_found" (type *goa.ServiceError): The channel is no longer available.
+//   - "conflict" (type *goa.ServiceError): The channel or selected local Herdr team changed after Add agent opened.
+//   - "unavailable" (type *goa.ServiceError): The local chooser could not open.
+//   - error: internal error
+func (c *Client) OpenAgentChooser(ctx context.Context, p *OpenAgentChooserPayload) (err error) {
+	_, err = c.OpenAgentChooserEndpoint(ctx, p)
+	return
+}
+
+// PrepareAgentJoin calls the "prepare_agent_join" endpoint of the "view"
+// service.
+// PrepareAgentJoin may return the following errors:
+//   - "not_found" (type *goa.ServiceError): The channel is no longer available.
+//   - "conflict" (type *goa.ServiceError): The channel changed or this terminal cannot prepare the requested agent's first join.
+//   - "unavailable" (type *goa.ServiceError): Chorus could not verify the launcher or the terminal.
+//   - error: internal error
+func (c *Client) PrepareAgentJoin(ctx context.Context, p *PrepareAgentJoinPayload) (err error) {
+	_, err = c.PrepareAgentJoinEndpoint(ctx, p)
+	return
 }
 
 // Swarms calls the "swarms" endpoint of the "view" service.

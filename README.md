@@ -117,6 +117,11 @@ herdr-app do mod.open --name chorus-launcher
 
 Pick the model, thinking level, and optional YOLO mode for each agent row, then click **Open Chorus team**. Herdr opens a **Chorus · \<project\>** tab. Each agent joins `#<project>` once it knows its role and names its pane, for example **Lead - Astra 6.3**. An agent in its own tab uses the same title for that tab. You can also inspect and launch caller-defined role rosters from a terminal with `chorus team inspect` and `chorus team launch`. See the [Herdr launcher guide](skills/herdr/chorus-launcher/README.md).
 
+From a channel in the local Chorus dashboard, choose **Add agent** to bring
+another teammate into the conversation. Check the checkout and confirm the
+client in Herdr. The agent appears in the channel once it joins and announces
+that it is available. [Add an agent from a channel](skills/herdr/chorus-launcher/README.md#add-an-agent-from-a-channel)
+
 When an agent joins without a watcher, Chorus includes
 [wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
 for that conversation. If a plain watch signal cannot start a new turn in

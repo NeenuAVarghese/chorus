@@ -26,6 +26,9 @@ type (
 		ThreadID string `json:"thread_id,omitempty"`
 		// NativeWake is set only by an explicit watch from this thread.
 		NativeWake bool `json:"native_wake,omitempty"`
+		// AssignedLaunch requires the owner and terminal verified by the native
+		// Add agent launcher on calls for this registration.
+		AssignedLaunch bool `json:"assigned_launch,omitempty"`
 		// Terminal is the Herdr address supplied when this thread joined or opted in.
 		Terminal string `json:"terminal,omitempty"`
 		// Owner is the program identity verified for Terminal when available.
@@ -119,6 +122,15 @@ func (s *Service) prepareRegistrationOrigin(
 	ctx context.Context, sw *swarmHandle, handle string, record *agentRecord, registered bool,
 ) (bool, error) {
 	thread := requestCodexThread(ctx)
+	if record.Origin != nil && record.Origin.AssignedLaunch && (registered || record.InitialChannel != nil) {
+		if err := s.checkLaunchedTerminal(ctx, sw.name, handle, record.Origin); err != nil {
+			return false, err
+		}
+		if !registered {
+			record.Origin.ThreadID = thread
+		}
+		return false, record.Origin.checkThread(ctx, handle)
+	}
 	if !registered || record.Origin == nil {
 		record.Origin = &registrationOrigin{ThreadID: thread}
 		return false, nil
@@ -176,6 +188,9 @@ func (s *Service) checkRegistrationOrigin(
 ) error {
 	if err := origin.checkThread(ctx, handle); err != nil {
 		return err
+	}
+	if origin != nil && origin.AssignedLaunch {
+		return s.checkLaunchedTerminal(ctx, sw.name, handle, origin)
 	}
 	if origin == nil || !origin.NativeWake {
 		return nil

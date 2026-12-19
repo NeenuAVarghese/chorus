@@ -24,6 +24,16 @@ import (
 // Serves the dashboard and accepts posts from people and local services. Only
 // requests addressed to a loopback host are accepted.
 type Service interface {
+	// List the local Herdr teams that can add an agent to the selected channel. An
+	// empty list means the person must first open a subscribed team in Herdr.
+	HerdrTeams(context.Context, *HerdrTeamsPayload) (res *HerdrTeamsResult, err error)
+	// Open the local Herdr chooser for a subscribed team's checkout. Herdr starts
+	// an agent only after the person confirms its settings.
+	OpenAgentChooser(context.Context, *OpenAgentChooserPayload) (err error)
+	// Record the channel selected in Herdr before starting its new agent. Chorus
+	// verifies the new local terminal, then uses this channel for the agent's
+	// first join. The agent is listed only after it declares its model and joins.
+	PrepareAgentJoin(context.Context, *PrepareAgentJoinPayload) (err error)
 	// List swarms with at least one participant who is active within the online
 	// window or watching, sorted by name.
 	Swarms(context.Context) (res *SwarmsResult, err error)
@@ -72,7 +82,7 @@ const ServiceName = "view"
 // MethodNames lists the service method names as defined in the design. These
 // are the same values that are set in the endpoint request contexts under the
 // MethodKey key.
-var MethodNames = [7]string{"swarms", "view", "post_message", "request_departure", "withdraw_departure", "seen", "observe_terminal"}
+var MethodNames = [10]string{"herdr_teams", "open_agent_chooser", "prepare_agent_join", "swarms", "view", "post_message", "request_departure", "withdraw_departure", "seen", "observe_terminal"}
 
 // ObserveTerminalServerStream allows streaming instances of *TerminalEvent to
 // the client.
@@ -256,6 +266,37 @@ type DepartureRequestEvent struct {
 // Base64-encoded terminal bytes.
 type EventBranchOutput []byte
 
+// A local Herdr team with a verified terminal subscribed to the selected
+// channel.
+type HerdrTeam struct {
+	// Identifier of this verified Herdr team and checkout.
+	ID string
+	// Name of the team's Herdr space.
+	Space string
+	// Local checkout the new agent will use.
+	Folder string
+}
+
+// HerdrTeamsPayload is the payload type of the view service herdr_teams method.
+type HerdrTeamsPayload struct {
+	// Swarm containing the channel.
+	Swarm string
+	// Existing channel name without its leading number sign.
+	Channel string
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation *string
+}
+
+// HerdrTeamsResult is the result type of the view service herdr_teams method.
+type HerdrTeamsResult struct {
+	// Verified local teams containing a subscribed agent.
+	Teams []*HerdrTeam
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation string
+}
+
 // Direct messages sent to one recipient.
 type Inbox struct {
 	// Handle the messages were sent to (without '@').
@@ -331,6 +372,20 @@ type ObserveTerminalPayload struct {
 	Swarm string
 	// Participant handle without '@'.
 	Handle string
+}
+
+// OpenAgentChooserPayload is the payload type of the view service
+// open_agent_chooser method.
+type OpenAgentChooserPayload struct {
+	// Swarm containing the channel.
+	Swarm string
+	// Existing channel name without its leading number sign.
+	Channel string
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation string
+	// Identifier of the Herdr team and checkout the person selected.
+	Team string
 }
 
 // The channel's active pinned message.
@@ -409,6 +464,20 @@ type PostMessageResult struct {
 	Message *Message
 }
 
+// PrepareAgentJoinPayload is the payload type of the view service
+// prepare_agent_join method.
+type PrepareAgentJoinPayload struct {
+	// Swarm containing the channel.
+	Swarm string
+	// Existing channel name without its leading number sign.
+	Channel string
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation string
+	// Handle assigned to the new terminal by the local launcher.
+	Agent string
+}
+
 // RequestDeparturePayload is the payload type of the view service
 // request_departure method.
 type RequestDeparturePayload struct {
@@ -475,6 +544,9 @@ type SwarmView struct {
 	// Unseen counts for the person named in Chorus-Viewer, present only on that
 	// person's local view request.
 	Attention *DashboardAttention
+	// True when this local dashboard can open the Herdr agent chooser. Read the
+	// channel's teams when the person chooses Add agent.
+	AgentLaunchAvailable *bool
 	// Hash of the response body. Send it back as If-None-Match to wait for the
 	// next change.
 	Etag string
@@ -526,6 +598,21 @@ type WithdrawDeparturePayload struct {
 	Viewer string
 	// ID of the request to withdraw.
 	ID string
+}
+
+// MakeNotFound builds a goa.ServiceError from an error.
+func MakeNotFound(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "not_found", false, false, false)
+}
+
+// MakeConflict builds a goa.ServiceError from an error.
+func MakeConflict(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "conflict", false, false, false)
+}
+
+// MakeUnavailable builds a goa.ServiceError from an error.
+func MakeUnavailable(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "unavailable", false, false, false)
 }
 
 // MakeNotModified builds a goa.ServiceError from an error.
@@ -1174,6 +1261,33 @@ func validatejsonEventBranchOutputTransport(value jsonEventBranchOutputTransport
 	return err
 }
 
+// jsonHerdrTeamTransport stores JSON fields until they have been validated.
+type jsonHerdrTeamTransport struct {
+	// Identifier of this verified Herdr team and checkout.
+	ID *string `json:"id"`
+	// Name of the team's Herdr space.
+	Space *string `json:"space"`
+	// Local checkout the new agent will use.
+	Folder *string `json:"folder"`
+}
+
+// validatejsonHerdrTeamTransport checks decoded JSON before it becomes a service value.
+func validatejsonHerdrTeamTransport(value *jsonHerdrTeamTransport) (err error) {
+	if value == nil {
+		return goa.MissingFieldError("body", "JSON value")
+	}
+	if value.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if value.Space == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("space", "body"))
+	}
+	if value.Folder == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("folder", "body"))
+	}
+	return err
+}
+
 // jsonInboxTransport stores JSON fields until they have been validated.
 type jsonInboxTransport struct {
 	// Handle the messages were sent to (without '@').
@@ -1603,6 +1717,9 @@ type jsonSwarmViewTransport struct {
 	// Unseen counts for the person named in Chorus-Viewer, present only on that
 	// person's local view request.
 	Attention *jsonDashboardAttentionTransport `json:"attention,omitempty"`
+	// True when this local dashboard can open the Herdr agent chooser. Read the
+	// channel's teams when the person chooses Add agent.
+	AgentLaunchAvailable *bool `json:"agent_launch_available,omitempty"`
 	// Hash of the response body. Send it back as If-None-Match to wait for the
 	// next change.
 	Etag *string `json:"etag"`
@@ -3267,6 +3384,89 @@ func DecodeDepartureRequestEvent(data []byte) (out *DepartureRequestEvent, err e
 	return out, nil
 }
 
+// EncodeHerdrTeam turns a service value into JSON using the field names in the Goa design.
+func EncodeHerdrTeam(in *HerdrTeam) ([]byte, error) {
+	if err := checkHerdrTeamValue(in); err != nil {
+		return nil, fmt.Errorf("encode HerdrTeam JSON: %w", err)
+	}
+	var body *jsonHerdrTeamTransport
+	{
+		body = &jsonHerdrTeamTransport{
+			ID:     &in.ID,
+			Space:  &in.Space,
+			Folder: &in.Folder,
+		}
+	}
+	if err := validatejsonHerdrTeamTransport(body); err != nil {
+		return nil, fmt.Errorf("validate HerdrTeam JSON: %w", err)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode HerdrTeam JSON: %w", err)
+	}
+	return data, nil
+}
+
+// ValidateHerdrTeamValue checks the original Go fields against their declared constraints.
+// It returns validation errors without encoding the value as JSON.
+
+func ValidateHerdrTeamValue(in *HerdrTeam) error {
+	if err := checkHerdrTeamValue(in); err != nil {
+		return fmt.Errorf("validate HerdrTeam value: %w", err)
+	}
+
+	if in == nil {
+		return goa.MissingFieldError("result", "HerdrTeam")
+	}
+
+	var body *jsonHerdrTeamTransport
+	{
+		body = &jsonHerdrTeamTransport{
+			ID:     &in.ID,
+			Space:  &in.Space,
+			Folder: &in.Folder,
+		}
+	}
+	if err := validatejsonHerdrTeamTransport(body); err != nil {
+		return fmt.Errorf("validate HerdrTeam value: %w", err)
+	}
+	return nil
+}
+
+// DecodeHerdrTeam checks JSON field names from the Goa design and returns a service value.
+func DecodeHerdrTeam(data []byte) (out *HerdrTeam, err error) {
+	root, err := readStrictJSON(data)
+	if err != nil {
+		return out, fmt.Errorf("decode HerdrTeam JSON: %w", err)
+	}
+	if err := validateHerdrTeamJSONValue("", root, ""); err != nil {
+		return out, fmt.Errorf("decode HerdrTeam JSON: %w", err)
+	}
+	var body *jsonHerdrTeamTransport
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		return out, fmt.Errorf("decode HerdrTeam JSON: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return out, fmt.Errorf("decode HerdrTeam JSON: multiple JSON values")
+		}
+		return out, fmt.Errorf("decode HerdrTeam JSON after first value: %w", err)
+	}
+	if err := validatejsonHerdrTeamTransport(body); err != nil {
+		return out, fmt.Errorf("validate HerdrTeam JSON: %w", err)
+	}
+	{
+		out = &HerdrTeam{
+			ID:     *body.ID,
+			Space:  *body.Space,
+			Folder: *body.Folder,
+		}
+	}
+	return out, nil
+}
+
 // EncodeInbox turns a service value into JSON using the field names in the Goa design.
 func EncodeInbox(in *Inbox) ([]byte, error) {
 	if err := checkInboxValue(in); err != nil {
@@ -4126,8 +4326,9 @@ func EncodeSwarmView(in *SwarmView) ([]byte, error) {
 	var body *jsonSwarmViewTransport
 	{
 		body = &jsonSwarmViewTransport{
-			Swarm: &in.Swarm,
-			Etag:  &in.Etag,
+			Swarm:                &in.Swarm,
+			AgentLaunchAvailable: in.AgentLaunchAvailable,
+			Etag:                 &in.Etag,
 		}
 		body.Agents = make([]*jsonAgentTransport, len(in.Agents))
 		for i, val := range in.Agents {
@@ -4193,8 +4394,9 @@ func ValidateSwarmViewValue(in *SwarmView) error {
 	var body *jsonSwarmViewTransport
 	{
 		body = &jsonSwarmViewTransport{
-			Swarm: &in.Swarm,
-			Etag:  &in.Etag,
+			Swarm:                &in.Swarm,
+			AgentLaunchAvailable: in.AgentLaunchAvailable,
+			Etag:                 &in.Etag,
 		}
 		body.Agents = make([]*jsonAgentTransport, len(in.Agents))
 		for i, val := range in.Agents {
@@ -4264,8 +4466,9 @@ func DecodeSwarmView(data []byte) (out *SwarmView, err error) {
 	}
 	{
 		out = &SwarmView{
-			Swarm: *body.Swarm,
-			Etag:  *body.Etag,
+			Swarm:                *body.Swarm,
+			AgentLaunchAvailable: body.AgentLaunchAvailable,
+			Etag:                 *body.Etag,
 		}
 		out.Agents = make([]*Agent, len(body.Agents))
 		for i, val := range body.Agents {
@@ -6349,6 +6552,58 @@ func validateDepartedJSONValue(path string, value any, description string) error
 	return nil
 }
 
+// validateHerdrTeamJSONValue checks one value whose JSON shape is fixed by the generated Goa type.
+func validateHerdrTeamJSONValue(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "object", "null", description)
+	}
+	typed, ok := value.(map[string]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "object", decodedJSONType(value), description)
+	}
+	keys := make([]string, 0, len(typed))
+	for key := range typed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		switch key {
+		case "folder":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Local checkout the new agent will use.",
+			); err != nil {
+				return err
+			}
+		case "id":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Identifier of this verified Herdr team and checkout.",
+			); err != nil {
+				return err
+			}
+		case "space":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Name of the team's Herdr space.",
+			); err != nil {
+				return err
+			}
+		default:
+			return unknownJSONFieldError(path, key, []string{
+				"folder",
+				"id",
+				"space",
+			})
+		}
+	}
+	return nil
+}
+
 // validateInboxJSONValue checks one value whose JSON shape is fixed by the generated Goa type.
 func validateInboxJSONValue(path string, value any, description string) error {
 	field := path
@@ -6595,6 +6850,13 @@ func validateSwarmViewJSONValue(path string, value any, description string) erro
 	sort.Strings(keys)
 	for _, key := range keys {
 		switch key {
+		case "agent_launch_available":
+			if err := validateAgentJSONValue5(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "True when this local dashboard can open the Herdr agent chooser. Read the channel's teams when the person chooses Add agent.",
+			); err != nil {
+				return err
+			}
 		case "agents":
 			if err := validateSwarmViewJSONValue2(
 				generatedJSONChildPath(path, key, false),
@@ -6646,6 +6908,7 @@ func validateSwarmViewJSONValue(path string, value any, description string) erro
 			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
+				"agent_launch_available",
 				"agents",
 				"attention",
 				"channels",
@@ -7585,6 +7848,42 @@ func checkDepartureRequestEventValue(in *DepartureRequestEvent) error {
 		return fmt.Errorf("%s%s: %w", "$", suffix, err)
 	}
 	return nil
+}
+
+// checkHerdrTeamValue checks text and cycles before conversion.
+func checkHerdrTeamValue(in *HerdrTeam) error {
+	if in == nil {
+		return fmt.Errorf("missing root value")
+	}
+	active := make(map[any]bool)
+	if suffix, err := checkHerdrTeamHerdrTeamValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
+	}
+	return nil
+}
+
+// checkHerdrTeamHerdrTeamValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkHerdrTeamHerdrTeamValue(in *HerdrTeam, active map[any]bool) (string, error) {
+	if in == nil {
+		return "", nil
+	}
+	if active[in] {
+		return "", fmt.Errorf("cyclic Go value")
+	}
+	active[in] = true
+	defer delete(active, in)
+	if in != nil {
+		if !utf8.ValidString(string(in.ID)) {
+			return generatedJSONChildPath("", "id", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.Space)) {
+			return generatedJSONChildPath("", "space", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.Folder)) {
+			return generatedJSONChildPath("", "folder", false), fmt.Errorf("invalid UTF-8")
+		}
+	}
+	return "", nil
 }
 
 // checkInboxValue checks text and cycles before conversion.

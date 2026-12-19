@@ -96,7 +96,7 @@ func (s *Service) registerParticipant(
 	if err != nil {
 		return nil, err
 	}
-	sw, claim, err := s.claimParticipant(leaseCtx, handle, swarm, model, role)
+	sw, claim, err := s.claimParticipant(leaseCtx, handle, swarm, model, role, enter != nil)
 	if err == nil {
 		// A request made for an earlier registration of this handle never
 		// reaches the session that registered now. It ends before a join
@@ -127,7 +127,7 @@ func (s *Service) registerParticipant(
 // handle that left, or a person or local service that stopped posting, gets a
 // fresh registration. The caller holds the handle's registration lease.
 func (s *Service) claimParticipant(
-	ctx context.Context, handle, swarm, model string, role *string,
+	ctx context.Context, handle, swarm, model string, role *string, joining bool,
 ) (*swarmHandle, terminalClaim, error) {
 	bound, err := agentBinding(ctx, s.rdb, handle)
 	if err != nil {
@@ -150,6 +150,11 @@ func (s *Service) claimParticipant(
 			return nil, terminalClaim{}, err
 		}
 		bound = ""
+		record.InitialChannel = nil
+	}
+	if record.InitialChannel != nil && !joining {
+		return nil, terminalClaim{}, fmt.Errorf("%w: the agent prepared for %s must call join first",
+			errInvalidCallerState, record.InitialChannel.Name)
 	}
 	current, _ := sw.state.Get(modelMapKey(handle))
 	registered := bound == swarm && sw.isRegistered(handle)
@@ -171,6 +176,7 @@ func (s *Service) claimParticipant(
 	if err != nil {
 		return nil, terminalClaim{}, err
 	}
+	claim.initialChannel = record.InitialChannel
 	s.rememberOriginTerminal(ctx, sw, handle, record.Origin, claim)
 	if !registered {
 		if _, err := sw.changeWatch(ctx, handle, "forget"); err != nil {

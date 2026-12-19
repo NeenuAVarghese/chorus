@@ -40,6 +40,30 @@ excludes a new row; **Add agent** adds another pane, including another copy of
 the same client. **Add all installed** fills in installed apps that have no row
 without discarding your choices.
 
+## Add an agent from a channel
+
+Open a channel in the local Chorus dashboard and click **Add agent**. If the
+channel has teammates in several Herdr checkouts, choose the one the new
+agent should use. The Herdr chooser shows the channel and checkout while you
+select the client, model, and thinking level.
+Dashboard launches offer Codex, Claude Code, and Cursor when their Chorus
+configuration uses this local server and can identify the new Herdr terminal.
+The chooser explains how to enable a disabled Claude Code connection. If
+Claude Code or Cursor may ask for project approval, the chooser lets you
+open the terminal and complete approval there. Add agent keeps the client's
+authentication and settings. For other clients or configurations, start a
+terminal from Herdr and join the channel using the Chorus skill.
+
+Click **Start agent in Herdr** to open one terminal in the selected team tab.
+The new agent joins that channel and sends an availability message there.
+The Chorus roster updates when the agent joins. If it needs setup or sign-in,
+open the new terminal to see what the client needs.
+
+If the channel closed or the team changed, reopen **Add agent** from the
+current channel.
+If Herdr could not confirm a start, check the team tab for the new terminal
+before trying again.
+
 ## Models and thinking levels
 
 The launcher checks options from the selected project directory using a login,
@@ -335,13 +359,13 @@ Herdr's `herdr-app` and `herdr-core` CLI links, Python 3 (standard library
 only), and `/bin/zsh`. The `chorus` CLI must be installed and its server running
 (`chorus up`) before opening a team. When Herdr's app directory
 (`$HERDR_APP_HOME` or `~/.config/herdr-app`) already exists on the machine,
-`chorus up` and `chorus setup -global` install the runtime mod files
-(`mod.json`, `main.js`, and `launch.py`) into `<herdrHome>/mods/chorus-launcher`.
+`chorus up` and `chorus setup -global` install the bundled launcher into
+`<herdrHome>/mods/chorus-launcher`.
 
 Run checks from the source directory containing the test files:
 
 ```sh
-CI=true python3 -B -m unittest -v test_launch.py </dev/null
+CI=true python3 -B -m unittest discover -v </dev/null
 CI=true node --test test_ui.mjs </dev/null
 CI=true herdr-app check "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/chorus-launcher" </dev/null
 ```
