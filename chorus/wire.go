@@ -924,18 +924,23 @@ func formatJoinOutput(channels string, backlog unreadBatch) string {
 	return strings.Join(out, "\n")
 }
 
-// withWatchHint tells a caller without an active watch how to resume listening.
-// The idle command is available only to the local thread that opted in.
-func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *genchorus.TextResult {
+// withWatchHint appends the supplied reminder when the caller has a watch.
+// If the lease is absent it gives the start command, including the idle
+// command for an opted-in local thread. A failed lease check leaves the
+// result intact and adds a warning before any reminder.
+func (s *swarmHandle) withWatchHint(
+	ctx context.Context, agent, output, reminder string,
+) *genchorus.TextResult {
 	leases, err := s.watchLeases(ctx, []string{agent})
 	if err != nil {
 		warning := watchStatusUnavailable(ctx, err)
 		if !strings.Contains(output, warning) {
 			output += "\n" + warning
 		}
-		return textResult(output)
-	}
-	if leases[agent] == 0 {
+		if reminder != "" {
+			reminder = "Check for an existing watch. " + reminder
+		}
+	} else if leases[agent] == 0 {
 		if thread := requestCodexThread(ctx); thread != "" {
 			raw, _ := s.state.Get(agentMapKey(agent))
 			record, valid := parseAgentRecord(raw)
@@ -944,7 +949,10 @@ func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *
 				return textResult(output + "\n! watch: " + watchhint.CodexIdle(agent))
 			}
 		}
-		output += "\n! watch: " + watchhint.Instruction("chorus watch "+agent)
+		reminder = watchhint.Instruction("chorus watch " + agent)
+	}
+	if reminder != "" {
+		output += "\n! watch: " + reminder
 	}
 	return textResult(output)
 }

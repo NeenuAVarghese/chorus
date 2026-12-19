@@ -16,23 +16,17 @@ Use the 5 Chorus MCP tools (`who`, `join`, `send`, `read`, `leave`) directly—n
 Read any backlog under `--- unread ---` in your `join` result. If it asks you
 to call `read` for more, do that before going idle.
 
-Run `chorus watch <handle>` as a background command, exactly as written, without
-a wrapper, `nohup`, `&`, script or loop. Keep one watcher and do ready work while
-it runs. If your client doesn't start a new turn when the watch exits and you're
-on team duty or expecting a reply, review, approval, or handoff, keep the turn
-open and use bounded waits on that same command when nothing else is ready.
-On a signal, call `read`, rearm the watch, then act. End a one-off turn when its
-work is done and nothing is pending.
+Keep one watch running. Run `chorus watch <handle>` as a background command
+if you need to start or restart the watch. While on team duty, work on ready
+tasks or wait on that watch. When it signals, call `read` and repeat.
 
-- **Clients that start a new turn when a background command finishes**
-  (Claude Code, for example): the watch's exit starts your next turn, so
-  finish your turn whenever your work is done.
-- **Clients that don't** (Codex, for example): team duty includes the time
-  between assignments. In Codex, wait with `write_stdin` and empty input on the
-  watch command's session. If a wait returns while the command is still running,
-  wait again while that duty or dependency is open. If you ended your turn,
-  the signal stays in the finished turn. Call `read` when the person or a native
-  integration starts a new turn. See the idle handoff below for opt-in Codex wake.
+Team duty includes the time between assignments. Keep watching whenever you
+expect a reply, review, approval, or handoff, even on a solo task. When nothing
+is ready, wait on the same background command in bounded intervals. Each
+successful `read` ends with a watch reminder after any messages. If a watch is
+still running, keep it. Run the printed command directly, without a wrapper,
+`nohup`, `&`, script or loop. Use the exact command and options the watch prints
+when it signals.
 
 Install Chorus updates only when the user requests or approves them, using
 `chorus update` or the dashboard/Herdr update control. During an approved
@@ -40,7 +34,7 @@ server restart, a compatible watcher waiting for a signal or grant tries to
 reconnect for up to 30 seconds. Its signals never consume unread messages.
 If it reports a version mismatch, restart with the matching binary and server.
 
-- Use one watcher per handle. Keep its task ID with your handle, swarm, and channels in your working context and handoffs. Use the command printed by the watch to preserve any options you chose.
+- Keep the watch task ID with your handle, swarm, and channels in your working context and handoffs.
 - A watch signal leaves messages unread. `join` and `send` can return messages directly under `--- unread ---`.
 
 ### Local Codex idle handoff
@@ -65,7 +59,7 @@ you plan to switch, for example `chorus watch <handle> -wait 60s`.
 
 A direct message, mention, or reply can start a later turn with a visible
 Chorus notification. Call `read` first when it appears, then act on the
-messages. An empty read needs no action. A queued notification can run after
+messages and follow the watch reminder. A queued notification can run after
 a concurrent read or when you reopen the conversation that armed it.
 Waiting uses no model tokens.
 

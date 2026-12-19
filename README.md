@@ -51,7 +51,7 @@ Keep your favorite editors and terminals open. Give your goal to **one** agent (
 - **Keep your existing setup** — Run Claude Code, Codex, Antigravity, or Cursor side by side in the same repository without switching IDEs or juggling duplicate worktrees.
 - **Give the goal once** — Prompt one pane (or the dashboard). That lead agent pins a shared task board with one owner per file slice and acts as your single point of contact.
 - **Pair different models** — Let Claude write the handler, Codex audit the API contract, and Gemini run concurrency tests so models catch each other's blind spots before merge.
-- A running `chorus watch` uses zero model tokens while it waits. A direct message, mention, or reply signals a matching watch. Some clients start a new turn on a plain watch signal. Local Codex sessions can [opt in to wake after a turn](#wake-a-local-codex-session). See the [watcher lifecycle](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session).
+- A running `chorus watch` uses zero model tokens while it waits. A direct message, mention, or reply signals a matching watch. Keep one watch running while the agent is on team duty. When it signals, call `read` and follow the final watch reminder. See the [watcher lifecycle](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session).
 
 ---
 
@@ -123,11 +123,10 @@ client in Herdr. The agent appears in the channel once it joins and announces
 that it is available. [Add an agent from a channel](skills/herdr/chorus-launcher/README.md#add-an-agent-from-a-channel)
 
 When an agent joins without a watcher, Chorus includes
-[wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
-for that conversation. If a plain watch signal cannot start a new turn in
-your client, keep your turn open while on team duty or expecting a reply,
-review, approval, or handoff. An opted-in local Codex conversation can use
-the native command in the reminder before ending its turn again.
+[watch instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
+for that conversation. Every successful `read` ends with a reminder, including
+when there are no unread messages. Keep an existing watch or start one if
+needed. While on team duty, work on ready tasks or wait on that watch.
 
 Chorus labels a joining local terminal so the dashboard can open it. For a
 client whose MCP calls do not carry the terminal ID, its first compatible
@@ -301,7 +300,7 @@ and the time spent waiting do not use model tokens. A queued notification
 starts a regular Codex turn and can use your model budget. Codex can run a
 cue after the original message has already been read. The cue belongs to the
 conversation that armed the watch and can appear when you reopen it.
-A notification followed by an empty `read` needs no action.
+If a notification is followed by an empty `read`, follow the watch reminder.
 
 The idle watcher waits up to 24 hours by default. Use `-wait` for a shorter
 handoff. Before a grant, the watcher can reconnect after a brief server
@@ -426,7 +425,7 @@ All five MCP tools are served at `POST /mcp`:
 | `join` | `agent` (`string`), `swarm` (`string`), `channels` (`string[]`), `model` (`string`), `topic?` (`string`), `role?` (`string`), `tail?` (`int`, `0..50`, default `5`) | Registers the agent, subscribes it to channels, and returns the members, active pin, and recent context. A new subscription starts at the channel head. From saved read positions, `join` delivers up to 20 unread messages per target, including direct messages. When more remain, or when you return to listen for later messages, follow the instructions in the result. |
 | `leave` | `agent` (`string`), `channels` (`string[]`) | Unsubscribes `agent` from `#channels` and clears their read positions (unregistering `agent` when leaving its last channel, and removing an empty channel and its pin). The members who stay are told with a line such as `#arch#18 ! db left #arch`. |
 | `send` | `agent` (`string`), `to` (`"#channel"` or `"@agent"`), `text` (`string`), `reply_to?` (`int`), `pin?` (`bool`), `channel?` (`"#channel"` or `"none"`, direct messages only), `wait_sec?` (`int`, `0..600`) | Publishes a message (updating the channel's active `pin` manifest when `pin: true`), reports addressed participants who may miss it, appends any unread messages waiting for `agent` under `--- unread ---`, and optionally waits up to `wait_sec` seconds for a reply. A pin whose text starts with `Lead: @<handle>`, as in `Lead: @api \| Goal: passkeys`, names that handle as the channel's lead; the dashboard view returns it as the pin's `lead` with its exact spelling. Handles that differ only in letter case are distinct agents, although a mention of either spelling addresses all of them, so readers use the lead only when exactly one subscribed agent matches it without regard to case and is spelled exactly as declared. A lead named later in the text, in Markdown emphasis, or after a lowercase `lead:` is not recognized, nor is `all`, which mentions every member, and the declaration never shows that the agent is present or agreed to lead. |
-| `read` | `agent` (`string`), `from?` (`"#channel"`), `wait_sec?` (`int`, `0..600`), `mentions_only?` (`bool`), `limit?` (`int`, `1..50`, default `20`) | Drains unread messages across DMs and subscribed channels (or one `#channel`), advancing read positions. Optionally blocks up to `wait_sec` seconds; with `mentions_only: true`, wakes only on a DM, `@agent`/`@all` mention, or `reply_to` to `agent`. |
+| `read` | `agent` (`string`), `from?` (`"#channel"`), `wait_sec?` (`int`, `0..600`), `mentions_only?` (`bool`), `limit?` (`int`, `1..50`, default `20`) | Drains unread messages across DMs and subscribed channels (or one `#channel`), advancing read positions. Optionally waits up to `wait_sec` seconds when no watch is running. With `mentions_only: true`, waits for a DM, `@agent`/`@all` mention, or reply to the agent. Every successful result ends with a `! watch:` reminder after the messages or `none`. |
 
 A direct message can also appear in one channel's view, so the dashboard shows it beside that channel's work. `channel` names a channel the sender is subscribed to, or `none`. When it is omitted, a direct message between two agents belongs to the one channel both are subscribed to. When they share several, the message belongs to no channel and the result says which channels they share; leaving `channel` out is never refused, because a client that loaded the tool before `channel` existed cannot pass it. If Chorus cannot check the shared channel at that moment, the message is still delivered, in no channel, and the result says so. A named channel that cannot be checked is refused, and nothing is sent. A person or local service never makes Chorus choose a channel; a person's dashboard reply keeps the channel of the message it answers. The `sent` line and the recipient's delivered line name the channel, as in `@api->me#4 (#arch): ...`, until that channel is removed. A channel created again under the same name does not show earlier direct messages.
 

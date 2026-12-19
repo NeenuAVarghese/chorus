@@ -25,6 +25,7 @@ import (
 	genmcpchorus "github.com/goadesign/chorus/gen/mcp_chorus"
 	genview "github.com/goadesign/chorus/gen/view"
 	genwatch "github.com/goadesign/chorus/gen/watch"
+	"github.com/goadesign/chorus/internal/watchhint"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -336,7 +337,7 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	if err != nil {
 		out += "\n" + readingUnavailableLine(ctx, err)
 	}
-	return sw.withWatchHint(ctx, p.Agent, formatJoinOutput(out, backlog)), nil
+	return sw.withWatchHint(ctx, p.Agent, formatJoinOutput(out, backlog), ""), nil
 }
 
 // Leave unsubscribes the calling agent from one or more channels and removes
@@ -414,12 +415,13 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 	if err != nil {
 		return nil, err
 	}
-	return sw.withWatchHint(ctx, p.Agent, out), nil
+	return sw.withWatchHint(ctx, p.Agent, out, ""), nil
 }
 
 // Read drains unread messages across the caller's direct messages and
 // subscribed channels, optionally blocking up to WaitSec seconds when no
-// matching unread messages are immediately available.
+// matching unread messages are immediately available. The result ends with
+// one watch reminder even when no messages are unread.
 func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genchorus.TextResult, err error) {
 	ctx, span := startToolSpan(ctx, s.tracer, "read", "", p.Agent)
 	defer func() {
@@ -440,7 +442,7 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 	if err != nil {
 		return nil, err
 	}
-	return sw.withWatchHint(ctx, p.Agent, out), nil
+	return sw.withWatchHint(ctx, p.Agent, out, watchhint.KeepWatching), nil
 }
 
 // CheckDepartures runs one departure check in every swarm this server has

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,7 +191,9 @@ func TestReadAndRearmUpdatesReachability(t *testing.T) {
 	leases, err := c.rdb.Exists(ctx, key).Result()
 	require.NoError(t, err)
 	require.Zero(t, leases, "sending to an agent without a watcher must not create a watch record")
-	assert.Contains(t, worker.callWithWatchHint("read", nil), "Start the work.")
+	idleRead := worker.callWithWatchHint("read", nil)
+	assert.Contains(t, idleRead, "Start the work.")
+	assert.True(t, strings.HasSuffix(idleRead, "\n! watch: "+order), "the start command follows every message")
 
 	server := secondary.httpServer
 	address, err := url.Parse(server.URL)
@@ -232,7 +235,18 @@ func TestReadAndRearmUpdatesReachability(t *testing.T) {
 	}, time.Second, 10*time.Millisecond)
 	other, _ := getView(t, primary.httpServer.URL, swarm, "", 0, http.StatusOK)
 	require.True(t, other.Agents[0].Watching, "the other replica sees the armed CLI watcher")
-	assert.NotContains(t, worker.callWithWatchHint("read", nil), order)
+	activeReminder := "Keep one watch running. Restart it if needed. " +
+		"While on team duty, work on ready tasks or wait on that watch. When it signals, call `read` and repeat."
+	armedRead := worker.callWithWatchHint("read", nil)
+	assert.NotContains(t, armedRead, "chorus watch builder", "the current command can have options specific to the caller")
+	assert.True(t, strings.HasSuffix(armedRead, "\n! watch: "+activeReminder),
+		"an armed watch still ends every read with the keep-watcher reminder: %q", armedRead)
+	writer.send(channel, "While the watch is armed.", 0)
+	unreadArmed := worker.callWithWatchHint("read", nil)
+	assert.Contains(t, unreadArmed, "While the watch is armed.")
+	assert.Equal(t, 1, strings.Count(unreadArmed, "\n! watch: "))
+	assert.True(t, strings.HasSuffix(unreadArmed, "\n! watch: "+activeReminder),
+		"the reminder stays at the tail after unread messages: %q", unreadArmed)
 	select {
 	case err := <-viewResponse:
 		require.NoError(t, err, "watch registration wakes a conditional view on the other replica")
@@ -258,7 +272,12 @@ func TestReadReturnsSavedWorkWhenWatchStatusFails(t *testing.T) {
 	require.NoError(t, c.rdb.HSet(t.Context(), "chorus:"+swarm+":watch:"+agent, "until", "invalid").Err())
 	result := worker.callWithWatchHint("read", nil)
 	assert.Contains(t, result, "Keep this message.")
-	assert.Contains(t, result, "! watch status unavailable")
+	unknownReminder := "\n! watch status unavailable\n! watch: Check for an existing watch. " + watchhint.KeepWatching
+	assert.True(t, strings.HasSuffix(result, unknownReminder), "the warning and reminder follow saved messages: %q", result)
+	emptyResult := worker.callWithWatchHint("read", nil)
+	assert.True(t, strings.HasPrefix(emptyResult, "none\n"), "an empty read still reports none first: %q", emptyResult)
+	assert.True(t, strings.HasSuffix(emptyResult, unknownReminder),
+		"an empty read with unknown watch status still ends with the check-first warning: %q", emptyResult)
 }
 
 // TestReadKeepsMessagesWhosePositionFailedToSave fails one target's read
