@@ -140,6 +140,71 @@ func TestDirectMessageLeavesARemovedChannel(t *testing.T) {
 	assert.Nil(t, late.Channel)
 }
 
+// TestDirectMessageOutlivesAnUnavailableChannel verifies that a channel
+// association is optional: when Chorus cannot read the channel a direct
+// message would belong to, the message is still sent, read and answered,
+// shown in no channel, while an explicitly named channel is refused before
+// anything is sent. It also checks that a stale record of a handle now bound
+// to another swarm never makes Chorus choose a channel.
+func TestDirectMessageOutlivesAnUnavailableChannel(t *testing.T) {
+	c := newTestCluster(t, 1, nil)
+	const swarm = "unchecked"
+	eli := c.newAgent(0, swarm, "eli")
+	nora := c.newAgent(0, swarm, "nora")
+	eli.call("join", map[string]any{"channels": []string{"#shipping", "#support"}})
+	nora.call("join", map[string]any{"channels": []string{"#shipping"}})
+	base := c.replicas[0].httpServer.URL
+	postLocalMessage(t, base, swarm, "sam", "human", "#shipping", "here", "Reviewer")
+	unavailable := func(channel string) {
+		failNextRedisCommand(c, "pulse:stream:chorus:"+swarm+":chan:"+strings.TrimPrefix(channel, "#")+":lifecycle")
+	}
+
+	// Stored while #support could be read: nora is not subscribed to it, so
+	// only the association lookup reads it when she reads the message.
+	placedSeq(t, firstLine(eli.call("send", map[string]any{
+		"to": "@nora", "text": "support ticket", "channel": "#support",
+	})), "@nora", "#support")
+	toSam := placedSeq(t, firstLine(eli.call("send", map[string]any{
+		"to": "@sam", "text": "can I close it?", "channel": "#support",
+	})), "@sam", "#support")
+	original := inboxMessage(t, base, swarm, "sam", toSam)
+	require.Equal(t, "#support", deref(original.Channel))
+
+	// A send without channel, from a client that predates it, is delivered.
+	unavailable("#shipping")
+	out := eli.call("send", map[string]any{"to": "@nora", "text": "shipping update"})
+	placedSeq(t, firstLine(out), "@nora", "")
+	assert.Contains(t, noticeLines(out), "! no channel: Chorus could not check which channel this direct message "+
+		"belongs to, so it appears in no channel view. It was delivered, so there is nothing to send again.")
+
+	// A channel the sender names but Chorus cannot open is refused unsent.
+	unavailable("#support")
+	eli.callExpectingError("send", map[string]any{"to": "@nora", "text": "not sent", "channel": "#support"})
+
+	// nora reads both messages; the unreadable association shows no channel.
+	unavailable("#support")
+	delivered := directMessages(parseWireMessages(t, nora.call("read", map[string]any{})))
+	require.Len(t, delivered, 2)
+	assert.Equal(t, []string{"support ticket", "shipping update"}, []string{delivered[0].text, delivered[1].text})
+	assert.Empty(t, delivered[0].channel, "an association that cannot be checked must not be shown")
+	assert.Empty(t, delivered[1].channel)
+
+	// sam's answer to the original is sent, in no channel.
+	unavailable("#support")
+	reply, _ := postMessage(t, base, swarm, map[string]any{
+		"sender": "sam", "kind": "human", "to": "@eli", "text": "yes, close it",
+		"reply_position": original.Position,
+	}, http.StatusCreated)
+	assert.Nil(t, reply.Channel)
+
+	// ari still shares #shipping with eli in this swarm's records, but ari's
+	// handle is now bound to another swarm, as an older server could leave it.
+	ari := c.newAgent(0, swarm, "ari")
+	ari.call("join", map[string]any{"channels": []string{"#shipping"}})
+	require.NoError(t, c.rdb.HSet(t.Context(), "chorus:agents", "ari", "elsewhere").Err())
+	placedSeq(t, firstLine(eli.call("send", map[string]any{"to": "@ari", "text": "still there?"})), "@ari", "")
+}
+
 // placedSeq checks a send's first result line, "sent <to>#<seq>" followed by
 // " (<channel>)" when the message belongs to one, and returns the sequence.
 func placedSeq(t *testing.T, header, to, channel string) int {

@@ -601,11 +601,7 @@ func (v *viewService) build(
 		}
 		msgs := viewMessages(stored)
 		for i, m := range stored {
-			channel, err := current.name(ctx, m.Channel)
-			if err != nil {
-				return nil, err
-			}
-			if channel != "" {
+			if channel := current.name(ctx, m.Channel); channel != "" {
 				msgs[i].Channel = &channel
 			}
 		}

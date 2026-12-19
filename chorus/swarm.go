@@ -2086,8 +2086,8 @@ func (s *swarmHandle) publish(
 	if readErr != nil && !errors.Is(readErr, errWatchReplaced) && !errors.Is(readErr, errWatchProgramEnded) {
 		absent = append(absent, readingUnavailableLine(ctx, readErr))
 	}
-	if len(placement.shared) > 0 {
-		absent = append(absent, formatUnplacedLine(strings.TrimPrefix(target, "@"), placement.shared))
+	if placement.notice != "" {
+		absent = append(absent, placement.notice)
 	}
 	return formatSendOutput(target, sent.event.Seq, sent.event.Channel, absent, unread), nil
 }
@@ -2139,8 +2139,8 @@ func (s *swarmHandle) appendUnderSemaphore(
 		if channel {
 			event.ReplyTo = event.Reply.Seq
 			event.ReplyToSender = event.Reply.Sender
-		} else if err := s.inheritChannel(ctx, &event, association); err != nil {
-			return nil, err
+		} else {
+			s.inheritChannel(ctx, &event, association)
 		}
 	}
 
@@ -2858,11 +2858,7 @@ func (s *swarmHandle) collectUnread(
 		}
 		msgs, newSeq, more := deltaMessages(ctx, agent, target, curSeq, headSeq, 0, limit, events)
 		for _, msg := range msgs {
-			channel, err := channels.name(ctx, msg.Channel)
-			if err != nil {
-				return unreadBatch{}, err
-			}
-			batch.lines = append(batch.lines, formatMessageLine(target, agent, channel, msg))
+			batch.lines = append(batch.lines, formatMessageLine(target, agent, channels.name(ctx, msg.Channel), msg))
 			instruction, err := s.departureInstruction(ctx, snap, agent, target, msg)
 			if err != nil {
 				return unreadBatch{}, err
