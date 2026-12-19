@@ -2982,9 +2982,6 @@ func (s *swarmHandle) openChannelGeneration(ctx context.Context, channel string)
 // destroyed stream. It also works when the channel has no posts.
 func (s *swarmHandle) currentChannelGeneration(ctx context.Context, channel string) (string, error) {
 	generation, _, err := s.replayTargetPosition(ctx, channel, "0-0")
-	if errors.Is(err, streaming.ErrStreamDestroyed) {
-		return "", nil
-	}
 	return generation, err
 }
 
