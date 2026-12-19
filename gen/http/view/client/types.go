@@ -290,6 +290,20 @@ type PinResponseBody struct {
 	Sender *string `form:"sender,omitempty" json:"sender,omitempty" xml:"sender,omitempty"`
 	// Pinned message body exactly as sent.
 	Text *string `form:"text,omitempty" json:"text,omitempty" xml:"text,omitempty"`
+	// Handle the pin declares as the channel's lead. A pin declares a lead when
+	// its text starts with 'Lead: @' and a handle that ends the text or is
+	// followed by a character that cannot be part of a handle, as in 'Lead: @lead
+	// | Goal: ...'. Absent when the text starts any other way, for example
+	// '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in
+	// any letter case, which mentions every member rather than one agent. The
+	// handle keeps the pin's exact spelling. Handles that differ only in letter
+	// case belong to distinct agents, although a mention of either spelling
+	// addresses all of them, so use the lead only when exactly one subscribed
+	// agent's handle matches it without regard to case and that handle is spelled
+	// exactly as declared. The declaration only names a handle: it never shows
+	// that the agent is present, subscribed, or agreed to lead, and never
+	// establishes who the agent is.
+	Lead *string `form:"lead,omitempty" json:"lead,omitempty" xml:"lead,omitempty"`
 	// True when the sender had declared model 'human' when the message was pinned.
 	// Absent otherwise.
 	Human *bool `form:"human,omitempty" json:"human,omitempty" xml:"human,omitempty"`
@@ -1356,6 +1370,9 @@ func ValidatePinResponseBody(body *PinResponseBody) (err error) {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", *body.Seq, 1, true))
 		}
 	}
+	if body.Lead != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.lead", *body.Lead, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	return
 }
 
@@ -1375,6 +1392,9 @@ func validatePinResponseBody(body *PinResponseBody, path string) (err error) {
 		if *body.Seq < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".seq", *body.Seq, 1, true))
 		}
+	}
+	if body.Lead != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".lead", *body.Lead, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return
 }

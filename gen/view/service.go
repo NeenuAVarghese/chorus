@@ -284,6 +284,20 @@ type Pin struct {
 	Sender string
 	// Pinned message body exactly as sent.
 	Text string
+	// Handle the pin declares as the channel's lead. A pin declares a lead when
+	// its text starts with 'Lead: @' and a handle that ends the text or is
+	// followed by a character that cannot be part of a handle, as in 'Lead: @lead
+	// | Goal: ...'. Absent when the text starts any other way, for example
+	// '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in
+	// any letter case, which mentions every member rather than one agent. The
+	// handle keeps the pin's exact spelling. Handles that differ only in letter
+	// case belong to distinct agents, although a mention of either spelling
+	// addresses all of them, so use the lead only when exactly one subscribed
+	// agent's handle matches it without regard to case and that handle is spelled
+	// exactly as declared. The declaration only names a handle: it never shows
+	// that the agent is present, subscribed, or agreed to lead, and never
+	// establishes who the agent is.
+	Lead *string
 	// True when the sender had declared model 'human' when the message was pinned.
 	// Absent otherwise.
 	Human *bool
@@ -1139,6 +1153,20 @@ type jsonPinTransport struct {
 	Sender *string `json:"sender"`
 	// Pinned message body exactly as sent.
 	Text *string `json:"text"`
+	// Handle the pin declares as the channel's lead. A pin declares a lead when
+	// its text starts with 'Lead: @' and a handle that ends the text or is
+	// followed by a character that cannot be part of a handle, as in 'Lead: @lead
+	// | Goal: ...'. Absent when the text starts any other way, for example
+	// '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in
+	// any letter case, which mentions every member rather than one agent. The
+	// handle keeps the pin's exact spelling. Handles that differ only in letter
+	// case belong to distinct agents, although a mention of either spelling
+	// addresses all of them, so use the lead only when exactly one subscribed
+	// agent's handle matches it without regard to case and that handle is spelled
+	// exactly as declared. The declaration only names a handle: it never shows
+	// that the agent is present, subscribed, or agreed to lead, and never
+	// establishes who the agent is.
+	Lead *string `json:"lead,omitempty"`
 	// True when the sender had declared model 'human' when the message was pinned.
 	// Absent otherwise.
 	Human *bool `json:"human,omitempty"`
@@ -1165,6 +1193,9 @@ func validatejsonPinTransport(value *jsonPinTransport) (err error) {
 		if int(*value.Seq) < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", int(*value.Seq), 1, true))
 		}
+	}
+	if value.Lead != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.lead", *value.Lead, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return err
 }
@@ -1602,6 +1633,9 @@ func validateChannelOriginal(value *Channel) (err error) {
 func validatePinOriginal(value *Pin) (err error) {
 	if value.Seq < 1 {
 		err = goa.MergeErrors(err, goa.InvalidRangeError("value.seq", value.Seq, 1, true))
+	}
+	if value.Lead != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.lead", *value.Lead, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return err
 }
@@ -3125,6 +3159,7 @@ func EncodePin(in *Pin) ([]byte, error) {
 		body = &jsonPinTransport{
 			Sender: &in.Sender,
 			Text:   &in.Text,
+			Lead:   in.Lead,
 			Human:  in.Human,
 			Model:  in.Model,
 		}
@@ -3161,6 +3196,7 @@ func ValidatePinValue(in *Pin) error {
 		body = &jsonPinTransport{
 			Sender: &in.Sender,
 			Text:   &in.Text,
+			Lead:   in.Lead,
 			Human:  in.Human,
 			Model:  in.Model,
 		}
@@ -3202,6 +3238,7 @@ func DecodePin(data []byte) (out *Pin, err error) {
 			Seq:    int(*body.Seq),
 			Sender: *body.Sender,
 			Text:   *body.Text,
+			Lead:   body.Lead,
 			Human:  body.Human,
 			Model:  body.Model,
 		}
@@ -4273,6 +4310,7 @@ func decodePinTransportToPin(v *jsonPinTransport) *Pin {
 		Seq:    int(*v.Seq),
 		Sender: *v.Sender,
 		Text:   *v.Text,
+		Lead:   v.Lead,
 		Human:  v.Human,
 		Model:  v.Model,
 	}
@@ -4535,6 +4573,7 @@ func encodePinToPinTransport(v *Pin) *jsonPinTransport {
 	res := &jsonPinTransport{
 		Sender: &v.Sender,
 		Text:   &v.Text,
+		Lead:   v.Lead,
 		Human:  v.Human,
 		Model:  v.Model,
 	}
@@ -5087,6 +5126,13 @@ func validateChannelJSONValue5(path string, value any, description string) error
 			); err != nil {
 				return err
 			}
+		case "lead":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Handle the pin declares as the channel's lead. A pin declares a lead when its text starts with 'Lead: @' and a handle that ends the text or is followed by a character that cannot be part of a handle, as in 'Lead: @lead | Goal: ...'. Absent when the text starts any other way, for example '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in any letter case, which mentions every member rather than one agent. The handle keeps the pin's exact spelling. Handles that differ only in letter case belong to distinct agents, although a mention of either spelling addresses all of them, so use the lead only when exactly one subscribed agent's handle matches it without regard to case and that handle is spelled exactly as declared. The declaration only names a handle: it never shows that the agent is present, subscribed, or agreed to lead, and never establishes who the agent is.",
+			); err != nil {
+				return err
+			}
 		case "model":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
@@ -5118,6 +5164,7 @@ func validateChannelJSONValue5(path string, value any, description string) error
 		default:
 			return unknownJSONFieldError(path, key, []string{
 				"human",
+				"lead",
 				"model",
 				"sender",
 				"seq",
@@ -6432,6 +6479,11 @@ func checkChannelPinValue(in *Pin, active map[any]bool) (string, error) {
 		}
 		if !utf8.ValidString(string(in.Text)) {
 			return generatedJSONChildPath("", "text", false), fmt.Errorf("invalid UTF-8")
+		}
+		if in.Lead != nil {
+			if !utf8.ValidString(string(*in.Lead)) {
+				return generatedJSONChildPath("", "lead", false), fmt.Errorf("invalid UTF-8")
+			}
 		}
 		if in.Model != nil {
 			if !utf8.ValidString(string(*in.Model)) {

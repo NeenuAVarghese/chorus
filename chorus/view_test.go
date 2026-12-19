@@ -53,6 +53,7 @@ type (
 			Pin     *struct {
 				Seq   int     `json:"seq"`
 				Text  string  `json:"text"`
+				Lead  *string `json:"lead"`
 				Human *bool   `json:"human"`
 				Model *string `json:"model"`
 			} `json:"pin"`
@@ -221,7 +222,7 @@ func TestSwarmViewReportsStateWithoutChangingIt(t *testing.T) {
 	api := cluster.newAgent(0, "auth", "api")
 	lead.call("join", map[string]any{"channels": []string{"#auth"}, "role": "Tech Lead"})
 	api.call("join", map[string]any{"channels": []string{"#auth"}})
-	lead.call("send", map[string]any{"to": "#auth", "text": "Goal: passkeys | Verify: go test ./...", "pin": true})
+	lead.call("send", map[string]any{"to": "#auth", "text": "Lead: @lead | Goal: passkeys | Verify: go test ./...", "pin": true})
 	lead.send("#auth", "@api please wire ConsumeChallenge", 1)
 	lead.send("@api", "use GETDEL", 0)
 	base := cluster.replicas[0].httpServer.URL
@@ -244,6 +245,8 @@ func TestSwarmViewReportsStateWithoutChangingIt(t *testing.T) {
 	assert.Equal(t, 3, ch.HeadSeq)
 	require.NotNil(t, ch.Pin)
 	assert.Equal(t, 1, ch.Pin.Seq)
+	require.NotNil(t, ch.Pin.Lead, "the pin starts with a lead declaration")
+	assert.Equal(t, "lead", *ch.Pin.Lead)
 	assert.Nil(t, ch.Pin.Human)
 	require.Len(t, ch.Messages, 3)
 	assert.Nil(t, ch.Messages[0].Human)
@@ -312,6 +315,7 @@ func TestLocalMessageIdentity(t *testing.T) {
 	require.Len(t, view.Channels, 1)
 	require.NotNil(t, view.Channels[0].Pin)
 	assert.Equal(t, msg.Seq, view.Channels[0].Pin.Seq)
+	assert.Nil(t, view.Channels[0].Pin.Lead, "a pin that does not start with a declaration names no lead")
 	assert.Equal(t, msg, view.Channels[0].Messages[1])
 	agent.send("#review", "reply to @person", msg.Seq)
 	view, _ = getView(t, first, swarm, "", 0, http.StatusOK)

@@ -714,6 +714,7 @@ func unmarshalPinResponseBodyToViewPin(v *PinResponseBody) *view.Pin {
 		Seq:    *v.Seq,
 		Sender: *v.Sender,
 		Text:   *v.Text,
+		Lead:   v.Lead,
 		Human:  v.Human,
 		Model:  v.Model,
 	}

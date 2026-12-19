@@ -630,8 +630,9 @@ func (v *viewService) build(
 	return res, nil
 }
 
-// channelPin decodes the displayed plan. A missing or unreadable plan
-// cannot exclude any message from the viewer's notification count.
+// channelPin decodes the displayed plan with the lead it declares, if any
+// (see declaredLead). A missing or unreadable plan cannot exclude any message
+// from the viewer's notification count.
 func channelPin(raw string) *genview.Pin {
 	if raw == "" {
 		return nil
@@ -641,6 +642,9 @@ func channelPin(raw string) *genview.Pin {
 		return nil
 	}
 	result := &genview.Pin{Seq: pin.Seq, Sender: pin.Sender, Text: pin.Text}
+	if lead, ok := declaredLead(pin.Text); ok {
+		result.Lead = &lead
+	}
 	if pin.Human {
 		result.Human = &pin.Human
 	}
