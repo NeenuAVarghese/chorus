@@ -82,6 +82,9 @@ type (
 		// preserves it while the handle remains registered. An absent value
 		// identifies a record last written by an older daemon.
 		RegistrationID string `json:"registration_id,omitempty"`
+		// Origin distinguishes registrations written by older servers from
+		// an ordinary caller or a particular local Codex thread.
+		Origin *registrationOrigin `json:"origin,omitempty"`
 		// Gone is empty while the handle is reachable. The departure check
 		// sets it to goneExpired once it has found the handle unreachable
 		// and told its channels, and leave sets it to goneLeft when the
@@ -481,9 +484,12 @@ func formatNotReachableLine(handle string, age time.Duration, saved bool) string
 	return line + ")"
 }
 
-// formatReadingUnavailableLine preserves a completed send or join and directs
-// recovery to the current session when the original registration changed.
-func formatReadingUnavailableLine(err error) string {
+// readingUnavailableLine reports a read failure without discarding a completed
+// send or join. If the registration changed, only the current session can read.
+func readingUnavailableLine(ctx context.Context, err error) string {
+	if !errors.Is(err, errInvalidCallerState) && !errors.Is(err, context.Canceled) {
+		recordReadFailure(ctx, err)
+	}
 	if errors.Is(err, errReadRegistrationChanged) {
 		return "! reading unavailable. Read from the session currently registered for this handle."
 	}
@@ -785,7 +791,8 @@ func formatJoinOutput(channels string, backlog unreadBatch) string {
 	return strings.Join(out, "\n")
 }
 
-// withWatchHint gives an unwatched caller one exact command to resume listening.
+// withWatchHint tells a caller without an active watch how to resume listening.
+// The idle command is available only to the local thread that opted in.
 func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *genchorus.TextResult {
 	leases, err := s.watchLeases(ctx, []string{agent})
 	if err != nil {
@@ -796,6 +803,14 @@ func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *
 		return textResult(output)
 	}
 	if leases[agent] == 0 {
+		if thread := requestCodexThread(ctx); thread != "" {
+			raw, _ := s.state.Get(agentMapKey(agent))
+			record, valid := parseAgentRecord(raw)
+			if valid && !record.ended() && record.Origin != nil &&
+				record.Origin.NativeWake && record.Origin.ThreadID == thread {
+				return textResult(output + "\n! watch: " + watchhint.CodexIdle(agent))
+			}
+		}
 		output += "\n! watch: " + watchhint.Instruction("chorus watch "+agent)
 	}
 	return textResult(output)

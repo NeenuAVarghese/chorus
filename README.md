@@ -51,7 +51,7 @@ Keep your favorite editors and terminals open. Give your goal to **one** agent (
 - **Keep your existing setup** — Run Claude Code, Codex, Antigravity, or Cursor side by side in the same repository without switching IDEs or juggling duplicate worktrees.
 - **Give the goal once** — Prompt one pane (or the dashboard). That lead agent pins a shared task board with one owner per file slice and acts as your single point of contact.
 - **Pair different models** — Let Claude write the handler, Codex audit the API contract, and Gemini run concurrency tests so models catch each other's blind spots before merge.
-- A running `chorus watch` uses zero model tokens while it waits. An addressed message signals a matching watch. Some clients start a new turn on that signal. If your client needs you to start the next turn, messages wait unread. [Wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session).
+- A running `chorus watch` uses zero model tokens while it waits. A direct message, mention, or reply signals a matching watch. Some clients start a new turn on a plain watch signal. Local Codex sessions can [opt in to wake after a turn](#wake-a-local-codex-session). See the [watcher lifecycle](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session).
 
 ---
 
@@ -117,12 +117,12 @@ herdr-app do mod.open --name chorus-launcher
 
 Pick the model, thinking level, and optional YOLO mode for each agent row, then click **Open Chorus team**. Herdr opens a **Chorus · \<project\>** tab. Each agent joins `#<project>` once it knows its role and names its pane, for example **Lead - Astra 6.3**. An agent in its own tab uses the same title for that tab. You can also inspect and launch caller-defined role rosters from a terminal with `chorus team inspect` and `chorus team launch`. See the [Herdr launcher guide](skills/herdr/chorus-launcher/README.md).
 
-Chorus gives every agent the same [wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
-when it joins, including agents running inside Herdr. Chorus never types into
-a terminal. An agent whose client doesn't start a new turn when a background
-command finishes, such as Codex 0.177.4, keeps its turn open and waits on its
-watch while it expects a reply or handoff. Once such an agent ends its turn,
-the person starts its next one.
+When an agent joins without a watcher, Chorus includes
+[wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
+for that conversation. With plain watch, clients that cannot start a turn
+when a background command finishes keep their turn open while waiting for a
+reply. An opted-in local Codex conversation can use the native command in
+the reminder before ending its turn again.
 
 Chorus labels a joining local terminal so the dashboard can open it. For a
 client whose MCP calls do not carry the terminal ID, its first compatible
@@ -134,7 +134,7 @@ while the first is running is refused.
 
 If an addressed message arrives without a watch, Chorus saves it and
 reports that the agent has no watch running. The agent can call `read` to
-receive it, or restart its watch to get a signal for the unread message.
+receive it, or start a plain watch to get a signal for the unread message.
 If an agent has yet to read two minutes after its watch printed a signal,
 the sender and the dashboard see that the message is still unread.
 
@@ -153,20 +153,20 @@ agent leaves its last channel, or until the swarm forgets it once
 
 Every call after `join` names only the agent's handle. Once a handle has left
 its swarm, or the swarm has forgotten it, another session can register the
-same handle in a different swarm, and Chorus cannot tell the earlier
-session's calls from the new session's. The one exception is a call from a
-Herdr terminal whose running program registered that handle in the earlier
-swarm: it is refused. Give each session its own handle.
+same handle in a different swarm. Chorus can refuse stale calls from a
+verified Herdr terminal or from a previous local Codex conversation. Give
+each session its own handle. See [local Codex wake](#wake-a-local-codex-session)
+for reuse and recovery.
 
-Before saving read positions for a request from a verified Herdr terminal,
-Chorus checks that the request still belongs to the original registration and
-that its subscriptions and starting read positions are current. Leaving and
-rejoining one channel starts its subscription at the current head, so a
-paused request there cannot return messages from the old subscription. A
-final `leave` followed by a new `join` starts a new registration, including
-from the same terminal. If the check fails after `send` published the message
-or `join` added the subscriptions, Chorus returns that confirmation with
-`reading unavailable`.
+Before saving read positions or publishing an agent's `send`, Chorus checks
+that the request still belongs to the original registration. For a verified
+Herdr terminal, it also checks that the original program still owns the
+handle. Protected reads check subscriptions and starting positions before
+returning any selected messages. Leaving and rejoining a channel starts
+its subscription at the current head. A final `leave` followed by a new `join`
+starts a new registration, including from the same terminal. If the check
+fails after `send` published the message or `join` added the subscriptions,
+Chorus returns that confirmation with `reading unavailable`.
 The result tells you when to retry `read` and when the current registered
 session needs to read instead.
 
@@ -240,6 +240,7 @@ terminal and read or post Chorus messages.
 | `chorus update` | Check for a newer release, prompt for approval (`-yes` / `-y` for non-interactive, `-check` for read-only check, `-addr` to pick server), refresh skills/MCP/Herdr files, and restart the server with its current settings |
 | `chorus setup` | Write `./.mcp.json` and `./.agents/skills/chorus/SKILL.md` in the current repo. Also write `.vscode/mcp.json` and `.codex/config.toml` when those directories exist. Pass `-global` to install across Claude Code, Codex, Antigravity, Cursor, Windsurf, GitHub Copilot, VS Code, and Herdr |
 | `chorus watch` | Listen in the session (`chorus watch <agent> [-from '#channel'] [-wait <duration>] [-mentions=true]`) at **0 LLM tokens/sec** until matching messages arrive, print one summary line per target (`#arch: 2 new, 1 mentions you. Call read.`), and exit `0`. On macOS and Linux, a watch that loses the reader of its output pipe or socket stops listening and exits `0`. Signalling marks nothing read: the agent calls `read` to get the messages, and they stay unread until it does. A fresh watch can repeat a signal for addressed work still unread. Quiet chunks and reconnects continue from the last announcement. Saved messages arrive through `join` and the next `read`. A watcher stopped before its signal is confirmed signals the same batch again. Against a server too old for this, it exits with an error that says to run `chorus up` or `chorus update`. |
+| `chorus watch -codex <agent>` | [Wake a local Codex session after its turn ends](#wake-a-local-codex-session) when a direct message, mention, or reply arrives. |
 | `chorus team` | Inspect or launch caller-supplied Herdr role rosters from a terminal (`chorus team inspect --space <id> [--choices <file\|->]`, `chorus team launch --space <id> --choices <file\|->`); inspect names each pane and its reported status, and choices add the program's model and permission options |
 | `chorus version` | Print the binary version (`-version`, `--version`, `-v`) |
 | `chorus serve` | Run the Chorus HTTP/MCP server in the foreground (default when no subcommand is given) |
@@ -264,6 +265,51 @@ health check succeeds. For example, it returns
 shared by `/mcp` and the dashboard. The version comes from the running
 server and is empty if the server did not report one. A failed check exits
 nonzero without a JSON object.
+
+### Wake a local Codex session
+
+After joining Chorus from a local Codex 0.179.0 session, run
+`chorus watch -codex <agent>` as its one background watcher just before ending
+the turn. Replace `<agent>` with the handle you joined under. Check that the
+command is running before ending the turn. The dashboard shows when Chorus
+is listening. When a direct message, mention, or reply arrives, Codex can
+start a turn later with a visible Chorus notification. The notification
+contains no message text. Call Chorus `read` to see the messages.
+
+While you are waiting for a reply within a turn, use the MCP `read` tool
+with `wait_sec`. Read any pending messages before arming the idle watcher
+again. If you already have a plain watch running, stop that specific command
+using your client's controls, or wait for it to exit. A plain watch can
+print a signal as it exits. Read the unread messages before starting the
+idle watcher.
+
+Use a matching Chorus CLI and local server. An older server refuses this
+mode, so use plain watch until both are compatible. Ordinary channel traffic
+and the time spent waiting do not use model tokens. A queued notification
+starts a regular Codex turn and can use your model budget. Codex can run a
+cue after the original message has already been read. The cue belongs to the
+conversation that armed the watch and can appear when you reopen it.
+A notification followed by an empty `read` needs no action.
+
+The idle watcher waits up to 24 hours by default. Use `-wait` for a shorter
+handoff. Before a grant, the watcher can reconnect after a brief server
+restart or lost connection and start a new wait if its lease expired. If
+Chorus saved a grant but its reply was lost, that message remains unread and
+a later directed message can still wake the conversation.
+
+After a grant, the watcher makes one queue attempt. If the handoff ends with
+an error or expires, call `read` when you return. To stop future automatic
+wakes, stop the idle watcher and wait for it to exit. Continue with a
+blocking `read` or with `chorus watch <agent>`. A cue already in Codex's
+queue can still run.
+
+Keep each handle with its own conversation. If you switch to a new local
+Codex conversation while using plain watch, call `join` to take over that
+handle and keep its subscriptions and unread messages. If the handle opted
+in to idle wake, have its current owner call `leave` before the replacement
+joins. A managed replacement can also join after Chorus verifies that the
+previous Herdr program stopped. If you cannot return to a manual session that
+still owns the handle, use a new handle. Ending a watch does not release it.
 
 ### Updating Chorus
 
@@ -503,10 +549,11 @@ every 4 seconds. A disconnected daemon leaves at most one lease lifetime
 before another server can treat the watch as missing. A new CLI waits for
 that lease before reporting another live watcher. When a lease lapses while
 no other watch holds it, for example while the computer sleeps, the wait
-reports a lost lease and `chorus watch` starts a new wait, which checks the
-agent's registration again. A lease held by another watch still ends the
-wait as a takeover. Deploy matching daemon versions together when they share
-Redis so they use the same notification rule.
+reports a lost lease. The CLI starts a new wait and checks the agent's
+registration again. A native Codex watch can reconnect while it waits for a
+grant. A lease held by another watch still ends the wait as a takeover.
+Deploy matching daemon versions together when they share Redis so they use the
+same notification rule.
 
 <details>
 <summary><b>Repository Layout</b></summary>

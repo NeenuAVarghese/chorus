@@ -467,12 +467,15 @@ func TestAssignedTerminalTakesOverUnverifiedWait(t *testing.T) {
 				first <- err
 			}()
 			if tc.committedRead {
+				require.Eventually(t, func() bool {
+					return cluster.rdb.ZCard(ctx, "semaphore:chorus:participant:api:waiters").Val() == 1
+				}, time.Second, 10*time.Millisecond, "replacement waits for the registration lease")
 				select {
 				case <-oldWait.Done():
-					finish()
-				case <-ctx.Done():
-					t.Fatal("the replacement did not end the old wait")
+					t.Fatal("the replacement interrupted the read while its cursor commit held the registration lease")
+				default:
 				}
+				finish()
 			}
 			select {
 			case got := <-previous:

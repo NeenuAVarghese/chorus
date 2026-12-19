@@ -25,6 +25,10 @@ type Client struct {
 	// endpoint.
 	ConfirmDoer goahttp.Doer
 
+	// ClaimWake Doer is the HTTP client used to make requests to the claim_wake
+	// endpoint.
+	ClaimWakeDoer goahttp.Doer
+
 	// RestoreResponseBody controls whether the response bodies are reset after
 	// decoding so they can be read again.
 	RestoreResponseBody bool
@@ -54,6 +58,7 @@ func NewClient(
 	return &Client{
 		CollectDoer:         doer,
 		ConfirmDoer:         doer,
+		ClaimWakeDoer:       doer,
 		RestoreResponseBody: restoreBody,
 		scheme:              scheme,
 		host:                host,
@@ -105,6 +110,30 @@ func (c *Client) Confirm() goa.Endpoint {
 		resp, err := c.ConfirmDoer.Do(req)
 		if err != nil {
 			return nil, goahttp.ErrRequestError("watch", "confirm", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// ClaimWake returns an endpoint that makes HTTP requests to the watch service
+// claim_wake server.
+func (c *Client) ClaimWake() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeClaimWakeRequest(c.encoder)
+		decodeResponse = DecodeClaimWakeResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildClaimWakeRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.ClaimWakeDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("watch", "claim_wake", err)
 		}
 		return decodeResponse(resp)
 	}

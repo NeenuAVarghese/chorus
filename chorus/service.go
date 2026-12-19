@@ -84,6 +84,10 @@ const (
 )
 
 var (
+	// ErrServerStopping marks HTTP request cancellation caused by daemon
+	// shutdown. HTTP hosts use it as the cancellation cause of their base context.
+	ErrServerStopping = errors.New("Chorus is shutting down")
+
 	// errPinRequiresChannel is returned when a caller sets pin=true on a direct
 	// message target ("@agent") instead of a channel ("#channel").
 	errPinRequiresChannel = errors.New("invalid arguments: pin is only valid for #channel targets")
@@ -173,6 +177,7 @@ func NewHTTPHandler(svc *Service, origins ...string) http.Handler {
 	chorusEndpoints := genchorus.NewEndpoints(svc)
 	mcpAdapter := genmcpchorus.NewMCPAdapter(chorusEndpoints, nil)
 	mcpEndpoints := genmcpchorus.NewEndpoints(mcpAdapter)
+	mcpEndpoints.ToolsCall = withMCPOrigin(mcpEndpoints.ToolsCall)
 	mux := goahttp.NewMuxer()
 	srv := genmcpchorussrv.New(
 		mcpEndpoints,
@@ -193,6 +198,7 @@ func NewHTTPHandler(svc *Service, origins ...string) http.Handler {
 		nil,
 	)
 	watchSrv.Collect = terminalRequest(watchSrv.Collect)
+	watchSrv.ClaimWake = localDashboardPeer(terminalRequest(watchSrv.ClaimWake))
 	watchSrv.Use(watchOriginPolicy(origins))
 	genwatchsrv.Mount(mux, watchSrv)
 	viewSrv := genviewsrv.New(
@@ -319,11 +325,8 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	// join has already subscribed, so a claim that stops holding leaves its
 	// answer and says that reading is unavailable.
 	backlog, err := sw.drainUnread(ctx, guard)(ctx, p.Agent, "", defaultReadLimit, false)
-	switch {
-	case errors.Is(err, errReadNotDelivered):
-		out += "\n" + formatReadingUnavailableLine(err)
-	case err != nil:
-		return nil, err
+	if err != nil {
+		out += "\n" + readingUnavailableLine(ctx, err)
 	}
 	return sw.withWatchHint(ctx, p.Agent, formatJoinOutput(out, backlog)), nil
 }
@@ -350,6 +353,11 @@ func (s *Service) Leave(ctx context.Context, p *genchorus.LeavePayload) (res *ge
 		return nil, err
 	}
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
+	raw, _ := sw.state.Get(agentMapKey(p.Agent))
+	record, _ := parseAgentRecord(raw)
+	if err := s.checkRegistrationOrigin(ctx, sw, p.Agent, record.Origin); err != nil {
+		return nil, err
+	}
 	if err := s.checkTerminalLeave(ctx, sw.name, p.Agent); err != nil {
 		return nil, err
 	}
@@ -385,7 +393,9 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 	if p.ReplyTo != nil {
 		replyTo = *p.ReplyTo
 	}
-	out, err := sw.publish(ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch, caller.commit)
+	out, err := sw.publish(
+		ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch, caller.commit, caller.advanceOwnSend,
+	)
 	if err != nil {
 		return nil, err
 	}

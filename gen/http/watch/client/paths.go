@@ -16,3 +16,8 @@ func CollectWatchPath() string {
 func ConfirmWatchPath() string {
 	return "/watch/signal/confirm"
 }
+
+// ClaimWakeWatchPath returns the URL path to the watch service claim_wake HTTP endpoint.
+func ClaimWakeWatchPath() string {
+	return "/watch/wake/claim"
+}

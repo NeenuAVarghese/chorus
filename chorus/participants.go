@@ -150,16 +150,30 @@ func (s *Service) claimParticipant(
 	if registered && participantKind(current) != participantKind(model) {
 		return nil, terminalClaim{}, fmt.Errorf("%w: %q belongs to a different participant kind in swarm %q", errHandleInUse, handle, swarm)
 	}
+	// Resolve the calling conversation before it can update the profile and
+	// subscriptions. Replacements get a new registration without dropping
+	// the same kind of participant's membership or read positions.
+	if !isHTTPParticipant(model) {
+		reclaim, err := s.prepareRegistrationOrigin(ctx, sw, handle, &record, registered)
+		if err != nil {
+			return nil, terminalClaim{}, err
+		}
+		registered = registered && !reclaim
+	}
 	// Check the terminal's claim before changing the participant's profile.
 	claim, err := s.bindTerminal(ctx, sw.name, handle)
 	if err != nil {
 		return nil, terminalClaim{}, err
 	}
+	s.rememberOriginTerminal(ctx, sw, handle, record.Origin, claim)
 	if !registered {
 		if _, err := sw.changeWatch(ctx, handle, "forget"); err != nil {
 			return nil, terminalClaim{}, err
 		}
 		record.RegistrationID = ""
+		if isHTTPParticipant(model) {
+			record.Origin = nil
+		}
 	}
 	now := s.clock()
 	// A repeat post from the same local sender only refreshes presence.
@@ -184,7 +198,7 @@ func (s *Service) claimParticipant(
 	if err := sw.declareProfile(ctx, handle, roleText, model); err != nil {
 		return nil, terminalClaim{}, err
 	}
-	if err := sw.registerPresence(ctx, handle, record.RegistrationID, now); err != nil {
+	if err := sw.registerPresence(ctx, handle, record, now); err != nil {
 		return nil, terminalClaim{}, err
 	}
 	return sw, claim, nil

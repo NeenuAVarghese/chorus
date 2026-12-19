@@ -344,6 +344,7 @@ func runWatch(args []string, out io.Writer) error {
 		wait            time.Duration
 		mentionsOnly    bool
 		limit           int
+		codex           bool
 	)
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		positionalAgent = args[0]
@@ -356,6 +357,7 @@ func runWatch(args []string, out io.Writer) error {
 	fs.DurationVar(&wait, "wait", defaultWatchWait, "Maximum duration to wait for unread messages (0s for instant hook check)")
 	fs.BoolVar(&mentionsOnly, "mentions", true, "Only wake on direct messages, @agent/@all mentions, or replies to your messages")
 	fs.IntVar(&limit, "limit", 20, "Maximum unread messages to drain per target")
+	fs.BoolVar(&codex, "codex", false, "Wake this local Codex session for a direct message, mention, or reply after its turn ends")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -399,7 +401,7 @@ func runWatch(args []string, out io.Writer) error {
 			rearmAddr = addr
 		}
 	})
-	rearm := "! watch: " + watchhint.Instruction(formatWatchRearmCommand(agent, from, rearmAddr, wait, limit, mentionsOnly))
+	rearmCommand := formatWatchRearmCommand(agent, from, rearmAddr, wait, limit, mentionsOnly)
 
 	// A broken stdout pipe still reports EPIPE. A broken HTTP connection can
 	// also send SIGPIPE and must go through the normal reconnect path.
@@ -412,10 +414,19 @@ func runWatch(args []string, out io.Writer) error {
 	watchCtx, stopOutputWatch := watchOutputContext(sigCtx, out)
 	defer stopOutputWatch()
 
+	if codex {
+		if wait == 0 || !mentionsOnly || limit != 20 {
+			return errors.New("chorus watch -codex requires a positive -wait and only accepts the default -mentions and -limit")
+		}
+		rearmCommand += " -codex"
+		return runCodexWatch(watchCtx, parsedURL, agent, from, wait, rearmCommand, out)
+	}
+	rearm := "! watch: " + watchhint.Instruction(rearmCommand)
+
 	deadline := time.Now().Add(wait)
 	var (
-		retryDeadline time.Time
-		watchedOnce   bool
+		reconnect   watchReconnect
+		watchedOnce bool
 	)
 	for {
 		chunkSec := 0
@@ -424,10 +435,7 @@ func runWatch(args []string, out io.Writer) error {
 			if remaining <= 0 {
 				return writeWatchOutput(out, rearm)
 			}
-			chunkSec = max(1, int(remaining.Round(time.Second).Seconds()))
-			if chunkSec > maxReadWaitSec {
-				chunkSec = maxReadWaitSec
-			}
+			chunkSec = watchWaitSeconds(remaining)
 		}
 
 		fresh := !watchedOnce && chunkSec > 0
@@ -447,44 +455,15 @@ func runWatch(args []string, out io.Writer) error {
 			if wait == 0 || callerError {
 				return err
 			}
-			if watchLeaseLost(err) {
-				// The server answered and ended a wait whose lease lapsed, for
-				// example while the computer slept. A lost lease takes at least
-				// the lease time or a new join, so the next wait starts at once.
-				// -wait still bounds the command, and no earlier disconnect
-				// counts against the reconnect window any more.
-				retryDeadline = time.Time{}
+			if reconnect.wait(watchCtx, deadline, err) {
 				continue
 			}
-			now := time.Now()
-			if retryDeadline.IsZero() {
-				// A fresh command may have arrived just after its predecessor
-				// stopped. A live predecessor keeps renewing its lease.
-				retryFor := watchReconnectWindow
-				if inUse {
-					retryFor = chorus.WatchLeaseTime
-				}
-				retryDeadline = now.Add(retryFor)
-			}
-			retryLimit := retryDeadline
-			if deadline.Before(retryLimit) {
-				retryLimit = deadline
-			}
-			sleepDur := min(watchReconnectBackoff, time.Until(retryLimit))
-			if sleepDur <= 0 {
-				return err
-			}
-			select {
-			case <-watchCtx.Done():
+			if watchCtx.Err() != nil {
 				return nil
-			case <-time.After(sleepDur):
-				if !time.Now().Before(deadline) {
-					return err
-				}
-				continue
 			}
+			return err
 		}
-		retryDeadline = time.Time{}
+		reconnect = watchReconnect{}
 		watchedOnce = true
 		if delivery != nil {
 			text := delivery.Text

@@ -39,10 +39,13 @@ type resolvedTerminalAgent struct {
 	swarm *swarmHandle
 	// watch identifies a blocking caller whose terminal this request can verify.
 	watch *watchProgram
-	// commit saves the request's read positions only while the terminal claim
-	// verified here still holds (see Service.claimedCommit). It is nil for a
-	// request without a verified claim, which commits as before.
+	// commit saves the request's read positions only while the registration
+	// and any terminal or thread restrictions still hold. Watch requests do
+	// not save read positions.
 	commit commitGuard
+	// advanceOwnSend preserves the caught-up cursor shortcut for a plain
+	// sender. Sends with a verified origin save positions through their drain.
+	advanceOwnSend bool
 }
 
 // watchProgram holds the local terminal identity for one blocking request.
@@ -74,18 +77,21 @@ func WithTerminalBindings(bindings *hcdriver.Bindings) Option {
 	}
 }
 
-// terminalRequest passes through all callers and accepts a terminal claim
-// only from the local machine.
+// terminalRequest identifies a loopback caller and accepts its local terminal
+// address when one is supplied.
 func terminalRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		peer, _, err := net.SplitHostPort(req.RemoteAddr)
+		if err != nil || !net.ParseIP(peer).IsLoopback() {
+			next.ServeHTTP(w, req)
+			return
+		}
+		ctx := context.WithValue(req.Context(), localPeerContextKey{}, true)
 		values := req.Header.Values(TerminalHeader)
 		if len(values) == 1 && localTerminalAddress.MatchString(values[0]) {
-			peer, _, err := net.SplitHostPort(req.RemoteAddr)
-			if err == nil && net.ParseIP(peer).IsLoopback() {
-				req = req.WithContext(context.WithValue(req.Context(), terminalContextKey{}, values[0]))
-			}
+			ctx = context.WithValue(ctx, terminalContextKey{}, values[0])
 		}
-		next.ServeHTTP(w, req)
+		next.ServeHTTP(w, req.WithContext(ctx))
 	})
 }
 
@@ -151,8 +157,9 @@ func (s *Service) resolveTerminalAgent(
 	return s.resolveTerminalCaller(ctx, handle, blocking, nil)
 }
 
-// resolveTerminalReader captures the terminal proof while its registration
-// is locked. Watch collection keeps its existing announcement-only contract.
+// resolveTerminalReader captures the registration and any terminal proof for
+// Read and Send. Ordinary readers can still refresh presence without waiting
+// for the registration lease. Watch collection only announces messages.
 func (s *Service) resolveTerminalReader(
 	ctx context.Context, handle string, blocking bool,
 ) (resolvedTerminalAgent, error) {
@@ -166,9 +173,27 @@ func (s *Service) resolveTerminalCaller(
 	ctx context.Context, handle string, blocking bool,
 	capture func(context.Context, *swarmHandle, string, terminalClaim) commitGuard,
 ) (resolvedTerminalAgent, error) {
-	if s.terminalBindings == nil || requestTerminal(ctx) == "" {
+	if (s.terminalBindings == nil || requestTerminal(ctx) == "") &&
+		(capture == nil || requestCodexThread(ctx) == "") {
 		sw, err := s.resolveMCPAgentSwarm(ctx, handle)
-		return resolvedTerminalAgent{swarm: sw}, err
+		if err != nil || capture == nil {
+			return resolvedTerminalAgent{swarm: sw}, err
+		}
+		// Let an ordinary reader resume presence while expiry is deciding
+		// whether it won the conditional write. Hold the lease at commit,
+		// when the registration may already belong to a different caller.
+		raw, _ := sw.state.Get(agentMapKey(handle))
+		record, valid := parseAgentRecord(raw)
+		if !valid || record.ended() {
+			return resolvedTerminalAgent{}, terminalRegistrationEnded(sw.name, handle)
+		}
+		if !record.Origin.correlatesCodex() {
+			return resolvedTerminalAgent{
+				swarm:          sw,
+				commit:         s.claimedCommit(sw, "", handle, "", record.RegistrationID),
+				advanceOwnSend: true,
+			}, nil
+		}
 	}
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
@@ -179,6 +204,15 @@ func (s *Service) resolveTerminalCaller(
 	if err != nil {
 		return resolvedTerminalAgent{}, err
 	}
+	var origin *registrationOrigin
+	if capture != nil {
+		raw, _ := sw.state.Get(agentMapKey(handle))
+		record, _ := parseAgentRecord(raw)
+		origin = record.Origin
+		if err := s.checkRegistrationOrigin(ctx, sw, handle, origin); err != nil {
+			return resolvedTerminalAgent{}, err
+		}
+	}
 	claim, err := s.bindCallingTerminal(ctx, sw.name, handle)
 	if err != nil {
 		return resolvedTerminalAgent{}, err
@@ -186,6 +220,7 @@ func (s *Service) resolveTerminalCaller(
 	caller := resolvedTerminalAgent{swarm: sw}
 	if capture != nil {
 		caller.commit = capture(ctx, sw, handle, claim)
+		caller.advanceOwnSend = !claim.labeled && requestCodexThread(ctx) == "" && !origin.correlatesCodex()
 	}
 	if !blocking || claim.assigned == nil && !claim.unavailable {
 		return caller, nil
@@ -269,45 +304,61 @@ func (s *Service) verifyBoundProcess(ctx context.Context, swarm, handle string) 
 	return verified, err
 }
 
-// verifiedClaimGuard captures the requesting program and the registration
-// it holds. PID-only and unclaimed requests keep their existing behavior.
-// Once a claim has been accepted, an unavailable proof prevents delivery.
+// verifiedClaimGuard captures the existing registration and verified terminal
+// program before releasing the lease. An older registration can have an
+// empty identity. A replacement always receives a new identity.
 // The caller holds handle's registration lease.
 func (s *Service) verifiedClaimGuard(
 	ctx context.Context, sw *swarmHandle, handle string, claim terminalClaim,
 ) commitGuard {
-	if !claim.labeled {
-		return nil
+	address, owner := requestTerminal(ctx), ""
+	raw, _ := sw.state.Get(agentMapKey(handle))
+	record, valid := parseAgentRecord(raw)
+	if !valid || record.ended() {
+		return unavailableReadCommit(terminalRegistrationEnded(sw.name, handle))
 	}
-	address := requestTerminal(ctx)
-	owner, matched, err := s.ownerIdentity(ctx, address, sw.name, handle)
-	if err == nil && matched && owner == "" {
-		return nil
-	}
-	if err != nil {
-		err = fmt.Errorf("%w: %w", errClaimUnverified, err)
-	} else if !matched {
-		err = terminalRegistrationEnded(sw.name, handle)
-	} else {
-		var id string
-		id, err = sw.registrationIdentity(ctx, handle)
-		if err == nil {
-			return s.claimedCommit(sw, address, handle, owner, id)
+	if claim.labeled {
+		if origin := record.Origin; origin != nil && origin.NativeWake && origin.Terminal == address {
+			owner = origin.Owner
+		} else {
+			var matched bool
+			var err error
+			owner, matched, err = s.ownerIdentity(ctx, address, sw.name, handle)
+			if err != nil {
+				return unavailableReadCommit(fmt.Errorf("%w: %w", errClaimUnverified, err))
+			}
+			if !matched {
+				return unavailableReadCommit(terminalRegistrationEnded(sw.name, handle))
+			}
 		}
 	}
-	return func(context.Context, []cursorUpdate, func(context.Context)) error {
+	id := record.RegistrationID
+	if id == "" && (claim.labeled || requestCodexThread(ctx) != "" || record.Origin.correlatesCodex()) {
+		var err error
+		id, err = sw.registrationIdentity(ctx, handle)
+		if err != nil {
+			return unavailableReadCommit(err)
+		}
+	}
+	return s.claimedCommit(sw, address, handle, owner, id)
+}
+
+// unavailableReadCommit reports a failed registration check without saving
+// read positions or exposing the selected messages.
+func unavailableReadCommit(err error) commitGuard {
+	return func(context.Context, []cursorUpdate, func(context.Context) error) error {
 		return fmt.Errorf("%w: %w", errReadNotDelivered, err)
 	}
 }
 
-// claimedCommit saves the batch only for the registration and program that
-// the request originally verified. It holds the same lease as join and leave
-// from that check through the saves. Selection and blocking waits happen
-// without the lease. A failed check returns no lines and saves no positions.
+// claimedCommit guards cursor saves and publication for the registration that
+// admitted the request. It holds the same lease as join and leave from the
+// current ownership check through the write. Selection and waits do not
+// need this lease.
 func (s *Service) claimedCommit(
 	sw *swarmHandle, address, handle, owner, id string,
 ) commitGuard {
-	return func(ctx context.Context, positions []cursorUpdate, commit func(context.Context)) error {
+	return func(ctx context.Context, positions []cursorUpdate, commit func(context.Context) error) error {
 		ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 		if err != nil {
 			return fmt.Errorf("%w: %w", errReadNotDelivered, err)
@@ -329,18 +380,33 @@ func (s *Service) claimedCommit(
 		if !valid || record.ended() || record.RegistrationID != id || isHTTPParticipant(model) {
 			return terminalRegistrationEnded(sw.name, handle)
 		}
-		current, _, err := s.ownerIdentity(ctx, address, sw.name, handle)
-		if err != nil {
-			return fmt.Errorf("%w: %w: %w", errReadNotDelivered, errClaimUnverified, err)
-		}
-		if current != owner {
-			return terminalRegistrationEnded(sw.name, handle)
-		}
-		if err := sw.verifyReadTargets(ctx, handle, positions); err != nil {
+		origin := record.Origin
+		if err := origin.checkThread(ctx, handle); err != nil {
 			return fmt.Errorf("%w: %w", errReadNotDelivered, err)
 		}
-		commit(ctx)
-		return nil
+		native := origin != nil && origin.NativeWake
+		terminalOwner := owner
+		if native && origin.Terminal != "" {
+			if address != origin.Terminal || owner != "" && owner != origin.Owner {
+				return terminalRegistrationEnded(sw.name, handle)
+			}
+			terminalOwner = origin.Owner
+		}
+		if terminalOwner != "" {
+			current, err := s.managedOriginOwner(ctx, sw, handle, address)
+			if err != nil {
+				return fmt.Errorf("%w: %w: %w", errReadNotDelivered, errClaimUnverified, err)
+			}
+			if current != terminalOwner {
+				return terminalRegistrationEnded(sw.name, handle)
+			}
+		}
+		if len(positions) > 0 {
+			if err := sw.verifyReadTargets(ctx, handle, positions); err != nil {
+				return fmt.Errorf("%w: %w", errReadNotDelivered, err)
+			}
+		}
+		return commit(ctx)
 	}
 }
 
@@ -370,8 +436,7 @@ func (s *swarmHandle) verifyReadTargets(ctx context.Context, handle string, posi
 		}
 		read, _ := s.state.Get(cursorMapKey(handle, position.target))
 		if parseSeq(read) != position.after {
-			return fmt.Errorf("%w: the read position for %s changed. Call read again",
-				errInvalidCallerState, position.target)
+			return fmt.Errorf("%w: %w for %s. Call read again", errInvalidCallerState, errReadPositionChanged, position.target)
 		}
 	}
 	return nil

@@ -101,3 +101,41 @@ func BuildConfirmPayload(watchConfirmBody *string) (*watch.ConfirmPayload, error
 
 	return v, nil
 }
+
+// BuildClaimWakePayload builds the payload for the watch claim_wake endpoint
+// from CLI flags.
+func BuildClaimWakePayload(watchClaimWakeBody *string) (*watch.ClaimWakePayload, error) {
+	var err error
+	var body ClaimWakeRequestBody
+	{
+		if watchClaimWakeBody == nil {
+			return nil, fmt.Errorf("missing required flag --body")
+		}
+		err = json.Unmarshal([]byte(*watchClaimWakeBody), &body)
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"agent\": \"nJuvVw3\",\n      \"from\": \"#M\",\n      \"thread_id\": \"0509cdef-b57d-fda1-ab33-4c2650ca1722\",\n      \"wait_sec\": 582\n   }'")
+		}
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.agent", body.Agent, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.thread_id", body.ThreadID, "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))
+		if body.From != nil {
+			err = goa.MergeErrors(err, goa.ValidatePattern("body.from", *body.From, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		}
+		if body.WaitSec < 1 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError("body.wait_sec", body.WaitSec, 1, true))
+		}
+		if body.WaitSec > 600 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError("body.wait_sec", body.WaitSec, 600, false))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	v := &watch.ClaimWakePayload{
+		Agent:    body.Agent,
+		ThreadID: body.ThreadID,
+		From:     body.From,
+		WaitSec:  body.WaitSec,
+	}
+
+	return v, nil
+}

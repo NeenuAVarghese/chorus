@@ -43,11 +43,33 @@ type ConfirmRequestBody struct {
 	Confirmation *WatchConfirmationRequestBody `form:"confirmation" json:"confirmation" xml:"confirmation"`
 }
 
+// ClaimWakeRequestBody is the type of the "watch" service "claim_wake"
+// endpoint HTTP request body.
+type ClaimWakeRequestBody struct {
+	// Registered agent to watch for.
+	Agent string `form:"agent" json:"agent" xml:"agent"`
+	// UUID supplied by the local Codex runtime for the executing thread. Chorus
+	// checks it against the agent's registration.
+	ThreadID string `form:"thread_id" json:"thread_id" xml:"thread_id"`
+	// Limit the watch to this subscribed channel.
+	From *string `form:"from,omitempty" json:"from,omitempty" xml:"from,omitempty"`
+	// Seconds to wait for an offer to claim.
+	WaitSec int `form:"wait_sec" json:"wait_sec" xml:"wait_sec"`
+}
+
 // CollectResponseBody is the type of the "watch" service "collect" endpoint
 // HTTP response body.
 type CollectResponseBody struct {
 	// A delivery to print, or an empty watch.
 	Outcome *OutcomeResponseBody `form:"outcome,omitempty" json:"outcome,omitempty" xml:"outcome,omitempty"`
+}
+
+// ClaimWakeResponseBody is the type of the "watch" service "claim_wake"
+// endpoint HTTP response body.
+type ClaimWakeResponseBody struct {
+	// True grants one queue attempt for the local thread. False means the wait
+	// ended without an offer.
+	Granted *bool `form:"granted,omitempty" json:"granted,omitempty" xml:"granted,omitempty"`
 }
 
 // CollectInvalidPatternResponseBody is the type of the "watch" service
@@ -125,6 +147,60 @@ type CollectWatchLeaseLostResponseBody struct {
 // ConfirmInvalidCallerResponseBody is the type of the "watch" service
 // "confirm" endpoint HTTP response body for the "invalid_caller" error.
 type ConfirmInvalidCallerResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// ClaimWakeInvalidCallerResponseBody is the type of the "watch" service
+// "claim_wake" endpoint HTTP response body for the "invalid_caller" error.
+type ClaimWakeInvalidCallerResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// ClaimWakeWatchInUseResponseBody is the type of the "watch" service
+// "claim_wake" endpoint HTTP response body for the "watch_in_use" error.
+type ClaimWakeWatchInUseResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// ClaimWakeWatchLeaseLostResponseBody is the type of the "watch" service
+// "claim_wake" endpoint HTTP response body for the "watch_lease_lost" error.
+type ClaimWakeWatchLeaseLostResponseBody struct {
 	// Name is the name of this class of errors.
 	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
 	// ID is a unique identifier for this particular occurrence of the problem.
@@ -383,6 +459,18 @@ func NewConfirmRequestBody(p *watch.ConfirmPayload) *ConfirmRequestBody {
 	return body
 }
 
+// NewClaimWakeRequestBody builds the HTTP request body from the payload of the
+// "claim_wake" endpoint of the "watch" service.
+func NewClaimWakeRequestBody(p *watch.ClaimWakePayload) *ClaimWakeRequestBody {
+	body := &ClaimWakeRequestBody{
+		Agent:    p.Agent,
+		ThreadID: p.ThreadID,
+		From:     p.From,
+		WaitSec:  p.WaitSec,
+	}
+	return body
+}
+
 // NewCollectResultOK builds a "watch" service "collect" endpoint result from a
 // HTTP "OK" response.
 func NewCollectResultOK(body *CollectResponseBody) *watch.CollectResult {
@@ -484,6 +572,61 @@ func NewConfirmInvalidCaller(body *ConfirmInvalidCallerResponseBody) *goa.Servic
 	return v
 }
 
+// NewClaimWakeResultOK builds a "watch" service "claim_wake" endpoint result
+// from a HTTP "OK" response.
+func NewClaimWakeResultOK(body *ClaimWakeResponseBody) *watch.ClaimWakeResult {
+	v := &watch.ClaimWakeResult{
+		Granted: *body.Granted,
+	}
+
+	return v
+}
+
+// NewClaimWakeInvalidCaller builds a watch service claim_wake endpoint
+// invalid_caller error.
+func NewClaimWakeInvalidCaller(body *ClaimWakeInvalidCallerResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewClaimWakeWatchInUse builds a watch service claim_wake endpoint
+// watch_in_use error.
+func NewClaimWakeWatchInUse(body *ClaimWakeWatchInUseResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewClaimWakeWatchLeaseLost builds a watch service claim_wake endpoint
+// watch_lease_lost error.
+func NewClaimWakeWatchLeaseLost(body *ClaimWakeWatchLeaseLostResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
 // ValidateCollectResponseBody runs the validations defined on
 // CollectResponseBody
 func ValidateCollectResponseBody(body *CollectResponseBody) (err error) {
@@ -511,6 +654,15 @@ func ValidateCollectResponseBody(body *CollectResponseBody) (err error) {
 			}
 		}
 
+	}
+	return
+}
+
+// ValidateClaimWakeResponseBody runs the validations defined on
+// ClaimWakeResponseBody
+func ValidateClaimWakeResponseBody(body *ClaimWakeResponseBody) (err error) {
+	if body.Granted == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("granted", "body"))
 	}
 	return
 }
@@ -614,6 +766,78 @@ func ValidateCollectWatchLeaseLostResponseBody(body *CollectWatchLeaseLostRespon
 // ValidateConfirmInvalidCallerResponseBody runs the validations defined on
 // ConfirmInvalidCallerResponseBody
 func ValidateConfirmInvalidCallerResponseBody(body *ConfirmInvalidCallerResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateClaimWakeInvalidCallerResponseBody runs the validations defined on
+// ClaimWakeInvalidCallerResponseBody
+func ValidateClaimWakeInvalidCallerResponseBody(body *ClaimWakeInvalidCallerResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateClaimWakeWatchInUseResponseBody runs the validations defined on
+// ClaimWakeWatchInUseResponseBody
+func ValidateClaimWakeWatchInUseResponseBody(body *ClaimWakeWatchInUseResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateClaimWakeWatchLeaseLostResponseBody runs the validations defined on
+// ClaimWakeWatchLeaseLostResponseBody
+func ValidateClaimWakeWatchLeaseLostResponseBody(body *ClaimWakeWatchLeaseLostResponseBody) (err error) {
 	if body.Name == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
 	}

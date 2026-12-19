@@ -29,8 +29,9 @@ var _ = Design("Chorus Architecture", "Token-minimal multi-agent coordination MC
 	SoftwareSystem("Chorus", "Multi-agent coordination MCP server backed by Pulse replicated maps, streams, and semaphores.", func() {
 		Tag("Software System", "Chorus")
 
-		Container("Chorus CLI", "Prints a signal when messages wait for the agent.", "Go", func() {
-			Uses("Chorus/Chorus MCP Server", "Collects and confirms a watch signal without reading messages", "HTTP (:9440)", Synchronous)
+		Container("Chorus CLI", "Signals waiting messages in the command output or queues a local Codex notification.", "Go", func() {
+			Uses("Chorus/Chorus MCP Server", "Confirms text signals and claims Codex notifications while leaving messages unread", "HTTP (:9440)", Synchronous)
+			Uses("LLM Coding Agents", "Queues a notification in the local Codex conversation that started the watch", "Codex CLI", Asynchronous)
 		})
 
 		Container(
@@ -42,7 +43,7 @@ var _ = Design("Chorus Architecture", "Token-minimal multi-agent coordination MC
 				Uses("Herdr Core", "Verifies terminal ownership and streams terminal output to the dashboard", "Local hc connect", Asynchronous)
 				Uses("Chorus/Swarm Control Plane", "Replicates swarm state and shares CLI watch leases", "Redis Lua + Pub/Sub", Asynchronous)
 				Uses("Chorus/Message Streams", "Appends messages and snapshots unread deltas when head > watermark", "Redis XADD / XRANGE", Synchronous)
-				Uses("Chorus/Publication Lock", "Serializes publication, watch confirmations, and dashboard acknowledgements per target", "Pulse Semaphore", Synchronous)
+				Uses("Chorus/Publication Lock", "Serializes publication, watch signals, and dashboard acknowledgements per conversation", "Pulse Semaphore", Synchronous)
 			},
 		)
 

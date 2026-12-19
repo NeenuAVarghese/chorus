@@ -48,6 +48,10 @@ var watchStateSource string
 
 var changeWatchState = redis.NewScript(watchStateSource)
 
+// errWatchServerStopped lets a blocking watcher start a new request after its
+// daemon stopped the old request without leaving that request's lease behind.
+var errWatchServerStopped = fmt.Errorf("%w: %w", errWatchLeaseLost, ErrServerStopping)
+
 // watchLeases reads the watch fact used by who, send, join, read, and the view.
 // Missing or expired leases have no remaining time.
 func (s *swarmHandle) watchLeases(ctx context.Context, agents []string) (map[string]time.Duration, error) {
@@ -77,17 +81,25 @@ func (s *swarmHandle) watchLeases(ctx context.Context, agents []string) (map[str
 }
 
 // startWatchLease makes one positive CLI wait visible across server replicas.
-// Blocking MCP read and send keep their local slot without arming a watcher.
+// Keep its token on error because Redis may have saved the lease before the
+// request received a reply. An occupied slot never belongs to this request.
 func (s *swarmHandle) startWatchLease(ctx context.Context, agent string) (watchLease, error) {
 	watch := watchLease{swarm: s, agent: agent, token: uuid.NewString()}
 	outcome, err := s.changeWatch(ctx, agent, "start", watch.token)
 	if err != nil {
-		return watchLease{}, err
+		return watch, err
 	}
 	if outcome != leaseChanged {
 		return watchLease{}, fmt.Errorf("%w: agent %q already has an active watch in swarm %q", errWatchInUse, agent, s.name)
 	}
 	return watch, nil
+}
+
+// watchInterruptedByShutdown distinguishes a canceled daemon wait from a
+// caller disconnect or a separate failure that coincided with shutdown.
+func watchInterruptedByShutdown(ctx context.Context, err error) bool {
+	return errors.Is(context.Cause(ctx), ErrServerStopping) &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, ErrServerStopping))
 }
 
 // renew extends the same wait. A request that lost its lease can no longer signal.
@@ -126,7 +138,7 @@ func (w watchLease) lost(ctx context.Context) error {
 	if err := w.swarm.touchAgent(ctx, w.agent, w.swarm.clock(), false); err != nil {
 		return err
 	}
-	return errWatchLeaseLost
+	return fmt.Errorf("%w: Chorus could not renew it, for example while the computer slept", errWatchLeaseLost)
 }
 
 // observeWatches establishes the subscription before the caller reads state.

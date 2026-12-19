@@ -785,7 +785,7 @@ paths:
 
                         watch_in_use: A blocking wait already owns the agent's watch.
 
-                        watch_lease_lost: The wait's lease lapsed or was removed while no other wait held it, for example while the computer slept. The command starts a new wait, which checks the agent's registration again.
+                        watch_lease_lost: The current wait ended. Its lease lapsed, or the server stopped before taking a lease or released this wait's lease. The command can start a new wait and check the registration again.
                     content:
                         application/vnd.goa.error:
                             schema:
@@ -859,6 +859,70 @@ paths:
                                 name: invalid_caller
                                 temporary: false
                                 timeout: false
+    /watch/wake/claim:
+        post:
+            tags:
+                - watch
+            summary: claim_wake watch
+            description: A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer before granting one attempt to queue a fixed notice. Only a returned grant allows queueing. If the grant reply is lost, a later wait can claim new work while the offered message remains unread.
+            operationId: watch#claim_wake
+            requestBody:
+                description: Request body for claim_wake.
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ClaimWakeRequestBody'
+                        example:
+                            agent: nJuvVw3
+                            from: '#M'
+                            thread_id: 0509cdef-b57d-fda1-ab33-4c2650ca1722
+                            wait_sec: 582
+            responses:
+                "200":
+                    description: OK response.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ClaimWakeResponseBody'
+                            example:
+                                granted: true
+                "409":
+                    description: |-
+                        invalid_caller: The agent's registration, local thread or channel subscription does not match.
+
+                        watch_in_use: Another blocking wait owns the agent's watch.
+
+                        watch_lease_lost: The current wait ended. Its lease lapsed, or the server stopped before taking a lease or released this wait's lease. The command can wait for later work before receiving a grant. Any message already offered remains available through read.
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            examples:
+                                invalid_caller:
+                                    value:
+                                        fault: false
+                                        id: 123abc
+                                        message: parameter 'p' must be an integer
+                                        name: invalid_caller
+                                        temporary: false
+                                        timeout: false
+                                watch_in_use:
+                                    value:
+                                        fault: false
+                                        id: 123abc
+                                        message: parameter 'p' must be an integer
+                                        name: watch_in_use
+                                        temporary: false
+                                        timeout: false
+                                watch_lease_lost:
+                                    value:
+                                        fault: false
+                                        id: 123abc
+                                        message: parameter 'p' must be an integer
+                                        name: watch_lease_lost
+                                        temporary: true
+                                        timeout: false
 components:
     schemas:
         Agent:
@@ -1062,6 +1126,52 @@ components:
                 - positions
                 - messages
                 - undecoded
+        ClaimWakeRequestBody:
+            type: object
+            properties:
+                agent:
+                    type: string
+                    description: Registered agent to watch for.
+                    example: nJuvVw3
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                from:
+                    type: string
+                    description: Limit the watch to this subscribed channel.
+                    example: '#M'
+                    pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                thread_id:
+                    type: string
+                    description: UUID supplied by the local Codex runtime for the executing thread. Chorus checks it against the agent's registration.
+                    example: 0509cdef-b57d-fda1-ab33-4c2650ca1722
+                    pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                wait_sec:
+                    type: integer
+                    description: Seconds to wait for an offer to claim.
+                    example: 582
+                    format: int64
+                    minimum: 1
+                    maximum: 600
+            description: Request body for claim_wake.
+            example:
+                agent: nJuvVw3
+                from: '#M'
+                thread_id: 0509cdef-b57d-fda1-ab33-4c2650ca1722
+                wait_sec: 582
+            required:
+                - agent
+                - thread_id
+                - wait_sec
+        ClaimWakeResponseBody:
+            type: object
+            properties:
+                granted:
+                    type: boolean
+                    description: True grants one queue attempt for the local thread. False means the wait ended without an offer.
+                    example: true
+            example:
+                granted: true
+            required:
+                - granted
         CollectRequestBody:
             type: object
             properties:
@@ -2832,4 +2942,4 @@ tags:
     - name: view
       description: Serves the dashboard and accepts posts from people and local services. Only requests addressed to a loopback host are accepted.
     - name: watch
-      description: 'Signal unread Chorus messages on the command line without marking them read: collect returns one summary line per target, and confirm records that the command printed it. The agent reads the messages with its next read call.'
+      description: Signal unread Chorus messages on the command line without marking them read. A text watch collects a notice and confirms printing. A local Codex watch first claims one attempt to queue a notice. The agent reads the messages with its next read call.

@@ -31,13 +31,22 @@
                     {
                         "id": "yuj78e",
                         "name": "Chorus CLI",
-                        "description": "Prints a signal when messages wait for the agent.",
+                        "description": "Signals waiting messages in the command output or queues a local Codex notification.",
                         "technology": "Go",
                         "tags": "Element,Container",
                         "relationships": [
                             {
-                                "id": "1buufhu",
-                                "description": "Collects and confirms a watch signal without reading messages",
+                                "id": "3bwh9f",
+                                "description": "Queues a notification in the local Codex conversation that started the watch",
+                                "tags": "Relationship,Asynchronous",
+                                "sourceId": "yuj78e",
+                                "destinationId": "1gl0uzg",
+                                "technology": "Codex CLI",
+                                "interactionStyle": "Asynchronous"
+                            },
+                            {
+                                "id": "lb5btz",
+                                "description": "Confirms text signals and claims Codex notifications while leaving messages unread",
                                 "tags": "Relationship",
                                 "sourceId": "yuj78e",
                                 "destinationId": "1fnj5rf",
@@ -64,6 +73,15 @@
                                 "interactionStyle": "Synchronous"
                             },
                             {
+                                "id": "3hrg1e",
+                                "description": "Serializes publication, watch signals, and dashboard acknowledgements per conversation",
+                                "tags": "Relationship",
+                                "sourceId": "1fnj5rf",
+                                "destinationId": "1qt01kv",
+                                "technology": "Pulse Semaphore",
+                                "interactionStyle": "Synchronous"
+                            },
+                            {
                                 "id": "g58kv3",
                                 "description": "Replicates swarm state and shares CLI watch leases",
                                 "tags": "Relationship,Asynchronous",
@@ -71,15 +89,6 @@
                                 "destinationId": "1ca6gcd",
                                 "technology": "Redis Lua + Pub/Sub",
                                 "interactionStyle": "Asynchronous"
-                            },
-                            {
-                                "id": "tsxrpt",
-                                "description": "Serializes publication, watch confirmations, and dashboard acknowledgements per target",
-                                "tags": "Relationship",
-                                "sourceId": "1fnj5rf",
-                                "destinationId": "1qt01kv",
-                                "technology": "Pulse Semaphore",
-                                "interactionStyle": "Synchronous"
                             },
                             {
                                 "id": "ve0us6",
@@ -193,10 +202,6 @@
                 ],
                 "relationships": [
                     {
-                        "id": "1buufhu",
-                        "description": "Collects and confirms a watch signal without reading messages"
-                    },
-                    {
                         "id": "1ptbnlz",
                         "description": "Reads swarm activity, posts messages, marks displayed history seen, and observes agent terminals"
                     },
@@ -205,16 +210,24 @@
                         "description": "Appends messages and snapshots unread deltas when head \u003e watermark"
                     },
                     {
+                        "id": "3bwh9f",
+                        "description": "Queues a notification in the local Codex conversation that started the watch"
+                    },
+                    {
+                        "id": "3hrg1e",
+                        "description": "Serializes publication, watch signals, and dashboard acknowledgements per conversation"
+                    },
+                    {
                         "id": "g58kv3",
                         "description": "Replicates swarm state and shares CLI watch leases"
                     },
                     {
-                        "id": "pg2tej",
-                        "description": "Calls who, join, leave, send, and read; receives unread messages from join, send, and read"
+                        "id": "lb5btz",
+                        "description": "Confirms text signals and claims Codex notifications while leaving messages unread"
                     },
                     {
-                        "id": "tsxrpt",
-                        "description": "Serializes publication, watch confirmations, and dashboard acknowledgements per target"
+                        "id": "pg2tej",
+                        "description": "Calls who, join, leave, send, and read; receives unread messages from join, send, and read"
                     },
                     {
                         "id": "ve0us6",

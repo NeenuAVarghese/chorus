@@ -256,6 +256,8 @@ func runServe(args []string, releases releaseSource, exe string) (*restartTarget
 		},
 	}))
 	routes := chorus.NewHTTPHandler(svc, origins...)
+	requestCtx, stopRequests := context.WithCancelCause(context.Background())
+	defer stopRequests(nil)
 
 	httpServer := &http.Server{
 		Addr: cfg.addr,
@@ -270,9 +272,12 @@ func runServe(args []string, releases releaseSource, exe string) (*restartTarget
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context {
-			return serveCtx
+			return requestCtx
 		},
 	}
+	// Let active requests report shutdown after the server stops accepting
+	// connections. A watcher can then reconnect without racing a dying listener.
+	httpServer.RegisterOnShutdown(func() { stopRequests(chorus.ErrServerStopping) })
 
 	errCh := make(chan error, 1)
 	go func() {
