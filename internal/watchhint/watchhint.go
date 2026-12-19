@@ -12,5 +12,5 @@ func Instruction(command string) string {
 		"no wrapper, `nohup`, `&`, script or loop. Finish your turn when your work is done, " +
 		"unless your client doesn't start a new turn when a background command finishes: " +
 		"then keep the turn open and wait on that command while you expect a reply or handoff. " +
-		"When the watch prints a signal, call `read`, run the watch again, then act."
+		"When a plain watch prints a signal, call `read`. Rearm it before your next wait."
 }
