@@ -1,0 +1,85 @@
+README.md
+  s_a884cb8e0c2e9f::t_0bbf0711ab72aa 154-164
+chorus/forget_test.go
+  s_a884cb8e0c2e9f::t_2247d54fd5fe3d 1-111
+chorus/service.go
+  s_a884cb8e0c2e9f::t_048561cbbd4287 219
+chorus/swarm.go
+  s_a884cb8e0c2e9f::t_3209b766b5d308 1432-1498
+chorus/ui/app.js
+  s_a884cb8e0c2e9f::t_d929ba6ca1b374 2679,2791-2846,3875-3877
+chorus/ui/index.html
+  s_a884cb8e0c2e9f::t_bae9b65170741e 105,107
+chorus/ui/styles.css
+  s_a884cb8e0c2e9f::t_2f5dae0bf12fce 751-779
+chorus/ui_workspace_test.mjs
+  s_a884cb8e0c2e9f::t_87e031ed8da4d5 117-123,424-425,513-516,630-634,760-765,5967-6016
+chorus/view.go
+  s_a884cb8e0c2e9f::t_7e45353ef7f8d5 108-131
+cmd/chorus/demo.go
+  s_a884cb8e0c2e9f::t_5019ab3863f68e 118-119
+design/design.go
+  s_a884cb8e0c2e9f::t_84b4b9ad52c309 567,702-730
+gen/http/cli/chorus/cli.go
+  s_9f8b865daec4c6::t_4d4b1e3e3d380c 27,89-92,116-117,129,185-187,240-242,278,366-385
+gen/http/openapi.json
+  s_9f8b865daec4c6::t_ea8cc581a23e0e 1
+gen/http/openapi.yaml
+  s_9f8b865daec4c6::t_86f49a3bf72ccf 73-102,1363,1961-1996
+gen/http/openapi3.2.json
+  s_9f8b865daec4c6::t_520b7b4a5795fa 1
+gen/http/openapi3.2.yaml
+  s_9f8b865daec4c6::t_e10433b8572e1b 84-121,1604-1638,2316
+gen/http/openapi3.json
+  s_9f8b865daec4c6::t_3aaac2d60cf441 1
+gen/http/openapi3.yaml
+  s_9f8b865daec4c6::t_1b2154215e96b8 83-120,1602-1636,2308
+gen/http/view/client/cli.go
+  s_9f8b865daec4c6::t_c148218edd2de0 218-268
+gen/http/view/client/client.go
+  s_9f8b865daec4c6::t_d0eb23dbd6a907 33-35,78,181-204
+gen/http/view/client/encode_decode.go
+  s_9f8b865daec4c6::t_eb5f3252550a81 519-614
+gen/http/view/client/paths.go
+  s_9f8b865daec4c6::t_2fe8b745a8d118 32-36
+gen/http/view/client/types.go
+  s_9f8b865daec4c6::t_6b4a55a75e74b5 45-51,72-74,94-100,632-646,798-809,932-939
+gen/http/view/server/encode_decode.go
+  s_9f8b865daec4c6::t_8fd5fa6d3b2963 332-384
+gen/http/view/server/paths.go
+  s_9f8b865daec4c6::t_5f84c6df00cd46 32-36
+gen/http/view/server/server.go
+  s_9f8b865daec4c6::t_3b60afd1e69173 26,66,73,87,100,314-366
+gen/http/view/server/types.go
+  s_9f8b865daec4c6::t_d5700cb9c00f23 45-51,72-74,94-100,679-693,844-855,941-954
+gen/view/client.go
+  s_9f8b865daec4c6::t_29aba68ca43579 22,27,33,85-94
+gen/view/endpoints.go
+  s_9f8b865daec4c6::t_9a0b02761d6914 22,43,54,93-101
+gen/view/service.go
+  s_9f8b865daec4c6::t_a852072e26ce47 43-49,70,213-226,385-387,1291-1293,5537
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dca7e01c4214a74a62e3cdfa3f4e2847e58b0143",
+  "prompts": {},
+  "sessions": {
+    "s_9f8b865daec4c6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a287f0-2a2e-75c0-951b-e7507cec98bd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Neenu Ann Varghese <neenuavarghese@gmail.com>"
+    },
+    "s_a884cb8e0c2e9f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "aa0b099d-42e2-4c3b-8f44-6d85a78e20b1",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Neenu Ann Varghese <neenuavarghese@gmail.com>"
+    }
+  }
+}
