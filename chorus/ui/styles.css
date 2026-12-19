@@ -1383,6 +1383,15 @@ html, body {
   background: color-mix(in srgb, var(--attention-pill-bg) 28%, var(--bg-canvas));
 }
 
+.question-link.is-later {
+  color: var(--text-secondary);
+  background: transparent;
+}
+
+.question-link.is-later:hover {
+  background: var(--bg-hover);
+}
+
 .question-link[aria-expanded="true"] .icon {
   transform: rotate(90deg);
 }
@@ -1451,6 +1460,12 @@ html, body {
 .question-list .nav-item > strong {
   color: var(--text-primary);
   overflow-wrap: anywhere;
+}
+
+.question-list-label {
+  padding: 8px 12px 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 @media (max-width: 767px) {

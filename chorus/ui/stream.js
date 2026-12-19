@@ -16,6 +16,7 @@
   window.ChorusStream = Object.freeze({
     render,
     computeAttention,
+    questionKey,
     mentionedHandles,
     mentionsHandle,
     syncPlanToggle,
@@ -924,11 +925,12 @@
 
     const scope = els.scope || deriveScope(state);
     const me = personHandle(state);
-    const unansweredKeys = els.unansweredKeys ?? computeAttention(state.view, me, state.acceptedAnswers).unansweredKeys;
+    const { unansweredKeys, waitingKeys } = els.attention
+      ?? computeAttention(state.view, me, state.acceptedAnswers, state.handledQuestions);
 
     renderStageHeader(els, state);
     renderPlanPane(els.planPaneEl, state, actions);
-    renderDiscussionMap(els.discussionMapEl, els.mapToggleBtn, state, actions, unansweredKeys, {
+    renderDiscussionMap(els.discussionMapEl, els.mapToggleBtn, state, actions, waitingKeys, {
       scope,
       revealSelection: Boolean(els.revealSelection),
       repinMapRight: Boolean(els.repinMapRight),
@@ -957,6 +959,7 @@
       byTarget,
       me,
       unansweredKeys,
+      waitingKeys,
       scrollEl,
       targetSig: nextTargetSig,
       resetToTail,
@@ -1033,12 +1036,12 @@
       return;
     }
     const existing = mapResizeState.get(els.discussionMapEl);
-    let unansweredKeys = existing?.unansweredKeys;
-    if (!unansweredKeys && !state.mapCollapsed) {
-      unansweredKeys = computeAttention(state.view, personHandle(state), state.acceptedAnswers).unansweredKeys;
+    let waitingKeys = existing?.waitingKeys;
+    if (!waitingKeys && !state.mapCollapsed) {
+      waitingKeys = computeAttention(state.view, personHandle(state), state.acceptedAnswers, state.handledQuestions).waitingKeys;
     }
     keepStreamBottom(els.streamEl, () => {
-      renderDiscussionMap(els.discussionMapEl, els.mapToggleBtn, state, actions, unansweredKeys || new Set());
+      renderDiscussionMap(els.discussionMapEl, els.mapToggleBtn, state, actions, waitingKeys || new Set());
     });
     syncAgentPopover(els.detailsEl);
   }
@@ -1199,15 +1202,15 @@
   // theirs that mentions whoever asked; in a direct conversation, by any later
   // message of theirs to the asker, since every such message is addressed to
   // the asker.
-  function computeAttention(view, me, acceptedAnswers = null) {
+  function computeAttention(view, me, acceptedAnswers = null, deferredQuestions = new Set()) {
     const byChannel = new Map();
     const byDMPair = new Map();
-    const incoming = [];
+    const questions = [];
     const unansweredKeys = new Set();
+    const waitingKeys = new Set();
     if (!view || !me) {
-      return { unansweredTotal: 0, byChannel, byDMPair, incoming, unansweredKeys };
+      return { byChannel, byDMPair, questions, unansweredKeys, waitingKeys };
     }
-    let unansweredTotal = 0;
     // Handles that differ only by case belong to different people and agents,
     // so the person's own messages and inbox match their exact handle.
     const isMine = (m) => m.sender === me;
@@ -1244,12 +1247,8 @@
           ? m.reply_to_sender === me
           : ALL_MENTION.test(m.text) || mentionsHandle(m, me);
         if (!addressed) continue;
-        const key = `${ch.name}:${m.seq}`;
-        incoming.push({ target: ch.name, message: m });
         const answered = repliedSeqs.has(m.seq) || (lastMentionSeq.get(m.sender.toLowerCase()) || 0) > m.seq;
-        if (!answered && messageAsksForReply(m.text)) {
-          unansweredKeys.add(key);
-          unansweredTotal++;
+        if (!answered && messageAsksForReply(m.text) && addQuestion(ch.name, m)) {
           newestUnansweredMs = Math.max(newestUnansweredMs ?? 0, m.sent_at_ms);
         }
       }
@@ -1277,12 +1276,8 @@
       if (ib.recipient !== me) continue;
       for (const m of ib.messages || []) {
         if (isMine(m)) continue;
-        const key = `@${ib.recipient}:${m.seq}`;
-        incoming.push({ target: `@${ib.recipient}`, message: m });
         const repliedAt = lastMineDMByPeer.get(m.sender) || 0;
-        if (m.sent_at_ms > repliedAt && messageAsksForReply(m.text)) {
-          unansweredKeys.add(key);
-          unansweredTotal++;
+        if (m.sent_at_ms > repliedAt && messageAsksForReply(m.text) && addQuestion(`@${ib.recipient}`, m)) {
           const [a, b] = m.sender <= ib.recipient ? [m.sender, ib.recipient] : [ib.recipient, m.sender];
           const pairKey = `${a}↔${b}`;
           const entry = byDMPair.get(pairKey) || { newestMs: 0, a, b };
@@ -1292,8 +1287,25 @@
       }
     }
 
-    incoming.sort((a, b) => a.message.sent_at_ms - b.message.sent_at_ms || a.message.seq - b.message.seq);
-    return { unansweredTotal, byChannel, byDMPair, incoming, unansweredKeys };
+    questions.sort((a, b) => a.message.sent_at_ms - b.message.sent_at_ms || a.message.seq - b.message.seq);
+    return { byChannel, byDMPair, questions, unansweredKeys, waitingKeys };
+
+    // Keep deferred questions available for replies while limiting alerts to waiting questions.
+    function addQuestion(target, message) {
+      const entry = { target, message };
+      const deferred = deferredQuestions.has(questionKey(entry));
+      const key = coordinate(entry);
+      questions.push({ ...entry, deferred });
+      unansweredKeys.add(key);
+      if (!deferred) waitingKeys.add(key);
+      return !deferred;
+    }
+  }
+
+  // questionKey includes the storage time so a recreated conversation can reuse
+  // a message number without inheriting the previous question's deferral.
+  function questionKey({ target, message }) {
+    return `${target}:${message.seq}:${message.sent_at_ms}`;
   }
 
   // conversationForEntry maps a retained { target, message } entry to its
@@ -1945,7 +1957,7 @@
   // renderDiscussionMap plots the retained messages for the open conversation
   // or overview. Senders enter and leave the visible rows as the reader pans,
   // while the plot and timestamps keep their horizontal positions.
-  function renderDiscussionMap(mapEl, toggle, state, actions, unansweredKeys, opts = {}) {
+  function renderDiscussionMap(mapEl, toggle, state, actions, waitingKeys, opts = {}) {
     if (!mapEl) return;
     const channel = state.selectedTarget?.kind === "channel"
       ? (state.view?.channels || []).find((c) => c.name === state.selectedTarget.name)
@@ -2005,7 +2017,7 @@
       obsEntry = {
         state,
         actions,
-        unansweredKeys,
+        waitingKeys,
         frameEl,
         railEl,
         plotEl,
@@ -2093,7 +2105,7 @@
             // A redraw at a new width can show a different number of lanes,
             // so the stream below keeps its messages where they were.
             keepStreamBottom(document.getElementById("message-stream"), () => {
-              renderDiscussionMap(mapEl, toggle, cur.state, cur.actions, cur.unansweredKeys);
+              renderDiscussionMap(mapEl, toggle, cur.state, cur.actions, cur.waitingKeys);
             });
             if (cur.state?.pinnedToBottom) {
               const scroller = document.getElementById("message-stream");
@@ -2123,7 +2135,7 @@
     } else {
       obsEntry.state = state;
       obsEntry.actions = actions;
-      obsEntry.unansweredKeys = unansweredKeys;
+      obsEntry.waitingKeys = waitingKeys;
     }
 
     if (state.mapCollapsed) {
@@ -2226,7 +2238,7 @@
       return `${l.handle}:${l.isHuman ? 1 : 0}:${id?.provider || ""}:${id?.iconUrl || ""}`;
     }).join(",");
     const msgsSig = turns.map(({ key, message, isPin }) =>
-      `${key}:${message.sender}:${message.reply_to || 0}:${message.sent_at_ms}:${unansweredKeys.has(key) ? 1 : 0}:${isPin ? 1 : 0}:${(message.text || "").length}`
+      `${key}:${message.sender}:${message.reply_to || 0}:${message.sent_at_ms}:${waitingKeys.has(key) ? 1 : 0}:${isPin ? 1 : 0}:${(message.text || "").length}`
     ).join(";");
     const nextRenderSig = [
       nextMapSig,
@@ -2405,7 +2417,7 @@
         const { target, message: m, key: coord, isPin } = turn;
         const cx = xOf(idx);
         const isSel = coord === selectedKey;
-        const isPendingQ = unansweredKeys.has(coord);
+        const isPendingQ = waitingKeys.has(coord);
         const dimmed = !overview && !matches(turn, state);
         const color = mapColorVar(m.sender, isFromHumanMessage(m));
         const source = channel ? "" : target.startsWith("#") ? ` in ${target}` : ` to ${target}`;
@@ -3280,6 +3292,7 @@
         fromHuman ? "1" : "0",
         isMine ? "1" : "0",
         needsReply ? "1" : "0",
+        ctx.waitingKeys.has(key) ? "1" : "0",
         isSelected ? "1" : "0",
         isReplyTarget ? "replyTarget:1" : "replyTarget:0",
         isPinned ? (state.planOpen ? "pinState:1" : "pinState:0") : "pinState:none",
@@ -3544,7 +3557,7 @@
     const isReplyTarget = Boolean(state.replyTo && replySource === entry.target && state.replyTo.seq === message.seq);
     const classes = ["message-row"];
     if (fromHuman) classes.push("is-human-message");
-    if (needsReply) classes.push("is-unanswered");
+    if (ctx.waitingKeys.has(key)) classes.push("is-unanswered");
     if (isSelected) classes.push("is-selected");
     if (isReplyTarget) classes.push("is-reply-target");
 
