@@ -2792,8 +2792,18 @@ input[type="search"]::-webkit-search-decoration {
   color: var(--text-secondary);
 }
 
+/* Wrap the address as a phrase and let the excerpt take spare space. */
+.reply-context-address {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.reply-context-address .handle-with-logo {
+  max-inline-size: 100%;
+}
+
 .reply-context-excerpt {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-inline-size: 0;
   color: var(--text-muted);
   white-space: nowrap;

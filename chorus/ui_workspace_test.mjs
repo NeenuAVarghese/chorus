@@ -5839,6 +5839,8 @@ test('All conversations composer requires an explicit Send to destination first,
   assert.equal(state.replyTo.target, '#library');
   assert.equal(state.replyTo.seq, 1);
   assert.equal(streamEl.querySelector('[data-message-key="#library:1"]').classList.contains('is-reply-target'), true);
+  const replyContext = h.byId.get('composer-context-bar');
+  assert.equal(replyContext.querySelector('.reply-context-address')?.textContent.replace(/\s+/g, ' '), 'Replying to @alder in #library');
 
   // Switching recipient to #reviews drops #library's reply binding so cross-channel reply_to is impossible.
   await trigger.click();
@@ -5853,6 +5855,7 @@ test('All conversations composer requires an explicit Send to destination first,
   assert.equal(sendTarget.value, '@alder');
   assert.equal(textarea.value, 'draft-dm-alder');
   assert.equal(streamEl.querySelector('[data-message-key="@sam:1"]').classList.contains('is-reply-target'), true);
+  assert.equal(replyContext.querySelector('.reply-context-address')?.textContent, 'Replying to @alder');
   await h.byId.get('composer-form').dispatch('submit');
   await h.flush();
   assert.equal(h.posted.length, 1);
