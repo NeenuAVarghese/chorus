@@ -6423,14 +6423,18 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   // a teammate to take over, so only there does Chorus name nora the lead
   // that waits for one.
   const supportPlan = { seq: 1, sender: 'nora', model: 'fixture', sent_at_ms: 1000, lead: 'nora', text: 'Lead: @nora | Answer tickets.' };
-  const viewWith = (messages, departures, { registration = 'r-nora', unread = 0, support = [] } = {}) => ({
+  const viewWith = (messages, departures, {
+    registration = 'r-nora', generation = '11', unread = 0, support = [],
+  } = {}) => ({
     swarm: 'deliveries',
     channels: [
-      { name: '#shipping', pin: plan, head_seq: messages.at(-1).seq, undecoded: 0, positions: [], messages, departures, lead_with_team: 'nora' },
-      { name: '#support', pin: supportPlan, head_seq: 2, undecoded: 0, positions: [], messages: [supportPlan], departures: support },
+      { name: '#shipping', generation, pin: messages.length ? plan : undefined, head_seq: messages.at(-1)?.seq ?? 0,
+        undecoded: 0, positions: [], messages, departures, lead_with_team: messages.length ? 'nora' : undefined },
+      { name: '#support', generation: '21', pin: supportPlan, head_seq: 2, undecoded: 0, positions: [],
+        messages: [supportPlan], departures: support },
     ],
     agents: [
-      { handle: 'nora', registration_id: registration, channels: ['#shipping', '#support'], model: 'fixture',
+      { handle: 'nora', registration_id: registration, terminal_available: true, channels: ['#shipping', '#support'], model: 'fixture',
         watching_on_this_server: true, last_seen_unix: 100, unread_mentions: unread },
       { handle: 'eli', registration_id: 'r-eli', channels: ['#shipping'], model: 'fixture',
         watching_on_this_server: true, last_seen_unix: 100 },
@@ -6462,8 +6466,19 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   // step only where Chorus names the agent the lead with a teammate.
   // Opening and cancelling post nothing, and focus returns to the action.
   const { page, card } = await openPage(viewWith([plan, question], []));
-  for (const key of ['dm:nora', 'leave:nora:#shipping', 'leave:nora:#support']) {
+  const cardActions = ['close-agent', 'terminal:nora', 'dm:nora', 'leave:nora:#shipping', 'leave:nora:#support'];
+  for (const key of cardActions.slice(1)) {
     assert.ok(control(card, key).classList.contains('btn-tonal'), `${key} looks like a button`);
+  }
+  const mounted = cardActions.map(key => control(card, key));
+  const incoming = { seq: 3, sender: 'eli', model: 'fixture', sent_at_ms: 3000, text: 'The review is ready.' };
+  const whilePressing = viewWith([plan, question, incoming], []);
+  whilePressing.channels[0].positions = [{ handle: 'nora', read_seq: 2, behind: 1, mentioned: false }];
+  page.pushLiveView(whilePressing, '"incoming-during-action"');
+  await page.flush();
+  assert.match(nodeText(card), /#shipping \(1 unread\)/, 'the open card still updates its facts');
+  for (const [index, key] of cardActions.entries()) {
+    assert.ok(control(card, key) === mounted[index], `a new message keeps the same ${key} button connected`);
   }
   assert.equal(nodeText(control(card, 'leave:nora:#shipping')), 'Ask to leave #shipping');
   control(card, 'leave:nora:#shipping').focus();
@@ -6477,6 +6492,12 @@ test('Ask to leave confirms in place of the card actions, shows what the request
     assert.equal(control(card, key), null, `${key} is out of the way while confirming`);
   }
   assert.equal(nodeText(page.document.activeElement), 'Cancel', 'focus moves to Cancel');
+  const confirmButton = control(card, 'leave-confirm:nora:#shipping');
+  const cancelButton = page.document.activeElement;
+  page.pushLiveView(viewWith([plan, question, incoming], []), '"incoming-during-confirmation"');
+  await page.flush();
+  assert.ok(control(card, 'leave-confirm:nora:#shipping') === confirmButton, 'an incoming view keeps the same confirm action');
+  assert.ok(page.document.activeElement === cancelButton, 'the same Cancel action keeps keyboard focus');
   await page.document.activeElement.click();
   assert.equal(confirmation(card), null);
   assert.ok(control(card, 'dm:nora'));
@@ -6487,12 +6508,42 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   assert.deepEqual(calls, []);
   assert.deepEqual(page.posted, []);
 
+  // Even two empty channels under the same name have different lifetimes.
+  // The first post in a channel keeps the existing control.
+  page.pushLiveView(viewWith([], []), '"empty-shipping"');
+  await page.flush();
+  await control(card, 'leave:nora:#shipping').click();
+  const generationConfirm = control(card, 'leave-confirm:nora:#shipping');
+  page.pushLiveView(viewWith([plan], []), '"first-post"');
+  await page.flush();
+  assert.ok(control(card, 'leave-confirm:nora:#shipping') === generationConfirm,
+    'a first post keeps the confirmation attached');
+  page.pushLiveView(viewWith([], [], { generation: '12' }), '"new-channel"');
+  await page.flush();
+  assert.equal(confirmation(card), null, 'a recreated channel needs a new confirmation');
+  assert.equal(card.contains(generationConfirm), false);
+  assert.ok(control(card, 'leave:nora:#shipping'), 'the replacement channel has its own action');
+
+  const legacyView = viewWith([], []);
+  delete legacyView.channels[0].generation;
+  page.pushLiveView(legacyView, '"legacy-empty-channel"');
+  await page.flush();
+  assert.equal(control(card, 'leave:nora:#shipping'), null);
+  assert.match(nodeText(card), /Ask to leave #shipping after the agent rejoins or someone posts in the channel/);
+  page.pushLiveView(viewWith([plan, question], []), '"generation-established"');
+  await page.flush();
+  assert.ok(control(card, 'leave:nora:#shipping'), 'the action appears after the channel has a generation');
+
   // 2. A new session of nora closes a confirmation opened for the old one, so
   // the person never asks a session they did not confirm for.
+  const oldClose = control(card, 'close-agent');
   await control(card, 'leave:nora:#shipping').click();
+  const oldConfirm = control(card, 'leave-confirm:nora:#shipping');
   page.pushLiveView(viewWith([plan, question], [], { registration: 'r-nora-2' }), '"new-session"');
   await page.flush();
   assert.equal(confirmation(card), null, 'the confirmation closes for a new session');
+  assert.equal(card.contains(oldConfirm), false, 'a control for an earlier registration is disconnected');
+  assert.ok(control(card, 'close-agent') !== oldClose, 'the new registration renders its own controls');
   assert.ok(control(card, 'leave:nora:#shipping'));
   page.pushLiveView(viewWith([plan, question], []), '"old-session"');
   await page.flush();
@@ -6511,7 +6562,7 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   assert.ok(page.viewRequests.length > viewsBeforeAsk);
   assert.deepEqual(calls, [{
     url: '/swarms/deliveries/departures', method: 'POST', viewer: 'sam',
-    body: { channel: '#shipping', handle: 'nora', registration_id: 'r-nora' },
+    body: { channel: '#shipping', handle: 'nora', registration_id: 'r-nora', generation: '11' },
   }]);
   assert.deepEqual(status(card), ['Asked to leave #shipping · waiting for its handoff report']);
   assert.ok(control(card, 'leave-withdraw:nora:#shipping'));
@@ -6550,6 +6601,19 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   assert.deepEqual(status(reported.card),
     ['Asked to leave #shipping · handoff reported · waiting for a teammate to take over as lead']);
   assert.ok(control(reported.card, 'leave:nora:#support'), 'the other channel can still be asked');
+  const withdrawButton = control(reported.card, 'leave-withdraw:nora:#shipping');
+  reported.page.pushLiveView(viewWith([plan, question, asked], [pending('leave')]), '"handoff-complete"');
+  await reported.page.flush();
+  assert.deepEqual(status(reported.card), ['Asked to leave #shipping · it can leave now']);
+  assert.ok(control(reported.card, 'leave-withdraw:nora:#shipping') === withdrawButton,
+    'progress updates keep the same withdrawal control for the same request');
+  const newerRequest = { ...pending('report'), id: 'q-new', seq: 5, requested_unix: 5 };
+  const newerAsked = { ...asked, seq: 5, sent_at_ms: 5000, departure: { ...asked.departure, request_id: newerRequest.id } };
+  const repeated = [plan, question, asked, withdrawn, newerAsked];
+  reported.page.pushLiveView(viewWith(repeated, [newerRequest]), '"different-request"');
+  await reported.page.flush();
+  assert.ok(control(reported.card, 'leave-withdraw:nora:#shipping') !== withdrawButton,
+    'a request with a new identity gets a fresh withdrawal control');
 
   // 6. Withdrawing ends the request at once, while the only view still lists
   // it, and the view read after the withdrawal decides.
@@ -6557,10 +6621,11 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   const releaseAfterWithdraw = reported.page.holdViews();
   await control(reported.card, 'leave-withdraw:nora:#shipping').click();
   await reported.page.flush();
-  assert.deepEqual(calls.at(-1), { url: '/swarms/deliveries/departures/q1', method: 'DELETE', viewer: 'sam', body: null });
+  assert.deepEqual(calls.at(-1), { url: '/swarms/deliveries/departures/q-new', method: 'DELETE', viewer: 'sam', body: null });
   assert.deepEqual(status(reported.card), []);
   assert.equal(nodeText(control(reported.card, 'leave:nora:#shipping')), 'Ask to leave #shipping');
-  reported.page.pushLiveView(viewWith([plan, question, asked, withdrawn], []), '"withdrawn"');
+  const withdrawnAgain = { ...withdrawn, seq: 6, sent_at_ms: 6000, departure: { ...withdrawn.departure, request_id: newerRequest.id } };
+  reported.page.pushLiveView(viewWith([...repeated, withdrawnAgain], []), '"withdrawn"');
   releaseAfterWithdraw();
   await reported.page.flush();
   assert.equal(reported.page.byId.get('team-list').querySelector('.team-role.is-leaving'), null);
@@ -6595,7 +6660,7 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   await late.page.flush();
   assert.ok(control(late.card, 'leave-withdraw:nora:#shipping'));
   const restart = { seq: 1, sender: 'eli', model: 'fixture', sent_at_ms: 9000, text: 'Starting #shipping again.' };
-  late.page.pushLiveView(viewWith([restart], []), '"late-recreated"');
+  late.page.pushLiveView(viewWith([restart], [], { generation: '12' }), '"late-recreated"');
   await late.page.flush();
   assert.equal(control(late.card, 'leave-withdraw:nora:#shipping'), null, 'a channel created again has no request');
   assert.ok(control(late.card, 'leave:nora:#shipping'));

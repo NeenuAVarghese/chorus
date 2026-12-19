@@ -656,6 +656,19 @@ func EncodeRequestDepartureError(encoder func(context.Context, http.ResponseWrit
 			w.Header().Set("goa-error", res.GoaErrorName())
 			w.WriteHeader(http.StatusConflict)
 			return enc.Encode(body)
+		case "channel_changed":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewRequestDepartureChannelChangedResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusConflict)
+			return enc.Encode(body)
 		default:
 			return encodeError(ctx, w, v)
 		}
@@ -958,6 +971,7 @@ func marshalViewDepartedToDepartedResponseBody(v *view.Departed) *DepartedRespon
 func marshalViewChannelToChannelResponseBody(v *view.Channel) *ChannelResponseBody {
 	res := &ChannelResponseBody{
 		Name:         v.Name,
+		Generation:   v.Generation,
 		Topic:        v.Topic,
 		HeadSeq:      v.HeadSeq,
 		Undecoded:    v.Undecoded,

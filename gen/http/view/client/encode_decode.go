@@ -879,6 +879,7 @@ func EncodeRequestDepartureRequest(encoder func(*http.Request) goahttp.Encoder) 
 // DecodeRequestDepartureResponse may return the following errors:
 //   - "invalid_viewer" (type *goa.ServiceError): http.StatusConflict
 //   - "agent_unavailable" (type *goa.ServiceError): http.StatusConflict
+//   - "channel_changed" (type *goa.ServiceError): http.StatusConflict
 //   - error: internal error
 func DecodeRequestDepartureResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
 	return func(resp *http.Response) (result any, decodeErr error) {
@@ -947,6 +948,20 @@ func DecodeRequestDepartureResponse(decoder func(*http.Response) goahttp.Decoder
 					return nil, goahttp.ErrValidationError("view", "request_departure", err)
 				}
 				return nil, NewRequestDepartureAgentUnavailable(&body)
+			case "channel_changed":
+				var (
+					body RequestDepartureChannelChangedResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+				}
+				err = ValidateRequestDepartureChannelChangedResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "request_departure", err)
+				}
+				return nil, NewRequestDepartureChannelChanged(&body)
 			default:
 				body, err := io.ReadAll(resp.Body)
 				if err != nil {
@@ -1372,6 +1387,7 @@ func unmarshalDepartedResponseBodyToViewDeparted(v *DepartedResponseBody) *view.
 func unmarshalChannelResponseBodyToViewChannel(v *ChannelResponseBody) *view.Channel {
 	res := &view.Channel{
 		Name:         *v.Name,
+		Generation:   v.Generation,
 		Topic:        v.Topic,
 		HeadSeq:      *v.HeadSeq,
 		Undecoded:    *v.Undecoded,

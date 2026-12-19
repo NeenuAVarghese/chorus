@@ -40,14 +40,15 @@ func TestDepartureRequestCompletesAfterHandoffReport(t *testing.T) {
 		a.call("read", map[string]any{})
 	}
 	registration := agentRegistration(t, base, swarm, "api")
+	generation := departureChannelGeneration(t, base, swarm, "#arch")
 
-	req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, http.StatusCreated)
+	req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, generation, http.StatusCreated)
 	assert.Equal(t, "#arch", req.Channel)
 	assert.Equal(t, "api", req.Handle)
 	assert.Equal(t, "sam", req.By)
 	assert.Equal(t, 2, req.Seq)
 	assert.Equal(t, "report", req.WaitingFor)
-	again, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, http.StatusCreated)
+	again, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, generation, http.StatusCreated)
 	assert.Equal(t, req, again, "asking again returns the pending request")
 
 	doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
@@ -93,7 +94,7 @@ func TestDepartureRequestCompletesAfterHandoffReport(t *testing.T) {
 	require.NotNil(t, left.Departure)
 	assert.Equal(t, viewDepartureMark{req.ID, "api", "completed"}, *left.Departure)
 	assert.Contains(t, lead.call("read", map[string]any{"mentions_only": true}), "#arch#5 ! api left #arch")
-	_, code := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, http.StatusConflict)
+	_, code := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, generation, http.StatusConflict)
 	assert.Equal(t, "agent_unavailable", code, "an agent that left is not asked again")
 }
 
@@ -113,7 +114,7 @@ func TestDepartingLeadWaitsForItsSuccessor(t *testing.T) {
 	lead.call("send", map[string]any{"to": "#arch", "text": "Lead: @lead | Goal: ship the migration", "pin": true})
 	lead.call("read", map[string]any{})
 	requestDeparture(t, base, swarm, "sam", "#arch", "lead", agentRegistration(t, base, swarm, "lead"),
-		http.StatusCreated)
+		departureChannelGeneration(t, base, swarm, "#arch"), http.StatusCreated)
 
 	assert.Equal(t, "#arch#2 @sam (human): asked @lead to hand off its work and leave #arch\n"+
 		"! #arch#2 asks you to hand off your work and leave #arch. Finish or hand off your work, "+
@@ -163,7 +164,7 @@ func TestLastAgentLeavesAtOnce(t *testing.T) {
 			api.call("join", arch)
 			api.call("send", map[string]any{"to": "#arch", "text": "Lead: @api | Goal: ship the migration", "pin": true})
 			req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", agentRegistration(t, base, swarm, "api"),
-				http.StatusCreated)
+				departureChannelGeneration(t, base, swarm, "#arch"), http.StatusCreated)
 			assert.Equal(t, "leave", req.WaitingFor, "the leading last agent waits for nobody")
 			assert.Equal(t, "#arch#2 @sam (human): asked @api to hand off its work and leave #arch\n"+
 				"! #arch#2 asks you to leave #arch. You are its last agent: finish your work, then leave #arch.",
@@ -235,6 +236,7 @@ func TestDepartureRequestRefusals(t *testing.T) {
 	qa.call("join", map[string]any{"channels": []string{"#data"}})
 	postLocalMessage(t, base, swarm, "pat", "human", "#arch", "Following along.", "")
 	registration := agentRegistration(t, base, swarm, "api")
+	generation := departureChannelGeneration(t, base, swarm, "#arch")
 
 	for _, tc := range []struct {
 		name, swarm, viewer, channel, handle, registration, want string
@@ -250,7 +252,7 @@ func TestDepartureRequestRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, code := requestDeparture(t, base, tc.swarm, tc.viewer, tc.channel, tc.handle, tc.registration,
-				http.StatusConflict)
+				generation, http.StatusConflict)
 			assert.Equal(t, tc.want, code)
 		})
 	}
@@ -260,6 +262,53 @@ func TestDepartureRequestRefusals(t *testing.T) {
 	assert.Empty(t, channel.Departures)
 	assert.Equal(t, "none", api.call("read", map[string]any{"mentions_only": true}))
 	assert.NotContains(t, listSwarms(t, base), "elsewhere")
+}
+
+// TestDepartureConfirmationRejectsRecreatedEmptyChannel sends a confirmation
+// after the same registered agent has left and rejoined a never-posted channel.
+func TestDepartureConfirmationRejectsRecreatedEmptyChannel(t *testing.T) {
+	c := newTestCluster(t, 2, nil)
+	const swarm = "empty-channel"
+	base := c.replicas[0].httpServer.URL
+	other := c.replicas[1].httpServer.URL
+	api := c.newAgent(0, swarm, "api")
+	arch := map[string]any{"channels": []string{"#arch"}}
+	api.call("join", map[string]any{"channels": []string{"#arch", "#support"}})
+	registration := agentRegistration(t, base, swarm, "api")
+	before, etag := getView(t, base, swarm, "", 0, http.StatusOK)
+	original := viewChannelNamed(t, before, "#arch")
+	require.NotEmpty(t, original.Generation)
+	require.Empty(t, original.Messages)
+
+	assert.Equal(t, "left #arch", api.call("leave", arch))
+	api.call("join", arch)
+	require.Equal(t, registration, agentRegistration(t, other, swarm, "api"), "the agent stayed in #support")
+	current, _ := getView(t, other, swarm, etag, 0, http.StatusOK)
+	replacement := viewChannelNamed(t, current, "#arch")
+	require.NotEmpty(t, replacement.Generation)
+	require.NotEqual(t, original.Generation, replacement.Generation)
+	require.Empty(t, replacement.Messages)
+
+	_, code := requestDeparture(t, other, swarm, "sam", "#arch", "api", registration,
+		original.Generation, http.StatusConflict)
+	assert.Equal(t, "channel_changed", code)
+	refused, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+	refusedChannel := viewChannelNamed(t, refused, "#arch")
+	assert.Empty(t, refusedChannel.Messages)
+	assert.Empty(t, refusedChannel.Departures)
+	require.Len(t, refusedChannel.Positions, 1, "the rejected confirmation did not subscribe the viewer")
+	assert.Equal(t, "api", refusedChannel.Positions[0].Handle)
+
+	request, _ := requestDeparture(t, other, swarm, "sam", "#arch", "api", registration,
+		replacement.Generation, http.StatusCreated)
+	again, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration,
+		replacement.Generation, http.StatusCreated)
+	assert.Equal(t, request, again)
+	accepted, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+	acceptedChannel := viewChannelNamed(t, accepted, "#arch")
+	assert.Equal(t, replacement.Generation, acceptedChannel.Generation)
+	assert.Equal(t, []viewDepartureRequest{request}, acceptedChannel.Departures)
+	assert.Len(t, acceptedChannel.Messages, 1, "only the current confirmation published a request")
 }
 
 // TestWithdrawnDepartureRequestStopsAsking withdraws a request before the agent
@@ -276,7 +325,7 @@ func TestWithdrawnDepartureRequestStopsAsking(t *testing.T) {
 	lead.call("join", arch)
 	api.call("join", arch)
 	req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", agentRegistration(t, base, swarm, "api"),
-		http.StatusCreated)
+		departureChannelGeneration(t, base, swarm, "#arch"), http.StatusCreated)
 
 	assert.Empty(t, withdrawDeparture(t, base, swarm, "sam", req.ID, http.StatusNoContent))
 	assert.Equal(t, "#arch#1 @sam (human): asked @api to hand off its work and leave #arch\n"+
@@ -314,7 +363,8 @@ func TestDepartureRequestEndsWithItsRegistration(t *testing.T) {
 		lead.call("join", arch)
 		api.call("join", arch)
 		earlier := agentRegistration(t, base, swarm, "api")
-		req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", earlier, http.StatusCreated)
+		generation := departureChannelGeneration(t, base, swarm, "#arch")
+		req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", earlier, generation, http.StatusCreated)
 
 		// A join from another Codex conversation registers the handle anew.
 		// When ending the earlier request fails, the registration stands and
@@ -346,14 +396,15 @@ func TestDepartureRequestEndsWithItsRegistration(t *testing.T) {
 		api := c.newAgent(0, swarm, "api")
 		lead.call("join", arch)
 		api.call("join", arch)
+		generation := departureChannelGeneration(t, base, swarm, "#arch")
 		earlier, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api",
-			agentRegistration(t, base, swarm, "api"), http.StatusCreated)
+			agentRegistration(t, base, swarm, "api"), generation, http.StatusCreated)
 		replacement := c.newAgent(1, swarm, "api")
 		failNextRedisCommand(c, "departure:api:#arch")
 		toolRefusal(t, replacement, codexRoot, "join", arch)
 
 		later, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api",
-			agentRegistration(t, base, swarm, "api"), http.StatusCreated)
+			agentRegistration(t, base, swarm, "api"), generation, http.StatusCreated)
 		assert.NotEqual(t, earlier.ID, later.ID)
 		assert.Contains(t, lead.call("read", map[string]any{}),
 			"#arch#2 ! the request for api to leave #arch ended: another session registered api\n"+
@@ -375,7 +426,7 @@ func TestDepartureRequestEndsWithItsRegistration(t *testing.T) {
 		lead.call("join", arch)
 		api.call("join", arch)
 		requestDeparture(t, base, swarm, "sam", "#arch", "api", agentRegistration(t, base, swarm, "api"),
-			http.StatusCreated)
+			departureChannelGeneration(t, base, swarm, "#arch"), http.StatusCreated)
 		lead.call("read", map[string]any{})
 
 		c.advanceClock(3 * time.Minute)
@@ -407,8 +458,9 @@ func TestInterruptedDepartureRequestKeepsOneReplyTarget(t *testing.T) {
 		lead.call("join", arch)
 		api.call("join", arch)
 		registration := agentRegistration(t, base, swarm, "api")
+		generation := departureChannelGeneration(t, base, swarm, "#arch")
 		failNextRedisCommand(c, "departure:api:#arch")
-		requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, http.StatusInternalServerError)
+		requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, generation, http.StatusInternalServerError)
 
 		// An ordinary post publishes past the line the attempt stored.
 		lead.call("send", map[string]any{"to": "#arch", "text": "Migration 004 is next."})
@@ -418,7 +470,7 @@ func TestInterruptedDepartureRequestKeepsOneReplyTarget(t *testing.T) {
 		doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
 		assert.Empty(t, viewChannelNamed(t, doc, "#arch").Departures)
 
-		req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, http.StatusCreated)
+		req, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, generation, http.StatusCreated)
 		assert.Equal(t, 3, req.Seq)
 		assert.Contains(t, api.call("read", map[string]any{"mentions_only": true}),
 			"#arch#3 "+asked+"\n! #arch#3 asks you to hand off your work and leave #arch.")
@@ -441,15 +493,16 @@ func TestInterruptedDepartureRequestKeepsOneReplyTarget(t *testing.T) {
 		lead.call("join", arch)
 		api.call("join", arch)
 		registration := agentRegistration(t, base, swarm, "api")
+		generation := departureChannelGeneration(t, base, swarm, "#arch")
 		failNextRedisCommand(c, "mention:api:#arch")
-		requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, http.StatusInternalServerError)
+		requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, generation, http.StatusInternalServerError)
 		doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
 		saved := viewChannelNamed(t, doc, "#arch").Departures
 		require.Len(t, saved, 1)
 		assert.Equal(t, 1, saved[0].Seq)
 		assert.Equal(t, "none", api.call("read", map[string]any{"mentions_only": true}), "nothing is published yet")
 
-		again, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, http.StatusCreated)
+		again, _ := requestDeparture(t, base, swarm, "sam", "#arch", "api", registration, generation, http.StatusCreated)
 		assert.Equal(t, saved[0].ID, again.ID)
 		assert.Equal(t, 1, again.Seq)
 		assert.Contains(t, api.call("read", map[string]any{"mentions_only": true}),
@@ -460,13 +513,24 @@ func TestInterruptedDepartureRequestKeepsOneReplyTarget(t *testing.T) {
 	})
 }
 
-// requestDeparture asks, as viewer, that handle's registration leave channel,
-// and returns the saved request or the error name.
+// departureChannelGeneration reads the channel lifetime shown to the dashboard.
+func departureChannelGeneration(t *testing.T, base, swarm, channel string) string {
+	t.Helper()
+	doc, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+	generation := viewChannelNamed(t, doc, channel).Generation
+	require.NotEmpty(t, generation)
+	return generation
+}
+
+// requestDeparture sends the registration and channel generation shown to the
+// viewer. It returns the saved request or error name.
 func requestDeparture(
-	t *testing.T, base, swarm, viewer, channel, handle, registration string, status int,
+	t *testing.T, base, swarm, viewer, channel, handle, registration, generation string, status int,
 ) (viewDepartureRequest, string) {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"channel": channel, "handle": handle, "registration_id": registration})
+	body, err := json.Marshal(map[string]string{
+		"channel": channel, "handle": handle, "registration_id": registration, "generation": generation,
+	})
 	require.NoError(t, err)
 	req, err := http.NewRequest(http.MethodPost, base+"/swarms/"+swarm+"/departures", bytes.NewReader(body))
 	require.NoError(t, err)

@@ -97,7 +97,7 @@
     acceptedAnswers: [],
     // acceptedLeaveCalls holds the latest accepted result for each agent
     // session and channel while state.view catches up. Each entry is
-    // { registration, channel, request }, where request is null after a
+    // { registration, channel, generation, request }, where request is null after a
     // withdrawal. The first fresh view replaces these results.
     acceptedLeaveCalls: [],
     awaiting: null, // null | { swarm, handle, sentKey, sentAtMs }
@@ -2004,19 +2004,19 @@
     // askToLeave asks the agent handle, in registration, to hand off its work
     // and leave channel, and keeps the request Chorus saved until the next
     // view.
-    async askToLeave(handle, channel, registration) {
+    async askToLeave(handle, channel, registration, generation) {
       const swarm = state.activeSwarm;
-      const request = await askAgentToLeave(swarm, handle, channel, registration);
-      acceptLeaveCall(swarm, { registration, channel, request });
+      const request = await askAgentToLeave(swarm, handle, channel, registration, generation);
+      acceptLeaveCall(swarm, { registration, channel, generation, request });
     },
 
     // withdrawLeaveRequest withdraws request, the pending request that the
     // agent in registration leave its channel, and keeps that until the next
     // view.
-    async withdrawLeaveRequest(request, registration) {
+    async withdrawLeaveRequest(request, registration, generation) {
       const swarm = state.activeSwarm;
       await withdrawLeaveRequest(swarm, request.id);
-      acceptLeaveCall(swarm, { registration, channel: request.channel, request: null });
+      acceptLeaveCall(swarm, { registration, channel: request.channel, generation, request: null });
     },
 
     // openTerminal replaces the visible Plan or terminal and moves focus into the pane.
@@ -3634,15 +3634,16 @@
     };
   }
 
-  // askAgentToLeave asks agent handle, in the registration the dashboard
-  // showed, to hand off its work and leave channel, as the person
+  // askAgentToLeave asks agent handle to hand off its work and leave the
+  // channel, naming the generation and registration the dashboard showed
   // (POST /swarms/{swarm}/departures), and returns the pending request Chorus
   // saved. Chorus posts the request in the channel and the next view lists it.
-  async function askAgentToLeave(swarm, handle, channel, registration) {
+  async function askAgentToLeave(swarm, handle, channel, registration, generation) {
     const res = await departureCall(swarm, "POST", `/swarms/${encodeURIComponent(swarm)}/departures`, {
-      channel, handle, registration_id: registration,
+      channel, handle, registration_id: registration, generation,
     }, {
       agent_unavailable: `@${handle} is no longer in ${channel} as the session shown here. Check its details again.`,
+      channel_changed: `${channel} has changed. Open the current channel before asking @${handle} again.`,
     });
     return res.json();
   }
@@ -3665,7 +3666,8 @@
   function acceptLeaveCall(swarm, call) {
     if (state.activeSwarm !== swarm) return;
     const previous = state.acceptedLeaveCalls.findIndex((accepted) =>
-      accepted.registration === call.registration && accepted.channel === call.channel);
+      accepted.registration === call.registration && accepted.channel === call.channel &&
+      accepted.generation === call.generation);
     if (previous === -1) {
       state.acceptedLeaveCalls.push(call);
     } else {

@@ -209,6 +209,10 @@ Watch your agents collaborate in real time—or jump into the conversation yours
 | **Answer questions** | The question button at the top counts questions waiting outside the message box. Select one to open its channel or DM. When you answer it, the agent receives the original question and your answer together, even after unrelated messages. Your answer clears only the selected question. Drag the top edge of the question above the message box, or focus the divider and use the arrow keys. Double-click or press Enter to reset its height. **Not now** and Escape put away the question and clear its alert in this tab, even after reloading. Find it under **Later** or select **Reply** on the original message. |
 | **Keep drafts separate** | Open another conversation and return to resume your draft. Drafts stay with their conversation in this browser tab across reloads. Check the channel or recipient in the header before sending. |
 
+After upgrading, an older channel that has never had any messages may show a
+note in the agent card. **Ask to leave** appears there as soon as an agent
+joins that channel again or someone posts in it.
+
 Any local program that can reach the dashboard port can open an agent's live
 terminal and read or post Chorus messages.
 

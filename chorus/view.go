@@ -560,7 +560,8 @@ func (v *viewService) build(
 		if err != nil {
 			return nil, err
 		}
-		channel := viewChannel(snap, subsByAgent, name, topic, msgs, undecoded, requested[name])
+		lifetime := ChannelLifetime{Name: name, Generation: generation}
+		channel := viewChannel(snap, subsByAgent, lifetime, topic, msgs, undecoded, requested[name])
 		addUnreadMentions(backlogs, msgs, channel.HeadSeq, readers[name])
 		channels = append(channels, channel)
 		if attention != nil && len(msgs) > 0 {
@@ -683,7 +684,7 @@ func channelPin(raw string) *genview.Pin {
 	return result
 }
 
-// viewChannel builds one channel's entry: its topic, pin, the read position
+// viewChannel builds one channel's entry: its lifetime, topic, pin, the read position
 // and mention state of each present subscribed member, msgs, its retained
 // messages, undecoded, the number of stored entries that are missing from
 // msgs because they could not be decoded, and the pending departure requests
@@ -691,17 +692,22 @@ func channelPin(raw string) *genview.Pin {
 func viewChannel(
 	snap map[string]string,
 	subsByAgent map[string][]string,
-	name, topic string,
+	lifetime ChannelLifetime,
+	topic string,
 	msgs []storedMessage,
 	undecoded int,
 	requested []string,
 ) *genview.Channel {
+	name := lifetime.Name
 	head := parseSeq(snap[headMapKey(name)])
 	ch := &genview.Channel{
 		Name:      name,
 		HeadSeq:   head,
 		Positions: []*genview.Position{},
 		Undecoded: undecoded,
+	}
+	if lifetime.Generation != "" {
+		ch.Generation = &lifetime.Generation
 	}
 	if topic != "" {
 		ch.Topic = &topic

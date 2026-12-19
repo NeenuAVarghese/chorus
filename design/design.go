@@ -531,6 +531,9 @@ var Channel = Type("Channel", func() {
 	Attribute("name", String, "Channel name including '#'.", func() {
 		Example("#arch")
 	})
+	Attribute("generation", String, "Identity of this channel's stream, even before its first message. Absent if its stream has not been opened.", func() {
+		Pattern(`^[1-9][0-9]*$`)
+	})
 	Attribute("topic", String, "Channel topic. Absent when none was set.", func() {
 		Example("Schema and API contract decisions")
 	})
@@ -770,7 +773,7 @@ var _ = Service("view", func() {
 	})
 
 	Method("request_departure", func() {
-		Description("Ask one agent to finish its work in one channel and leave it, as the named person. The person is registered and subscribed to the channel as when they post. Chorus saves the request for the agent's current registration and appends a line to the channel that asks the agent, waking it. The agent's leave of that channel then needs its handoff report and, if it leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same registration returns the pending request.")
+		Description("Ask one agent to finish its work in the channel shown and leave it, as the named person. Chorus checks that the channel and agent registration match the confirmation before subscribing the person, saving the request, and publishing the line that wakes the agent. Leaving then needs a handoff report and, if the agent leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same channel and registration returns the pending request.")
 		Payload(func() {
 			Attribute("swarm", String, "Swarm containing the agent and channel.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -783,6 +786,9 @@ var _ = Service("view", func() {
 				Pattern(`^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 				Example("#docs")
 			})
+			Attribute("generation", String, "Generation of the channel shown in the confirmation.", func() {
+				Pattern(`^[1-9][0-9]*$`)
+			})
 			Attribute("handle", String, "Agent asked to leave.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 				Example("api")
@@ -791,17 +797,19 @@ var _ = Service("view", func() {
 				MinLength(1)
 				Example("8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01")
 			})
-			Required("swarm", "viewer", "channel", "handle", "registration_id")
+			Required("swarm", "viewer", "channel", "generation", "handle", "registration_id")
 		})
 		Result(DepartureRequest)
 		Error("invalid_viewer", ErrorResult, "The viewer handle is reserved or belongs to an active agent or local service.")
 		Error("agent_unavailable", ErrorResult, "The handle is not a present agent subscribed to the channel, or its registration is no longer the one named.")
+		Error("channel_changed", ErrorResult, "The confirmed channel was replaced. Open the current channel before asking the agent again.")
 		HTTP(func() {
 			POST("/swarms/{swarm}/departures")
 			Header("viewer:Chorus-Viewer")
 			Response(StatusCreated)
 			Response("invalid_viewer", StatusConflict)
 			Response("agent_unavailable", StatusConflict)
+			Response("channel_changed", StatusConflict)
 		})
 	})
 

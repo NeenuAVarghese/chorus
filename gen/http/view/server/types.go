@@ -63,6 +63,8 @@ type PostMessageRequestBody struct {
 type RequestDepartureRequestBody struct {
 	// Channel the agent is asked to leave, including '#'.
 	Channel *string `form:"channel,omitempty" json:"channel,omitempty" xml:"channel,omitempty"`
+	// Generation of the channel shown in the confirmation.
+	Generation *string `form:"generation,omitempty" json:"generation,omitempty" xml:"generation,omitempty"`
 	// Agent asked to leave.
 	Handle *string `form:"handle,omitempty" json:"handle,omitempty" xml:"handle,omitempty"`
 	// The agent's registration ID as the dashboard showed it.
@@ -416,6 +418,25 @@ type RequestDepartureAgentUnavailableResponseBody struct {
 	Fault bool `form:"fault" json:"fault" xml:"fault"`
 }
 
+// RequestDepartureChannelChangedResponseBody is the type of the "view" service
+// "request_departure" endpoint HTTP response body for the "channel_changed"
+// error.
+type RequestDepartureChannelChangedResponseBody struct {
+	// Name is the name of this class of errors.
+	Name string `form:"name" json:"name" xml:"name"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message string `form:"message" json:"message" xml:"message"`
+	// Is the error temporary?
+	Temporary bool `form:"temporary" json:"temporary" xml:"temporary"`
+	// Is the error a timeout?
+	Timeout bool `form:"timeout" json:"timeout" xml:"timeout"`
+	// Is the error a server-side fault?
+	Fault bool `form:"fault" json:"fault" xml:"fault"`
+}
+
 // WithdrawDepartureInvalidViewerResponseBody is the type of the "view" service
 // "withdraw_departure" endpoint HTTP response body for the "invalid_viewer"
 // error.
@@ -587,6 +608,9 @@ type DepartedResponseBody struct {
 type ChannelResponseBody struct {
 	// Channel name including '#'.
 	Name string `form:"name" json:"name" xml:"name"`
+	// Identity of this channel's stream, even before its first message. Absent if
+	// its stream has not been opened.
+	Generation *string `form:"generation,omitempty" json:"generation,omitempty" xml:"generation,omitempty"`
 	// Channel topic. Absent when none was set.
 	Topic *string `form:"topic,omitempty" json:"topic,omitempty" xml:"topic,omitempty"`
 	// Active pinned message. Absent when the channel has no pin.
@@ -1360,6 +1384,20 @@ func NewRequestDepartureAgentUnavailableResponseBody(res *goa.ServiceError) *Req
 	return body
 }
 
+// NewRequestDepartureChannelChangedResponseBody builds the HTTP response body
+// from the result of the "request_departure" endpoint of the "view" service.
+func NewRequestDepartureChannelChangedResponseBody(res *goa.ServiceError) *RequestDepartureChannelChangedResponseBody {
+	body := &RequestDepartureChannelChangedResponseBody{
+		Name:      res.Name,
+		ID:        res.ID,
+		Message:   res.Message,
+		Temporary: res.Temporary,
+		Timeout:   res.Timeout,
+		Fault:     res.Fault,
+	}
+	return body
+}
+
 // NewWithdrawDepartureInvalidViewerResponseBody builds the HTTP response body
 // from the result of the "withdraw_departure" endpoint of the "view" service.
 func NewWithdrawDepartureInvalidViewerResponseBody(res *goa.ServiceError) *WithdrawDepartureInvalidViewerResponseBody {
@@ -1507,6 +1545,7 @@ func NewPostMessagePayload(body *PostMessageRequestBody, swarm string) *view.Pos
 func NewRequestDeparturePayload(body *RequestDepartureRequestBody, swarm string, viewer string) *view.RequestDeparturePayload {
 	v := &view.RequestDeparturePayload{
 		Channel:        *body.Channel,
+		Generation:     *body.Generation,
 		Handle:         *body.Handle,
 		RegistrationID: *body.RegistrationID,
 	}
@@ -1658,6 +1697,9 @@ func ValidateRequestDepartureRequestBody(body *RequestDepartureRequestBody) (err
 	if body.Channel == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("channel", "body"))
 	}
+	if body.Generation == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("generation", "body"))
+	}
 	if body.Handle == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("handle", "body"))
 	}
@@ -1666,6 +1708,9 @@ func ValidateRequestDepartureRequestBody(body *RequestDepartureRequestBody) (err
 	}
 	if body.Channel != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", *body.Generation, "^[1-9][0-9]*$"))
 	}
 	if body.Handle != nil {
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", *body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))

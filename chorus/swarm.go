@@ -866,14 +866,20 @@ func (s *swarmHandle) mentionReaders(
 }
 
 // subscribePoster gives a local sender its first subscription to a channel.
-// Existing subscriptions keep their read positions.
+// Existing subscriptions keep their read positions. The caller holds the
+// channel lease when a post may create the channel.
 func (s *swarmHandle) subscribePoster(ctx context.Context, sender, channel string) error {
 	subs, _ := s.state.GetValues(subMapKey(sender))
 	if slices.Contains(subs, channel) {
 		return nil
 	}
-	if _, err := s.state.SetIfNotExists(ctx, channelMapKey(channel), ""); err != nil {
-		return fmt.Errorf("register channel %s: %w", channel, err)
+	if _, exists := s.state.Get(channelMapKey(channel)); !exists {
+		if _, err := s.openChannelGeneration(ctx, channel); err != nil {
+			return err
+		}
+		if _, err := s.state.SetIfNotExists(ctx, channelMapKey(channel), ""); err != nil {
+			return fmt.Errorf("register channel %s: %w", channel, err)
+		}
 	}
 	if _, err := s.state.AppendUniqueValues(ctx, subMapKey(sender), channel); err != nil {
 		return fmt.Errorf("subscribe %q to %s: %w", sender, channel, err)
@@ -994,6 +1000,13 @@ func (s *swarmHandle) joinChannel(
 	}
 	if initial != nil && generation != initial.Generation {
 		return joinedChannel{}, initialChannelClosed(channel)
+	}
+	if generation == "" {
+		// A channel has a lifetime before its first post. On rejoin this
+		// also initializes channels created before the stream was required.
+		if _, err := s.openChannelGeneration(ctx, channel); err != nil {
+			return joinedChannel{}, err
+		}
 	}
 	snap := s.state.Map()
 	lines, headSeq, undecoded := formatTailLines(
