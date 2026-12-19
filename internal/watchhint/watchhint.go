@@ -1,25 +1,25 @@
 // Package watchhint tells Chorus callers how to listen for unread messages.
 package watchhint
 
+const (
+	// KeepWatching tells a reader to keep its watch without guessing its options.
+	KeepWatching = "Keep one watch running. Restart it if needed. " + watchDuty
+
+	// watchDuty describes what to do while a watch is running and after a signal.
+	watchDuty = "While on team duty, work on ready tasks or wait on that watch. When it signals, call `read` and repeat."
+)
+
 // Instruction tells the agent how to run its plain watch and respond to a
-// signal. The command includes any options to retain. A client that does not
-// start a new turn when the watch exits must stay in its current turn while
-// the agent is on team duty or expects a reply, review, approval, or handoff.
+// signal. The command includes any options to retain.
 func Instruction(command string) string {
-	return "Run `" + command + "` as a background command, exactly as written, without " +
-		"a wrapper, `nohup`, `&`, script or loop. Keep one watcher and do ready work while it runs. If your client " +
-		"doesn't start a new turn when the watch exits and you're on team duty or expecting a reply, " +
-		"review, approval, or handoff, keep the turn open and use bounded waits on that same command " +
-		"when nothing else is ready. " +
-		"On a signal, call `read`, rearm the watch, then act. End a one-off turn when its work is done and nothing is pending."
+	return "Keep one watch running. Run `" + command +
+		"` as a background command if you need to start or restart the watch. " + watchDuty
 }
 
 // CodexIdle gives an opted-in local Codex thread its end-of-turn command.
 // Automatic wake remains the person's choice, and plain watch can still signal
 // within the running turn.
 func CodexIdle(agent string) string {
-	return "If the person still wants automatic wake, run `chorus watch -codex " + agent +
-		"` as a background command before ending this turn. When a Chorus notification starts a turn, call `read`. " +
-		"If automatic wake is off or you are waiting in this turn, run `chorus watch " + agent +
-		"` and call `read` when it signals."
+	return "Keep one watch running. For the opted-in Codex idle handoff, use `chorus watch -codex " + agent +
+		"` as a background command. For ordinary listening, use `chorus watch " + agent + "`. " + watchDuty
 }

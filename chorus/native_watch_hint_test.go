@@ -8,6 +8,7 @@ import (
 	"time"
 
 	genwatch "github.com/goadesign/chorus/gen/watch"
+	"github.com/goadesign/chorus/internal/watchhint"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,10 +26,8 @@ func TestNativeWatchHint(t *testing.T) {
 	lead.call("join", join)
 	joined := codexCall(t, agent, codexRoot, "join", join, false)
 	assert.Contains(t, joined, plain)
-	assert.Contains(t, joined, "on team duty or expecting a reply, review, approval, or handoff")
-	assert.Contains(t, joined, "keep the turn open")
-	assert.Contains(t, joined, "bounded waits on that same command")
-	assert.Contains(t, joined, "End a one-off turn when its work is done and nothing is pending.")
+	assert.Contains(t, joined, "While on team duty, work on ready tasks or wait on that watch.")
+	assert.NotContains(t, joined, "turn")
 	assert.NotContains(t, joined, native)
 
 	client := nativeWatchClient(t, c.replicas[0].httpServer)
@@ -42,10 +41,10 @@ func TestNativeWatchHint(t *testing.T) {
 	read := codexCall(t, agent, codexRoot, "read", nil, false)
 	assert.Contains(t, read, "Read this after the cue.")
 	assert.Equal(t, 1, strings.Count(read, native))
-	assert.Contains(t, read, "before ending this turn")
-	assert.Contains(t, read, "If automatic wake is off")
+	assert.Contains(t, read, "For the opted-in Codex idle handoff")
+	assert.Contains(t, read, "While on team duty, work on ready tasks or wait on that watch.")
 	assert.Contains(t, read, plain)
-	assert.NotContains(t, read, "keep the turn open")
+	assert.NotContains(t, read, "turn")
 	assert.Contains(t, codexCall(t, agent, codexRoot, "join", join, false), native)
 	sent := codexCall(t, agent, codexRoot, "send", map[string]any{
 		"to": channel, "text": "I read the task.",
@@ -69,13 +68,14 @@ func TestNativeWatchHint(t *testing.T) {
 		return c.rdb.Exists(t.Context(), key).Val() == 1
 	}, time.Second, 10*time.Millisecond)
 	active := codexCall(t, agent, codexRoot, "read", nil, false)
-	assert.Equal(t, "none", active)
+	assert.Equal(t, "none\n! watch: "+watchhint.KeepWatching, active,
+		"a read under an active plain wait ends with the keep-current-watcher reminder, never the idle opt-in")
 	cancel()
 	<-waited
 	require.Eventually(t, func() bool {
 		return c.rdb.Exists(t.Context(), key).Val() == 0
 	}, time.Second, 10*time.Millisecond)
-	assert.Contains(t, codexCall(t, agent, codexRoot, "read", nil, false), "If automatic wake is off")
+	assert.Contains(t, codexCall(t, agent, codexRoot, "read", nil, false), native)
 
 	// Releasing the handle ends the opt-in even if the same thread joins again.
 	assert.NotContains(t, codexCall(t, agent, codexRoot, "leave", join, false), native)
