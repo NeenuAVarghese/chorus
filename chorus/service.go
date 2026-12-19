@@ -194,6 +194,7 @@ func NewHTTPHandler(svc *Service, origins ...string) http.Handler {
 		nil,
 	)
 	watchSrv.Collect = terminalRequest(watchSrv.Collect)
+	watchSrv.ClaimWake = localDashboardPeer(terminalRequest(watchSrv.ClaimWake))
 	watchSrv.Use(watchOriginPolicy(origins))
 	genwatchsrv.Mount(mux, watchSrv)
 	viewSrv := genviewsrv.New(

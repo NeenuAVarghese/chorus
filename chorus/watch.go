@@ -23,8 +23,8 @@ type watchService struct {
 	svc *Service
 }
 
-// watchAnnouncement is the latest position a CLI watcher printed, or the
-// baseline that starts it after join. A baseline has no signal time.
+// watchAnnouncement is the latest position a CLI watcher printed or offered
+// to Codex, or the baseline after join. Only a printed signal has a signal time.
 type watchAnnouncement struct {
 	sequence     int
 	signalledAt  time.Time
@@ -234,7 +234,9 @@ func (s *swarmHandle) confirmWatchPosition(
 	read := parseSeq(cursor)
 	current := max(read, announcement.sequence)
 	head, _ := s.state.Get(headMapKey(position.Target))
-	if current < position.After || position.Through > parseSeq(head) || current >= position.Through {
+	if current < position.After || position.Through > parseSeq(head) ||
+		read >= position.Through || announcement.sequence > position.Through ||
+		(announcement.sequence == position.Through && !announcement.signalledAt.IsZero()) {
 		return nil
 	}
 
@@ -257,8 +259,8 @@ func (s *swarmHandle) confirmWatchPosition(
 	return nil
 }
 
-// parseWatchAnnouncement reads either a join's bare sequence or a signal's
-// sequence, Unix time, and read position from one stored value.
+// parseWatchAnnouncement reads a join or offer's bare sequence or a printed
+// signal's sequence, Unix time and read position.
 func parseWatchAnnouncement(raw string) watchAnnouncement {
 	sequence, rest, found := strings.Cut(raw, ":")
 	result := watchAnnouncement{sequence: parseSeq(sequence)}
