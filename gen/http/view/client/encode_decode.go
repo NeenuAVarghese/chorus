@@ -23,6 +23,416 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
+// BuildHerdrTeamsRequest instantiates a HTTP request object with method and
+// path set to call the "view" service "herdr_teams" endpoint
+func (c *Client) BuildHerdrTeamsRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		swarm   string
+		channel string
+	)
+	{
+		p, ok := v.(*view.HerdrTeamsPayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("view", "herdr_teams", "*view.HerdrTeamsPayload", v)
+		}
+		swarm = p.Swarm
+		channel = p.Channel
+	}
+
+	rawPath := fmt.Sprintf("/swarms/%v/channels/%v/herdr-teams", url.PathEscape(fmt.Sprint(swarm)), url.PathEscape(fmt.Sprint(channel)))
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: HerdrTeamsViewPath(swarm, channel), RawPath: rawPath}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+		u.RawPath = (&url.URL{Path: prefix}).EscapedPath() + u.RawPath
+	}
+	req, err := http.NewRequest("GET", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("view", "herdr_teams", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeHerdrTeamsRequest returns an encoder for requests sent to the view
+// herdr_teams server.
+func EncodeHerdrTeamsRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*view.HerdrTeamsPayload)
+		if !ok {
+			return goahttp.ErrInvalidType("view", "herdr_teams", "*view.HerdrTeamsPayload", v)
+		}
+		values := req.URL.Query()
+		if p.Generation != nil {
+			values.Add("generation", *p.Generation)
+		}
+		req.URL.RawQuery = values.Encode()
+		return nil
+	}
+}
+
+// DecodeHerdrTeamsResponse returns a decoder for responses returned by the
+// view herdr_teams endpoint. restoreBody controls whether the response body
+// should be restored after having been read.
+// DecodeHerdrTeamsResponse may return the following errors:
+//   - "not_found" (type *goa.ServiceError): http.StatusNotFound
+//   - "conflict" (type *goa.ServiceError): http.StatusConflict
+//   - "unavailable" (type *goa.ServiceError): http.StatusServiceUnavailable
+//   - error: internal error
+func DecodeHerdrTeamsResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("view", "herdr_teams", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("view", "herdr_teams", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusOK:
+			var (
+				body HerdrTeamsResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "herdr_teams", err)
+			}
+			err = ValidateHerdrTeamsResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "herdr_teams", err)
+			}
+			res := NewHerdrTeamsResultOK(&body)
+			return res, nil
+		case http.StatusNotFound:
+			var (
+				body HerdrTeamsNotFoundResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "herdr_teams", err)
+			}
+			err = ValidateHerdrTeamsNotFoundResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "herdr_teams", err)
+			}
+			return nil, NewHerdrTeamsNotFound(&body)
+		case http.StatusConflict:
+			var (
+				body HerdrTeamsConflictResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "herdr_teams", err)
+			}
+			err = ValidateHerdrTeamsConflictResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "herdr_teams", err)
+			}
+			return nil, NewHerdrTeamsConflict(&body)
+		case http.StatusServiceUnavailable:
+			var (
+				body HerdrTeamsUnavailableResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "herdr_teams", err)
+			}
+			err = ValidateHerdrTeamsUnavailableResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "herdr_teams", err)
+			}
+			return nil, NewHerdrTeamsUnavailable(&body)
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "herdr_teams", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("view", "herdr_teams", resp.StatusCode, string(body))
+		}
+	}
+}
+
+// BuildOpenAgentChooserRequest instantiates a HTTP request object with method
+// and path set to call the "view" service "open_agent_chooser" endpoint
+func (c *Client) BuildOpenAgentChooserRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		swarm   string
+		channel string
+	)
+	{
+		p, ok := v.(*view.OpenAgentChooserPayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("view", "open_agent_chooser", "*view.OpenAgentChooserPayload", v)
+		}
+		swarm = p.Swarm
+		channel = p.Channel
+	}
+
+	rawPath := fmt.Sprintf("/swarms/%v/channels/%v/agent-chooser", url.PathEscape(fmt.Sprint(swarm)), url.PathEscape(fmt.Sprint(channel)))
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: OpenAgentChooserViewPath(swarm, channel), RawPath: rawPath}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+		u.RawPath = (&url.URL{Path: prefix}).EscapedPath() + u.RawPath
+	}
+	req, err := http.NewRequest("POST", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("view", "open_agent_chooser", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeOpenAgentChooserRequest returns an encoder for requests sent to the
+// view open_agent_chooser server.
+func EncodeOpenAgentChooserRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*view.OpenAgentChooserPayload)
+		if !ok {
+			return goahttp.ErrInvalidType("view", "open_agent_chooser", "*view.OpenAgentChooserPayload", v)
+		}
+		body := NewOpenAgentChooserRequestBody(p)
+		if err := encoder(req).Encode(&body); err != nil {
+			return goahttp.ErrEncodingError("view", "open_agent_chooser", err)
+		}
+		return nil
+	}
+}
+
+// DecodeOpenAgentChooserResponse returns a decoder for responses returned by
+// the view open_agent_chooser endpoint. restoreBody controls whether the
+// response body should be restored after having been read.
+// DecodeOpenAgentChooserResponse may return the following errors:
+//   - "not_found" (type *goa.ServiceError): http.StatusNotFound
+//   - "conflict" (type *goa.ServiceError): http.StatusConflict
+//   - "unavailable" (type *goa.ServiceError): http.StatusServiceUnavailable
+//   - error: internal error
+func DecodeOpenAgentChooserResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("view", "open_agent_chooser", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("view", "open_agent_chooser", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusNoContent:
+			return nil, nil
+		case http.StatusNotFound:
+			var (
+				body OpenAgentChooserNotFoundResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "open_agent_chooser", err)
+			}
+			err = ValidateOpenAgentChooserNotFoundResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "open_agent_chooser", err)
+			}
+			return nil, NewOpenAgentChooserNotFound(&body)
+		case http.StatusConflict:
+			var (
+				body OpenAgentChooserConflictResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "open_agent_chooser", err)
+			}
+			err = ValidateOpenAgentChooserConflictResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "open_agent_chooser", err)
+			}
+			return nil, NewOpenAgentChooserConflict(&body)
+		case http.StatusServiceUnavailable:
+			var (
+				body OpenAgentChooserUnavailableResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "open_agent_chooser", err)
+			}
+			err = ValidateOpenAgentChooserUnavailableResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "open_agent_chooser", err)
+			}
+			return nil, NewOpenAgentChooserUnavailable(&body)
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "open_agent_chooser", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("view", "open_agent_chooser", resp.StatusCode, string(body))
+		}
+	}
+}
+
+// BuildPrepareAgentJoinRequest instantiates a HTTP request object with method
+// and path set to call the "view" service "prepare_agent_join" endpoint
+func (c *Client) BuildPrepareAgentJoinRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		swarm   string
+		channel string
+	)
+	{
+		p, ok := v.(*view.PrepareAgentJoinPayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("view", "prepare_agent_join", "*view.PrepareAgentJoinPayload", v)
+		}
+		swarm = p.Swarm
+		channel = p.Channel
+	}
+
+	rawPath := fmt.Sprintf("/swarms/%v/channels/%v/prepare-agent-join", url.PathEscape(fmt.Sprint(swarm)), url.PathEscape(fmt.Sprint(channel)))
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: PrepareAgentJoinViewPath(swarm, channel), RawPath: rawPath}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+		u.RawPath = (&url.URL{Path: prefix}).EscapedPath() + u.RawPath
+	}
+	req, err := http.NewRequest("POST", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("view", "prepare_agent_join", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodePrepareAgentJoinRequest returns an encoder for requests sent to the
+// view prepare_agent_join server.
+func EncodePrepareAgentJoinRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*view.PrepareAgentJoinPayload)
+		if !ok {
+			return goahttp.ErrInvalidType("view", "prepare_agent_join", "*view.PrepareAgentJoinPayload", v)
+		}
+		body := NewPrepareAgentJoinRequestBody(p)
+		if err := encoder(req).Encode(&body); err != nil {
+			return goahttp.ErrEncodingError("view", "prepare_agent_join", err)
+		}
+		return nil
+	}
+}
+
+// DecodePrepareAgentJoinResponse returns a decoder for responses returned by
+// the view prepare_agent_join endpoint. restoreBody controls whether the
+// response body should be restored after having been read.
+// DecodePrepareAgentJoinResponse may return the following errors:
+//   - "not_found" (type *goa.ServiceError): http.StatusNotFound
+//   - "conflict" (type *goa.ServiceError): http.StatusConflict
+//   - "unavailable" (type *goa.ServiceError): http.StatusServiceUnavailable
+//   - error: internal error
+func DecodePrepareAgentJoinResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("view", "prepare_agent_join", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("view", "prepare_agent_join", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusNoContent:
+			return nil, nil
+		case http.StatusNotFound:
+			var (
+				body PrepareAgentJoinNotFoundResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "prepare_agent_join", err)
+			}
+			err = ValidatePrepareAgentJoinNotFoundResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "prepare_agent_join", err)
+			}
+			return nil, NewPrepareAgentJoinNotFound(&body)
+		case http.StatusConflict:
+			var (
+				body PrepareAgentJoinConflictResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "prepare_agent_join", err)
+			}
+			err = ValidatePrepareAgentJoinConflictResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "prepare_agent_join", err)
+			}
+			return nil, NewPrepareAgentJoinConflict(&body)
+		case http.StatusServiceUnavailable:
+			var (
+				body PrepareAgentJoinUnavailableResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "prepare_agent_join", err)
+			}
+			err = ValidatePrepareAgentJoinUnavailableResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "prepare_agent_join", err)
+			}
+			return nil, NewPrepareAgentJoinUnavailable(&body)
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "prepare_agent_join", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("view", "prepare_agent_join", resp.StatusCode, string(body))
+		}
+	}
+}
+
 // BuildSwarmsRequest instantiates a HTTP request object with method and path
 // set to call the "view" service "swarms" endpoint
 func (c *Client) BuildSwarmsRequest(ctx context.Context, v any) (*http.Request, error) {
@@ -321,6 +731,7 @@ func EncodePostMessageRequest(encoder func(*http.Request) goahttp.Encoder) func(
 // should be restored after having been read.
 // DecodePostMessageResponse may return the following errors:
 //   - "invalid_target" (type *goa.ServiceError): http.StatusBadRequest
+//   - "invalid_reply" (type *goa.ServiceError): http.StatusUnprocessableEntity
 //   - "handle_in_use" (type *goa.ServiceError): http.StatusConflict
 //   - error: internal error
 func DecodePostMessageResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
@@ -373,6 +784,20 @@ func DecodePostMessageResponse(decoder func(*http.Response) goahttp.Decoder, res
 				return nil, goahttp.ErrValidationError("view", "post_message", err)
 			}
 			return nil, NewPostMessageInvalidTarget(&body)
+		case http.StatusUnprocessableEntity:
+			var (
+				body PostMessageInvalidReplyResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "post_message", err)
+			}
+			err = ValidatePostMessageInvalidReplyResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "post_message", err)
+			}
+			return nil, NewPostMessageInvalidReply(&body)
 		case http.StatusConflict:
 			var (
 				body PostMessageHandleInUseResponseBody
@@ -393,6 +818,290 @@ func DecodePostMessageResponse(decoder func(*http.Response) goahttp.Decoder, res
 				return nil, goahttp.ErrDecodingError("view", "post_message", err)
 			}
 			return nil, goahttp.ErrInvalidResponse("view", "post_message", resp.StatusCode, string(body))
+		}
+	}
+}
+
+// BuildRequestDepartureRequest instantiates a HTTP request object with method
+// and path set to call the "view" service "request_departure" endpoint
+func (c *Client) BuildRequestDepartureRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		swarm string
+	)
+	{
+		p, ok := v.(*view.RequestDeparturePayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("view", "request_departure", "*view.RequestDeparturePayload", v)
+		}
+		swarm = p.Swarm
+	}
+
+	rawPath := fmt.Sprintf("/swarms/%v/departures", url.PathEscape(fmt.Sprint(swarm)))
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: RequestDepartureViewPath(swarm), RawPath: rawPath}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+		u.RawPath = (&url.URL{Path: prefix}).EscapedPath() + u.RawPath
+	}
+	req, err := http.NewRequest("POST", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("view", "request_departure", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeRequestDepartureRequest returns an encoder for requests sent to the
+// view request_departure server.
+func EncodeRequestDepartureRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*view.RequestDeparturePayload)
+		if !ok {
+			return goahttp.ErrInvalidType("view", "request_departure", "*view.RequestDeparturePayload", v)
+		}
+		{
+			head := p.Viewer
+			req.Header.Set("Chorus-Viewer", head)
+		}
+		body := NewRequestDepartureRequestBody(p)
+		if err := encoder(req).Encode(&body); err != nil {
+			return goahttp.ErrEncodingError("view", "request_departure", err)
+		}
+		return nil
+	}
+}
+
+// DecodeRequestDepartureResponse returns a decoder for responses returned by
+// the view request_departure endpoint. restoreBody controls whether the
+// response body should be restored after having been read.
+// DecodeRequestDepartureResponse may return the following errors:
+//   - "invalid_viewer" (type *goa.ServiceError): http.StatusConflict
+//   - "agent_unavailable" (type *goa.ServiceError): http.StatusConflict
+//   - "channel_changed" (type *goa.ServiceError): http.StatusConflict
+//   - error: internal error
+func DecodeRequestDepartureResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("view", "request_departure", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusCreated:
+			var (
+				body RequestDepartureResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+			}
+			err = ValidateRequestDepartureResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "request_departure", err)
+			}
+			res := NewRequestDepartureDepartureRequestCreated(&body)
+			return res, nil
+		case http.StatusConflict:
+			en := resp.Header.Get("goa-error")
+			switch en {
+			case "invalid_viewer":
+				var (
+					body RequestDepartureInvalidViewerResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+				}
+				err = ValidateRequestDepartureInvalidViewerResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "request_departure", err)
+				}
+				return nil, NewRequestDepartureInvalidViewer(&body)
+			case "agent_unavailable":
+				var (
+					body RequestDepartureAgentUnavailableResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+				}
+				err = ValidateRequestDepartureAgentUnavailableResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "request_departure", err)
+				}
+				return nil, NewRequestDepartureAgentUnavailable(&body)
+			case "channel_changed":
+				var (
+					body RequestDepartureChannelChangedResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+				}
+				err = ValidateRequestDepartureChannelChangedResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "request_departure", err)
+				}
+				return nil, NewRequestDepartureChannelChanged(&body)
+			default:
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+				}
+				return nil, goahttp.ErrInvalidResponse("view", "request_departure", resp.StatusCode, string(body))
+			}
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("view", "request_departure", resp.StatusCode, string(body))
+		}
+	}
+}
+
+// BuildWithdrawDepartureRequest instantiates a HTTP request object with method
+// and path set to call the "view" service "withdraw_departure" endpoint
+func (c *Client) BuildWithdrawDepartureRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		swarm string
+		id    string
+	)
+	{
+		p, ok := v.(*view.WithdrawDeparturePayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("view", "withdraw_departure", "*view.WithdrawDeparturePayload", v)
+		}
+		swarm = p.Swarm
+		id = p.ID
+	}
+
+	rawPath := fmt.Sprintf("/swarms/%v/departures/%v", url.PathEscape(fmt.Sprint(swarm)), url.PathEscape(fmt.Sprint(id)))
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: WithdrawDepartureViewPath(swarm, id), RawPath: rawPath}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+		u.RawPath = (&url.URL{Path: prefix}).EscapedPath() + u.RawPath
+	}
+	req, err := http.NewRequest("DELETE", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("view", "withdraw_departure", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeWithdrawDepartureRequest returns an encoder for requests sent to the
+// view withdraw_departure server.
+func EncodeWithdrawDepartureRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*view.WithdrawDeparturePayload)
+		if !ok {
+			return goahttp.ErrInvalidType("view", "withdraw_departure", "*view.WithdrawDeparturePayload", v)
+		}
+		{
+			head := p.Viewer
+			req.Header.Set("Chorus-Viewer", head)
+		}
+		return nil
+	}
+}
+
+// DecodeWithdrawDepartureResponse returns a decoder for responses returned by
+// the view withdraw_departure endpoint. restoreBody controls whether the
+// response body should be restored after having been read.
+// DecodeWithdrawDepartureResponse may return the following errors:
+//   - "invalid_viewer" (type *goa.ServiceError): http.StatusConflict
+//   - "request_ended" (type *goa.ServiceError): http.StatusConflict
+//   - error: internal error
+func DecodeWithdrawDepartureResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("view", "withdraw_departure", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusNoContent:
+			return nil, nil
+		case http.StatusConflict:
+			en := resp.Header.Get("goa-error")
+			switch en {
+			case "invalid_viewer":
+				var (
+					body WithdrawDepartureInvalidViewerResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+				}
+				err = ValidateWithdrawDepartureInvalidViewerResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "withdraw_departure", err)
+				}
+				return nil, NewWithdrawDepartureInvalidViewer(&body)
+			case "request_ended":
+				var (
+					body WithdrawDepartureRequestEndedResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+				}
+				err = ValidateWithdrawDepartureRequestEndedResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "withdraw_departure", err)
+				}
+				return nil, NewWithdrawDepartureRequestEnded(&body)
+			default:
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+				}
+				return nil, goahttp.ErrInvalidResponse("view", "withdraw_departure", resp.StatusCode, string(body))
+			}
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("view", "withdraw_departure", resp.StatusCode, string(body))
 		}
 	}
 }
@@ -718,6 +1427,18 @@ func DecodeObserveTerminalResponse(decoder func(*http.Response) goahttp.Decoder,
 	}
 }
 
+// unmarshalHerdrTeamResponseBodyToViewHerdrTeam builds a value of type
+// *view.HerdrTeam from a value of type *HerdrTeamResponseBody.
+func unmarshalHerdrTeamResponseBodyToViewHerdrTeam(v *HerdrTeamResponseBody) *view.HerdrTeam {
+	res := &view.HerdrTeam{
+		ID:     *v.ID,
+		Space:  *v.Space,
+		Folder: *v.Folder,
+	}
+
+	return res
+}
+
 // unmarshalAgentResponseBodyToViewAgent builds a value of type *view.Agent
 // from a value of type *AgentResponseBody.
 func unmarshalAgentResponseBodyToViewAgent(v *AgentResponseBody) *view.Agent {
@@ -728,6 +1449,7 @@ func unmarshalAgentResponseBodyToViewAgent(v *AgentResponseBody) *view.Agent {
 		LastSeenUnix:          *v.LastSeenUnix,
 		WatchingOnThisServer:  *v.WatchingOnThisServer,
 		TerminalAvailable:     *v.TerminalAvailable,
+		RegistrationID:        v.RegistrationID,
 		WakeProblem:           v.WakeProblem,
 		UnreadMentions:        *v.UnreadMentions,
 		OldestUnreadMentionMs: v.OldestUnreadMentionMs,
@@ -760,10 +1482,12 @@ func unmarshalDepartedResponseBodyToViewDeparted(v *DepartedResponseBody) *view.
 // *view.Channel from a value of type *ChannelResponseBody.
 func unmarshalChannelResponseBodyToViewChannel(v *ChannelResponseBody) *view.Channel {
 	res := &view.Channel{
-		Name:      *v.Name,
-		Topic:     v.Topic,
-		HeadSeq:   *v.HeadSeq,
-		Undecoded: *v.Undecoded,
+		Name:         *v.Name,
+		Generation:   v.Generation,
+		Topic:        v.Topic,
+		HeadSeq:      *v.HeadSeq,
+		Undecoded:    *v.Undecoded,
+		LeadWithTeam: v.LeadWithTeam,
 	}
 	if v.Pin != nil {
 		res.Pin = unmarshalPinResponseBodyToViewPin(v.Pin)
@@ -784,6 +1508,14 @@ func unmarshalChannelResponseBodyToViewChannel(v *ChannelResponseBody) *view.Cha
 		}
 		res.Messages[i] = unmarshalMessageResponseBodyToViewMessage(val)
 	}
+	res.Departures = make([]*view.DepartureRequest, len(v.Departures))
+	for i, val := range v.Departures {
+		if val == nil {
+			res.Departures[i] = nil
+			continue
+		}
+		res.Departures[i] = unmarshalDepartureRequestResponseBodyToViewDepartureRequest(val)
+	}
 
 	return res
 }
@@ -795,6 +1527,7 @@ func unmarshalPinResponseBodyToViewPin(v *PinResponseBody) *view.Pin {
 		Seq:    *v.Seq,
 		Sender: *v.Sender,
 		Text:   *v.Text,
+		Lead:   v.Lead,
 		Human:  v.Human,
 		Model:  v.Model,
 	}
@@ -822,13 +1555,63 @@ func unmarshalMessageResponseBodyToViewMessage(v *MessageResponseBody) *view.Mes
 		Seq:           *v.Seq,
 		Sender:        *v.Sender,
 		Text:          *v.Text,
+		Standalone:    v.Standalone,
 		ReplyTo:       v.ReplyTo,
 		ReplyToSender: v.ReplyToSender,
+		Channel:       v.Channel,
 		SentAtMs:      *v.SentAtMs,
 		Human:         v.Human,
 		Model:         v.Model,
 		Gone:          v.Gone,
 		LastSeenUnix:  v.LastSeenUnix,
+	}
+	res.Position = unmarshalMessagePositionResponseBodyToViewMessagePosition(v.Position)
+	if v.ReplyPosition != nil {
+		res.ReplyPosition = unmarshalMessagePositionResponseBodyToViewMessagePosition(v.ReplyPosition)
+	}
+	if v.Departure != nil {
+		res.Departure = unmarshalDepartureRequestEventResponseBodyToViewDepartureRequestEvent(v.Departure)
+	}
+
+	return res
+}
+
+// unmarshalMessagePositionResponseBodyToViewMessagePosition builds a value of
+// type *view.MessagePosition from a value of type *MessagePositionResponseBody.
+func unmarshalMessagePositionResponseBodyToViewMessagePosition(v *MessagePositionResponseBody) *view.MessagePosition {
+	res := &view.MessagePosition{
+		Generation: *v.Generation,
+		Anchor:     *v.Anchor,
+	}
+
+	return res
+}
+
+// unmarshalDepartureRequestEventResponseBodyToViewDepartureRequestEvent builds
+// a value of type *view.DepartureRequestEvent from a value of type
+// *DepartureRequestEventResponseBody.
+func unmarshalDepartureRequestEventResponseBodyToViewDepartureRequestEvent(v *DepartureRequestEventResponseBody) *view.DepartureRequestEvent {
+	res := &view.DepartureRequestEvent{
+		RequestID: *v.RequestID,
+		Handle:    *v.Handle,
+		State:     *v.State,
+	}
+
+	return res
+}
+
+// unmarshalDepartureRequestResponseBodyToViewDepartureRequest builds a value
+// of type *view.DepartureRequest from a value of type
+// *DepartureRequestResponseBody.
+func unmarshalDepartureRequestResponseBodyToViewDepartureRequest(v *DepartureRequestResponseBody) *view.DepartureRequest {
+	res := &view.DepartureRequest{
+		ID:            *v.ID,
+		Channel:       *v.Channel,
+		Handle:        *v.Handle,
+		By:            *v.By,
+		RequestedUnix: *v.RequestedUnix,
+		Seq:           *v.Seq,
+		WaitingFor:    *v.WaitingFor,
 	}
 
 	return res
@@ -914,6 +1697,28 @@ func unmarshalDashboardMessageResponseBodyToViewDashboardMessage(v *DashboardMes
 	res := &view.DashboardMessage{
 		Seq:    *v.Seq,
 		Anchor: *v.Anchor,
+	}
+
+	return res
+}
+
+// marshalViewMessagePositionToMessagePositionRequestBody builds a value of
+// type *MessagePositionRequestBody from a value of type *view.MessagePosition.
+func marshalViewMessagePositionToMessagePositionRequestBody(v *view.MessagePosition) *MessagePositionRequestBody {
+	res := &MessagePositionRequestBody{
+		Generation: v.Generation,
+		Anchor:     v.Anchor,
+	}
+
+	return res
+}
+
+// marshalMessagePositionRequestBodyToViewMessagePosition builds a value of
+// type *view.MessagePosition from a value of type *MessagePositionRequestBody.
+func marshalMessagePositionRequestBodyToViewMessagePosition(v *MessagePositionRequestBody) *view.MessagePosition {
+	res := &view.MessagePosition{
+		Generation: v.Generation,
+		Anchor:     v.Anchor,
 	}
 
 	return res

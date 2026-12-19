@@ -140,7 +140,7 @@ func channelAttention(
 // channelAddressesViewer is the channel's eligibility rule for counting and
 // acknowledging messages. A pinned plan and an author's own posts are excluded.
 func channelAddressesViewer(msg storedMessage, viewer string, pinSeq int) bool {
-	if msg.Gone != "" || msg.Sender == viewer || msg.Seq == pinSeq {
+	if msg.writtenByChorus() || msg.Sender == viewer || msg.Seq == pinSeq {
 		return false
 	}
 	if msg.ReplyTo > 0 {
@@ -157,7 +157,7 @@ func appendInboxAttention(
 ) []*genview.ConversationAttention {
 	byPeer := make(map[string]dashboardConversation)
 	for _, msg := range messages {
-		if msg.Seq > head || msg.Gone != "" || msg.Sender == viewer {
+		if msg.Seq > head || msg.writtenByChorus() || msg.Sender == viewer {
 			continue
 		}
 		conversation, exists := byPeer[msg.Sender]
@@ -228,7 +228,7 @@ func (sw *swarmHandle) acknowledgeDashboardMessages(
 	if sw.dashboardViewerClaimed(snap, viewer, sw.clock(), bindings) {
 		return errInvalidViewer
 	}
-	events, err := sw.snapshotTarget(ctx, group.Source)
+	events, _, err := sw.snapshotTarget(ctx, group.Source)
 	if err != nil || len(events) == 0 {
 		return err
 	}
@@ -274,7 +274,7 @@ func (sw *swarmHandle) acknowledgeDashboardMessages(
 			return errInvalidPosition
 		}
 		addressed := group.Peer == nil && channelAddressesViewer(msg, viewer, pinSeq) ||
-			group.Peer != nil && msg.Gone == "" && msg.Sender != viewer
+			group.Peer != nil && !msg.writtenByChorus() && msg.Sender != viewer
 		if addressed && msg.Seq > through {
 			current[msg.entryID] = struct{}{}
 		}

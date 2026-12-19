@@ -24,6 +24,16 @@ import (
 // Serves the dashboard and accepts posts from people and local services. Only
 // requests addressed to a loopback host are accepted.
 type Service interface {
+	// List the local Herdr teams that can add an agent to the selected channel. An
+	// empty list means the person must first open a subscribed team in Herdr.
+	HerdrTeams(context.Context, *HerdrTeamsPayload) (res *HerdrTeamsResult, err error)
+	// Open the local Herdr chooser for a subscribed team's checkout. Herdr starts
+	// an agent only after the person confirms its settings.
+	OpenAgentChooser(context.Context, *OpenAgentChooserPayload) (err error)
+	// Record the channel selected in Herdr before starting its new agent. Chorus
+	// verifies the new local terminal, then uses this channel for the agent's
+	// first join. The agent is listed only after it declares its model and joins.
+	PrepareAgentJoin(context.Context, *PrepareAgentJoinPayload) (err error)
 	// List swarms with at least one participant who is active within the online
 	// window or watching, sorted by name.
 	Swarms(context.Context) (res *SwarmsResult, err error)
@@ -36,6 +46,18 @@ type Service interface {
 	// Publish as a person or local service and return the saved message. Posting
 	// to a channel creates it if needed and subscribes the sender.
 	PostMessage(context.Context, *PostMessagePayload) (res *PostMessageResult, err error)
+	// Ask one agent to finish its work in the channel shown and leave it, as the
+	// named person. Chorus checks that the channel and agent registration match
+	// the confirmation before subscribing the person, saving the request, and
+	// publishing the line that wakes the agent. Leaving then needs a handoff
+	// report and, if the agent leads the channel, a teammate who re-pinned the
+	// plan as the new lead. Asking again for the same channel and registration
+	// returns the pending request.
+	RequestDeparture(context.Context, *RequestDeparturePayload) (res *DepartureRequest, err error)
+	// Withdraw one pending departure request by its ID, as the named person.
+	// Chorus deletes the request and appends a line to the channel saying it was
+	// withdrawn, so the agent stops. A request that already ended is left as it is.
+	WithdrawDeparture(context.Context, *WithdrawDeparturePayload) (err error)
 	// Acknowledge only the exact messages the local dashboard displayed for the
 	// named person. Repeated, trimmed or replaced entries succeed without changing
 	// other messages.
@@ -57,7 +79,7 @@ type Service interface {
 const APIName = "chorus"
 
 // APIVersion is the version of the API as defined in the design.
-const APIVersion = "1.14.1"
+const APIVersion = "1.16.0"
 
 // ServiceName is the name of the service as defined in the design. This is the
 // same value that is set in the endpoint request contexts under the ServiceKey
@@ -67,7 +89,7 @@ const ServiceName = "view"
 // MethodNames lists the service method names as defined in the design. These
 // are the same values that are set in the endpoint request contexts under the
 // MethodKey key.
-var MethodNames = [6]string{"swarms", "view", "post_message", "seen", "forget", "observe_terminal"}
+var MethodNames = [11]string{"herdr_teams", "open_agent_chooser", "prepare_agent_join", "swarms", "view", "post_message", "request_departure", "withdraw_departure", "seen", "forget", "observe_terminal"}
 
 // ObserveTerminalServerStream allows streaming instances of *TerminalEvent to
 // the client.
@@ -120,6 +142,10 @@ type Agent struct {
 	WatchingOnThisServer bool
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable bool
+	// ID of the agent's current registration. A departure request names it, so the
+	// request cannot reach a later session that reuses the handle. Absent for
+	// people, local services, and records written by older servers.
+	RegistrationID *string
 	// Why this agent may miss messages. 'Notified, messages unread' means its
 	// watch printed a notice at least two minutes ago and the agent still has not
 	// read. 'No Chorus watch running' means the agent has no active watch.
@@ -138,6 +164,9 @@ type Agent struct {
 type Channel struct {
 	// Channel name including '#'.
 	Name string
+	// Identity of this channel's stream, even before its first message. Absent if
+	// its stream has not been opened.
+	Generation *string
 	// Channel topic. Absent when none was set.
 	Topic *string
 	// Active pinned message. Absent when the channel has no pin.
@@ -152,6 +181,14 @@ type Channel struct {
 	// missing from messages and have no sequence number; the dashboard says how
 	// many could not be shown.
 	Undecoded int
+	// Pending requests that an agent leave this channel, sorted by handle.
+	Departures []*DepartureRequest
+	// The agent the pin identifies as the channel's lead, as described for the
+	// pin's lead, when the channel has at least one other agent. Asked to leave,
+	// this agent first waits for a teammate to re-pin the board as the lead.
+	// Absent when the pin identifies no agent, and when the lead is the channel's
+	// only agent.
+	LeadWithTeam *string
 }
 
 type ConversationAttention struct {
@@ -207,6 +244,45 @@ type Departed struct {
 	OldestUnreadMentionMs *int64
 }
 
+// DepartureRequest is the result type of the view service request_departure
+// method.
+type DepartureRequest struct {
+	// Request ID. Withdrawing names it, so a request made later for the same agent
+	// is never affected.
+	ID string
+	// Channel the agent is asked to leave.
+	Channel string
+	// Agent asked to leave.
+	Handle string
+	// Person who asked.
+	By string
+	// Unix time in seconds of the request.
+	RequestedUnix int64
+	// Sequence number of the channel line that asked the agent. The agent's
+	// handoff report replies to it.
+	Seq int
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor string
+}
+
+// A change to a person's request that one agent leave one channel.
+type DepartureRequestEvent struct {
+	// ID of the request the line is about.
+	RequestID string
+	// Agent asked to leave.
+	Handle string
+	// What happened: 'requested' when a person asked (the line's sender),
+	// 'withdrawn' when a person withdrew the request (the line's sender),
+	// 'dropped' when the request ended because another session registered the
+	// handle or the agent was forgotten, 'completed' on the agent's own departure
+	// line when its leave fulfilled the request.
+	State string
+}
+
 // Base64-encoded terminal bytes.
 type EventBranchOutput []byte
 
@@ -222,6 +298,37 @@ type ForgetPayload struct {
 type ForgetResult struct {
 	// Handles that were forgotten, sorted. Skipped handles are absent.
 	Forgotten []string
+}
+
+// A local Herdr team with a verified terminal subscribed to the selected
+// channel.
+type HerdrTeam struct {
+	// Identifier of this verified Herdr team and checkout.
+	ID string
+	// Name of the team's Herdr space.
+	Space string
+	// Local checkout the new agent will use.
+	Folder string
+}
+
+// HerdrTeamsPayload is the payload type of the view service herdr_teams method.
+type HerdrTeamsPayload struct {
+	// Swarm containing the channel.
+	Swarm string
+	// Existing channel name without its leading number sign.
+	Channel string
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation *string
+}
+
+// HerdrTeamsResult is the result type of the view service herdr_teams method.
+type HerdrTeamsResult struct {
+	// Verified local teams containing a subscribed agent.
+	Teams []*HerdrTeam
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation string
 }
 
 // Direct messages sent to one recipient.
@@ -246,13 +353,24 @@ type Message struct {
 	Sender string
 	// Message body exactly as sent.
 	Text string
-	// Sequence number the sender passed as reply_to. Absent when the message is
-	// not a reply. In a direct-message inbox the number is not guaranteed to refer
-	// to this inbox.
+	// Position of this published message in the displayed channel or inbox.
+	Position *MessagePosition
+	// Position of the original message the person answered. A direct reply names
+	// an entry in the person's incoming inbox.
+	ReplyPosition *MessagePosition
+	// True when the dashboard published this post without an explicit reply.
+	Standalone *bool
+	// Number of the channel post being answered, or a legacy sequence supplied by
+	// the sender. A legacy direct-message number does not identify its inbox.
 	ReplyTo *int
 	// Exact handle of the author this channel reply answers, even if that post has
 	// been trimmed. Absent on direct messages and when the author is unknown.
 	ReplyToSender *string
+	// On a direct message, the channel whose view also shows it: the channel the
+	// sender chose or Chorus assigned, or the channel of the original a dashboard
+	// reply answers. Absent when the message belongs to no channel, and once that
+	// channel has been removed, even if a channel with the same name exists again.
+	Channel *string
 	// Unix time in milliseconds when Redis stored the message, taken from its
 	// stream entry ID.
 	SentAtMs int64
@@ -272,6 +390,18 @@ type Message struct {
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.
 	LastSeenUnix *int64
+	// Present only on a line Chorus appends to a channel about a person's request
+	// that an agent leave it. It is never a member's own words and never answers a
+	// question.
+	Departure *DepartureRequestEvent
+}
+
+// Exact entry the dashboard displays in a channel or inbox.
+type MessagePosition struct {
+	// Stream incarnation that owns the entry.
+	Generation string
+	// Exact stored entry identifier.
+	Anchor string
 }
 
 // ObserveTerminalPayload is the payload type of the view service
@@ -283,6 +413,20 @@ type ObserveTerminalPayload struct {
 	Handle string
 }
 
+// OpenAgentChooserPayload is the payload type of the view service
+// open_agent_chooser method.
+type OpenAgentChooserPayload struct {
+	// Swarm containing the channel.
+	Swarm string
+	// Existing channel name without its leading number sign.
+	Channel string
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation string
+	// Identifier of the Herdr team and checkout the person selected.
+	Team string
+}
+
 // The channel's active pinned message.
 type Pin struct {
 	// Sequence number of the pinned message in its channel.
@@ -291,6 +435,20 @@ type Pin struct {
 	Sender string
 	// Pinned message body exactly as sent.
 	Text string
+	// Handle the pin declares as the channel's lead. A pin declares a lead when
+	// its text starts with 'Lead: @' and a handle that ends the text or is
+	// followed by a character that cannot be part of a handle, as in 'Lead: @lead
+	// | Goal: ...'. Absent when the text starts any other way, for example
+	// '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in
+	// any letter case, which mentions every member rather than one agent. The
+	// handle keeps the pin's exact spelling. Handles that differ only in letter
+	// case belong to distinct agents, although a mention of either spelling
+	// addresses all of them, so use the lead only when exactly one subscribed
+	// agent's handle matches it without regard to case and that handle is spelled
+	// exactly as declared. The declaration only names a handle: it never shows
+	// that the agent is present, subscribed, or agreed to lead, and never
+	// establishes who the agent is.
+	Lead *string
 	// True when the sender had declared model 'human' when the message was pinned.
 	// Absent otherwise.
 	Human *bool
@@ -330,6 +488,9 @@ type PostMessagePayload struct {
 	Text string
 	// Sequence number of the message being replied to.
 	ReplyTo *int
+	// Exact message selected as a reply. Omit reply_to. For a direct reply, select
+	// an incoming message from the recipient.
+	ReplyPosition *MessagePosition
 	// When true, replace the target channel's active pin.
 	Pin bool
 }
@@ -340,6 +501,37 @@ type PostMessageResult struct {
 	Target string
 	// The published message.
 	Message *Message
+}
+
+// PrepareAgentJoinPayload is the payload type of the view service
+// prepare_agent_join method.
+type PrepareAgentJoinPayload struct {
+	// Swarm containing the channel.
+	Swarm string
+	// Existing channel name without its leading number sign.
+	Channel string
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation string
+	// Handle assigned to the new terminal by the local launcher.
+	Agent string
+}
+
+// RequestDeparturePayload is the payload type of the view service
+// request_departure method.
+type RequestDeparturePayload struct {
+	// Swarm containing the agent and channel.
+	Swarm string
+	// Person's handle without '@'. Accepted from a loopback peer.
+	Viewer string
+	// Channel the agent is asked to leave, including '#'.
+	Channel string
+	// Generation of the channel shown in the confirmation.
+	Generation string
+	// Agent asked to leave.
+	Handle string
+	// The agent's registration ID as the dashboard showed it.
+	RegistrationID string
 }
 
 type SeenConversation struct {
@@ -393,6 +585,9 @@ type SwarmView struct {
 	// Unseen counts for the person named in Chorus-Viewer, present only on that
 	// person's local view request.
 	Attention *DashboardAttention
+	// True when this local dashboard can open the Herdr agent chooser. Read the
+	// channel's teams when the person chooses Add agent.
+	AgentLaunchAvailable *bool
 	// Hash of the response body. Send it back as If-None-Match to wait for the
 	// next change.
 	Etag string
@@ -435,6 +630,32 @@ type ViewPayload struct {
 	Wait int
 }
 
+// WithdrawDeparturePayload is the payload type of the view service
+// withdraw_departure method.
+type WithdrawDeparturePayload struct {
+	// Swarm containing the request.
+	Swarm string
+	// Person's handle without '@'. Accepted from a loopback peer.
+	Viewer string
+	// ID of the request to withdraw.
+	ID string
+}
+
+// MakeNotFound builds a goa.ServiceError from an error.
+func MakeNotFound(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "not_found", false, false, false)
+}
+
+// MakeConflict builds a goa.ServiceError from an error.
+func MakeConflict(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "conflict", false, false, false)
+}
+
+// MakeUnavailable builds a goa.ServiceError from an error.
+func MakeUnavailable(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "unavailable", false, false, false)
+}
+
 // MakeNotModified builds a goa.ServiceError from an error.
 func MakeNotModified(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "not_modified", false, false, false)
@@ -445,6 +666,11 @@ func MakeInvalidTarget(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "invalid_target", false, false, false)
 }
 
+// MakeInvalidReply builds a goa.ServiceError from an error.
+func MakeInvalidReply(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "invalid_reply", false, false, false)
+}
+
 // MakeHandleInUse builds a goa.ServiceError from an error.
 func MakeHandleInUse(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "handle_in_use", false, false, false)
@@ -453,6 +679,21 @@ func MakeHandleInUse(err error) *goa.ServiceError {
 // MakeInvalidViewer builds a goa.ServiceError from an error.
 func MakeInvalidViewer(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "invalid_viewer", false, false, false)
+}
+
+// MakeAgentUnavailable builds a goa.ServiceError from an error.
+func MakeAgentUnavailable(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "agent_unavailable", false, false, false)
+}
+
+// MakeChannelChanged builds a goa.ServiceError from an error.
+func MakeChannelChanged(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "channel_changed", false, false, false)
+}
+
+// MakeRequestEnded builds a goa.ServiceError from an error.
+func MakeRequestEnded(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "request_ended", false, false, false)
 }
 
 // MakeInvalidPosition builds a goa.ServiceError from an error.
@@ -644,6 +885,10 @@ type jsonAgentTransport struct {
 	WatchingOnThisServer *bool `json:"watching_on_this_server"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable *bool `json:"terminal_available"`
+	// ID of the agent's current registration. A departure request names it, so the
+	// request cannot reach a later session that reuses the handle. Absent for
+	// people, local services, and records written by older servers.
+	RegistrationID *string `json:"registration_id,omitempty"`
 	// Why this agent may miss messages. 'Notified, messages unread' means its
 	// watch printed a notice at least two minutes ago and the agent still has not
 	// read. 'No Chorus watch running' means the agent has no active watch.
@@ -698,6 +943,9 @@ func validatejsonAgentTransport(value *jsonAgentTransport) (err error) {
 type jsonChannelTransport struct {
 	// Channel name including '#'.
 	Name *string `json:"name"`
+	// Identity of this channel's stream, even before its first message. Absent if
+	// its stream has not been opened.
+	Generation *string `json:"generation,omitempty"`
 	// Channel topic. Absent when none was set.
 	Topic *string `json:"topic,omitempty"`
 	// Active pinned message. Absent when the channel has no pin.
@@ -712,6 +960,14 @@ type jsonChannelTransport struct {
 	// missing from messages and have no sequence number; the dashboard says how
 	// many could not be shown.
 	Undecoded *channelIntTransport `json:"undecoded"`
+	// Pending requests that an agent leave this channel, sorted by handle.
+	Departures []*jsonDepartureRequestTransport `json:"departures"`
+	// The agent the pin identifies as the channel's lead, as described for the
+	// pin's lead, when the channel has at least one other agent. Asked to leave,
+	// this agent first waits for a teammate to re-pin the board as the lead.
+	// Absent when the pin identifies no agent, and when the lead is the channel's
+	// only agent.
+	LeadWithTeam *string `json:"lead_with_team,omitempty"`
 }
 
 // validatejsonChannelTransport checks decoded JSON before it becomes a service value.
@@ -733,6 +989,12 @@ func validatejsonChannelTransport(value *jsonChannelTransport) (err error) {
 	}
 	if value.Undecoded == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("undecoded", "body"))
+	}
+	if value.Departures == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("departures", "body"))
+	}
+	if value.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", *value.Generation, "^[1-9][0-9]*$"))
 	}
 	if value.Pin != nil {
 		if err2 := validatejsonPinTransport(value.Pin); err2 != nil {
@@ -762,6 +1024,16 @@ func validatejsonChannelTransport(value *jsonChannelTransport) (err error) {
 		if int(*value.Undecoded) < 0 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.undecoded", int(*value.Undecoded), 0, true))
 		}
+	}
+	for _, e := range value.Departures {
+		if e != nil {
+			if err2 := validatejsonDepartureRequestTransport(e); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+	}
+	if value.LeadWithTeam != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.lead_with_team", *value.LeadWithTeam, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return err
 }
@@ -939,12 +1211,150 @@ func validatejsonDepartedTransport(value *jsonDepartedTransport) (err error) {
 	return err
 }
 
+// jsonDepartureRequestEventTransport stores JSON fields until they have been validated.
+type jsonDepartureRequestEventTransport struct {
+	// ID of the request the line is about.
+	RequestID *string `json:"request_id"`
+	// Agent asked to leave.
+	Handle *string `json:"handle"`
+	// What happened: 'requested' when a person asked (the line's sender),
+	// 'withdrawn' when a person withdrew the request (the line's sender),
+	// 'dropped' when the request ended because another session registered the
+	// handle or the agent was forgotten, 'completed' on the agent's own departure
+	// line when its leave fulfilled the request.
+	State *string `json:"state"`
+}
+
+// validatejsonDepartureRequestEventTransport checks decoded JSON before it becomes a service value.
+func validatejsonDepartureRequestEventTransport(value *jsonDepartureRequestEventTransport) (err error) {
+	if value == nil {
+		return goa.MissingFieldError("body", "JSON value")
+	}
+	if value.RequestID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("request_id", "body"))
+	}
+	if value.Handle == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("handle", "body"))
+	}
+	if value.State == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("state", "body"))
+	}
+	if value.Handle != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", *value.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if value.State != nil {
+		if !(*value.State == "requested" || *value.State == "withdrawn" || *value.State == "dropped" || *value.State == "completed") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.state", *value.State, []any{"requested", "withdrawn", "dropped", "completed"}))
+		}
+	}
+	return err
+}
+
+// jsonDepartureRequestTransport stores JSON fields until they have been validated.
+type jsonDepartureRequestTransport struct {
+	// Request ID. Withdrawing names it, so a request made later for the same agent
+	// is never affected.
+	ID *string `json:"id"`
+	// Channel the agent is asked to leave.
+	Channel *string `json:"channel"`
+	// Agent asked to leave.
+	Handle *string `json:"handle"`
+	// Person who asked.
+	By *string `json:"by"`
+	// Unix time in seconds of the request.
+	RequestedUnix *channelInt64Transport `json:"requested_unix"`
+	// Sequence number of the channel line that asked the agent. The agent's
+	// handoff report replies to it.
+	Seq *channelIntTransport `json:"seq"`
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor *string `json:"waiting_for"`
+}
+
+// validatejsonDepartureRequestTransport checks decoded JSON before it becomes a service value.
+func validatejsonDepartureRequestTransport(value *jsonDepartureRequestTransport) (err error) {
+	if value == nil {
+		return goa.MissingFieldError("body", "JSON value")
+	}
+	if value.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if value.Channel == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("channel", "body"))
+	}
+	if value.Handle == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("handle", "body"))
+	}
+	if value.By == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("by", "body"))
+	}
+	if value.RequestedUnix == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("requested_unix", "body"))
+	}
+	if value.Seq == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("seq", "body"))
+	}
+	if value.WaitingFor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("waiting_for", "body"))
+	}
+	if value.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *value.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if value.Handle != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", *value.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if value.By != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.by", *value.By, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if value.Seq != nil {
+		if int(*value.Seq) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", int(*value.Seq), 1, true))
+		}
+	}
+	if value.WaitingFor != nil {
+		if !(*value.WaitingFor == "report" || *value.WaitingFor == "new_lead" || *value.WaitingFor == "leave") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.waiting_for", *value.WaitingFor, []any{"report", "new_lead", "leave"}))
+		}
+	}
+	return err
+}
+
 // jsonEventBranchOutputTransport stores JSON fields until they have been validated.
 type jsonEventBranchOutputTransport []byte
 
 // validatejsonEventBranchOutputTransport checks decoded JSON before it becomes a service value.
 func validatejsonEventBranchOutputTransport(value jsonEventBranchOutputTransport) (err error) {
 
+	return err
+}
+
+// jsonHerdrTeamTransport stores JSON fields until they have been validated.
+type jsonHerdrTeamTransport struct {
+	// Identifier of this verified Herdr team and checkout.
+	ID *string `json:"id"`
+	// Name of the team's Herdr space.
+	Space *string `json:"space"`
+	// Local checkout the new agent will use.
+	Folder *string `json:"folder"`
+}
+
+// validatejsonHerdrTeamTransport checks decoded JSON before it becomes a service value.
+func validatejsonHerdrTeamTransport(value *jsonHerdrTeamTransport) (err error) {
+	if value == nil {
+		return goa.MissingFieldError("body", "JSON value")
+	}
+	if value.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if value.Space == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("space", "body"))
+	}
+	if value.Folder == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("folder", "body"))
+	}
 	return err
 }
 
@@ -1007,6 +1417,39 @@ func validatejsonInboxTransport(value *jsonInboxTransport) (err error) {
 	return err
 }
 
+// jsonMessagePositionTransport stores JSON fields until they have been validated.
+type jsonMessagePositionTransport struct {
+	// Stream incarnation that owns the entry.
+	Generation *string `json:"generation"`
+	// Exact stored entry identifier.
+	Anchor *string `json:"anchor"`
+}
+
+// validatejsonMessagePositionTransport checks decoded JSON before it becomes a service value.
+func validatejsonMessagePositionTransport(value *jsonMessagePositionTransport) (err error) {
+	if value == nil {
+		return goa.MissingFieldError("body", "JSON value")
+	}
+	if value.Generation == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("generation", "body"))
+	}
+	if value.Anchor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", "body"))
+	}
+	if value.Generation != nil {
+		if utf8.RuneCountInString(*value.Generation) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", *value.Generation, utf8.RuneCountInString(*value.Generation), 1, true))
+		}
+		if utf8.RuneCountInString(*value.Generation) > 128 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", *value.Generation, utf8.RuneCountInString(*value.Generation), 128, false))
+		}
+	}
+	if value.Anchor != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", *value.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	}
+	return err
+}
+
 // jsonMessageTransport stores JSON fields until they have been validated.
 type jsonMessageTransport struct {
 	// Sequence number within its channel or inbox (1, 2, ...).
@@ -1015,13 +1458,24 @@ type jsonMessageTransport struct {
 	Sender *string `json:"sender"`
 	// Message body exactly as sent.
 	Text *string `json:"text"`
-	// Sequence number the sender passed as reply_to. Absent when the message is
-	// not a reply. In a direct-message inbox the number is not guaranteed to refer
-	// to this inbox.
+	// Position of this published message in the displayed channel or inbox.
+	Position *jsonMessagePositionTransport `json:"position"`
+	// Position of the original message the person answered. A direct reply names
+	// an entry in the person's incoming inbox.
+	ReplyPosition *jsonMessagePositionTransport `json:"reply_position,omitempty"`
+	// True when the dashboard published this post without an explicit reply.
+	Standalone *bool `json:"standalone,omitempty"`
+	// Number of the channel post being answered, or a legacy sequence supplied by
+	// the sender. A legacy direct-message number does not identify its inbox.
 	ReplyTo *channelIntTransport `json:"reply_to,omitempty"`
 	// Exact handle of the author this channel reply answers, even if that post has
 	// been trimmed. Absent on direct messages and when the author is unknown.
 	ReplyToSender *string `json:"reply_to_sender,omitempty"`
+	// On a direct message, the channel whose view also shows it: the channel the
+	// sender chose or Chorus assigned, or the channel of the original a dashboard
+	// reply answers. Absent when the message belongs to no channel, and once that
+	// channel has been removed, even if a channel with the same name exists again.
+	Channel *string `json:"channel,omitempty"`
 	// Unix time in milliseconds when Redis stored the message, taken from its
 	// stream entry ID.
 	SentAtMs *channelInt64Transport `json:"sent_at_ms"`
@@ -1041,6 +1495,10 @@ type jsonMessageTransport struct {
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.
 	LastSeenUnix *channelInt64Transport `json:"last_seen_unix,omitempty"`
+	// Present only on a line Chorus appends to a channel about a person's request
+	// that an agent leave it. It is never a member's own words and never answers a
+	// question.
+	Departure *jsonDepartureRequestEventTransport `json:"departure,omitempty"`
 }
 
 // validatejsonMessageTransport checks decoded JSON before it becomes a service value.
@@ -1060,9 +1518,22 @@ func validatejsonMessageTransport(value *jsonMessageTransport) (err error) {
 	if value.SentAtMs == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("sent_at_ms", "body"))
 	}
+	if value.Position == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("position", "body"))
+	}
 	if value.Seq != nil {
 		if int(*value.Seq) < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", int(*value.Seq), 1, true))
+		}
+	}
+	if value.Position != nil {
+		if err2 := validatejsonMessagePositionTransport(value.Position); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if value.ReplyPosition != nil {
+		if err2 := validatejsonMessagePositionTransport(value.ReplyPosition); err2 != nil {
+			err = goa.MergeErrors(err, err2)
 		}
 	}
 	if value.ReplyTo != nil {
@@ -1070,9 +1541,17 @@ func validatejsonMessageTransport(value *jsonMessageTransport) (err error) {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.reply_to", int(*value.ReplyTo), 1, true))
 		}
 	}
+	if value.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *value.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	if value.Gone != nil {
 		if !(*value.Gone == "expired" || *value.Gone == "left") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.gone", *value.Gone, []any{"expired", "left"}))
+		}
+	}
+	if value.Departure != nil {
+		if err2 := validatejsonDepartureRequestEventTransport(value.Departure); err2 != nil {
+			err = goa.MergeErrors(err, err2)
 		}
 	}
 	return err
@@ -1086,6 +1565,20 @@ type jsonPinTransport struct {
 	Sender *string `json:"sender"`
 	// Pinned message body exactly as sent.
 	Text *string `json:"text"`
+	// Handle the pin declares as the channel's lead. A pin declares a lead when
+	// its text starts with 'Lead: @' and a handle that ends the text or is
+	// followed by a character that cannot be part of a handle, as in 'Lead: @lead
+	// | Goal: ...'. Absent when the text starts any other way, for example
+	// '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in
+	// any letter case, which mentions every member rather than one agent. The
+	// handle keeps the pin's exact spelling. Handles that differ only in letter
+	// case belong to distinct agents, although a mention of either spelling
+	// addresses all of them, so use the lead only when exactly one subscribed
+	// agent's handle matches it without regard to case and that handle is spelled
+	// exactly as declared. The declaration only names a handle: it never shows
+	// that the agent is present, subscribed, or agreed to lead, and never
+	// establishes who the agent is.
+	Lead *string `json:"lead,omitempty"`
 	// True when the sender had declared model 'human' when the message was pinned.
 	// Absent otherwise.
 	Human *bool `json:"human,omitempty"`
@@ -1112,6 +1605,9 @@ func validatejsonPinTransport(value *jsonPinTransport) (err error) {
 		if int(*value.Seq) < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", int(*value.Seq), 1, true))
 		}
+	}
+	if value.Lead != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.lead", *value.Lead, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return err
 }
@@ -1299,6 +1795,9 @@ type jsonSwarmViewTransport struct {
 	// Unseen counts for the person named in Chorus-Viewer, present only on that
 	// person's local view request.
 	Attention *jsonDashboardAttentionTransport `json:"attention,omitempty"`
+	// True when this local dashboard can open the Herdr agent chooser. Read the
+	// channel's teams when the person chooses Add agent.
+	AgentLaunchAvailable *bool `json:"agent_launch_available,omitempty"`
 	// Hash of the response body. Send it back as If-None-Match to wait for the
 	// next change.
 	Etag *string `json:"etag"`
@@ -1517,6 +2016,12 @@ func validateChannelOriginal(value *Channel) (err error) {
 	if value.Messages == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("messages", "value"))
 	}
+	if value.Departures == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("departures", "value"))
+	}
+	if value.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.generation", *value.Generation, "^[1-9][0-9]*$"))
+	}
 	if value.Pin != nil {
 		if err2 := validatePinOriginal(value.Pin); err2 != nil {
 			err = goa.MergeErrors(err, err2)
@@ -1542,6 +2047,16 @@ func validateChannelOriginal(value *Channel) (err error) {
 	if value.Undecoded < 0 {
 		err = goa.MergeErrors(err, goa.InvalidRangeError("value.undecoded", value.Undecoded, 0, true))
 	}
+	for _, e := range value.Departures {
+		if e != nil {
+			if err2 := validateDepartureRequestOriginal(e); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+	}
+	if value.LeadWithTeam != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.lead_with_team", *value.LeadWithTeam, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	return err
 }
 
@@ -1549,6 +2064,9 @@ func validateChannelOriginal(value *Channel) (err error) {
 func validatePinOriginal(value *Pin) (err error) {
 	if value.Seq < 1 {
 		err = goa.MergeErrors(err, goa.InvalidRangeError("value.seq", value.Seq, 1, true))
+	}
+	if value.Lead != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.lead", *value.Lead, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return err
 }
@@ -1566,18 +2084,74 @@ func validatePositionOriginal(value *Position) (err error) {
 
 // validateMessageOriginal checks the original typed value before JSON conversion.
 func validateMessageOriginal(value *Message) (err error) {
+	if value.Position == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("position", "value"))
+	}
 	if value.Seq < 1 {
 		err = goa.MergeErrors(err, goa.InvalidRangeError("value.seq", value.Seq, 1, true))
+	}
+	if value.Position != nil {
+		if err2 := validateMessagePositionOriginal(value.Position); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if value.ReplyPosition != nil {
+		if err2 := validateMessagePositionOriginal(value.ReplyPosition); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
 	}
 	if value.ReplyTo != nil {
 		if *value.ReplyTo < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("value.reply_to", *value.ReplyTo, 1, true))
 		}
 	}
+	if value.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.channel", *value.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	if value.Gone != nil {
 		if !(*value.Gone == "expired" || *value.Gone == "left") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("value.gone", *value.Gone, []any{"expired", "left"}))
 		}
+	}
+	if value.Departure != nil {
+		if err2 := validateDepartureRequestEventOriginal(value.Departure); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	return err
+}
+
+// validateMessagePositionOriginal checks the original typed value before JSON conversion.
+func validateMessagePositionOriginal(value *MessagePosition) (err error) {
+	if utf8.RuneCountInString(value.Generation) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("value.generation", value.Generation, utf8.RuneCountInString(value.Generation), 1, true))
+	}
+	if utf8.RuneCountInString(value.Generation) > 128 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("value.generation", value.Generation, utf8.RuneCountInString(value.Generation), 128, false))
+	}
+	err = goa.MergeErrors(err, goa.ValidatePattern("value.anchor", value.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	return err
+}
+
+// validateDepartureRequestEventOriginal checks the original typed value before JSON conversion.
+func validateDepartureRequestEventOriginal(value *DepartureRequestEvent) (err error) {
+	err = goa.MergeErrors(err, goa.ValidatePattern("value.handle", value.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	if !(value.State == "requested" || value.State == "withdrawn" || value.State == "dropped" || value.State == "completed") {
+		err = goa.MergeErrors(err, goa.InvalidEnumValueError("value.state", value.State, []any{"requested", "withdrawn", "dropped", "completed"}))
+	}
+	return err
+}
+
+// validateDepartureRequestOriginal checks the original typed value before JSON conversion.
+func validateDepartureRequestOriginal(value *DepartureRequest) (err error) {
+	err = goa.MergeErrors(err, goa.ValidatePattern("value.channel", value.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	err = goa.MergeErrors(err, goa.ValidatePattern("value.handle", value.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	err = goa.MergeErrors(err, goa.ValidatePattern("value.by", value.By, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	if value.Seq < 1 {
+		err = goa.MergeErrors(err, goa.InvalidRangeError("value.seq", value.Seq, 1, true))
+	}
+	if !(value.WaitingFor == "report" || value.WaitingFor == "new_lead" || value.WaitingFor == "leave") {
+		err = goa.MergeErrors(err, goa.InvalidEnumValueError("value.waiting_for", value.WaitingFor, []any{"report", "new_lead", "leave"}))
 	}
 	return err
 }
@@ -1986,6 +2560,7 @@ func EncodeAgent(in *Agent) ([]byte, error) {
 			Model:                in.Model,
 			WatchingOnThisServer: &in.WatchingOnThisServer,
 			TerminalAvailable:    &in.TerminalAvailable,
+			RegistrationID:       in.RegistrationID,
 			WakeProblem:          in.WakeProblem,
 		}
 		lastSeenUnix := agentInt64Transport(in.LastSeenUnix)
@@ -2034,6 +2609,7 @@ func ValidateAgentValue(in *Agent) error {
 			Model:                in.Model,
 			WatchingOnThisServer: &in.WatchingOnThisServer,
 			TerminalAvailable:    &in.TerminalAvailable,
+			RegistrationID:       in.RegistrationID,
 			WakeProblem:          in.WakeProblem,
 		}
 		lastSeenUnix := agentInt64Transport(in.LastSeenUnix)
@@ -2087,6 +2663,7 @@ func DecodeAgent(data []byte) (out *Agent, err error) {
 			LastSeenUnix:         int64(*body.LastSeenUnix),
 			WatchingOnThisServer: *body.WatchingOnThisServer,
 			TerminalAvailable:    *body.TerminalAvailable,
+			RegistrationID:       body.RegistrationID,
 			WakeProblem:          body.WakeProblem,
 			UnreadMentions:       int(*body.UnreadMentions),
 		}
@@ -2113,8 +2690,10 @@ func EncodeChannel(in *Channel) ([]byte, error) {
 	var body *jsonChannelTransport
 	{
 		body = &jsonChannelTransport{
-			Name:  &in.Name,
-			Topic: in.Topic,
+			Name:         &in.Name,
+			Generation:   in.Generation,
+			Topic:        in.Topic,
+			LeadWithTeam: in.LeadWithTeam,
 		}
 		headSeq := channelIntTransport(in.HeadSeq)
 		body.HeadSeq = &headSeq
@@ -2138,6 +2717,14 @@ func EncodeChannel(in *Channel) ([]byte, error) {
 				continue
 			}
 			body.Messages[i] = encodeMessageToMessageTransport(val)
+		}
+		body.Departures = make([]*jsonDepartureRequestTransport, len(in.Departures))
+		for i, val := range in.Departures {
+			if val == nil {
+				body.Departures[i] = nil
+				continue
+			}
+			body.Departures[i] = encodeDepartureRequestToDepartureRequestTransport(val)
 		}
 	}
 	if err := validatejsonChannelTransport(body); err != nil {
@@ -2168,8 +2755,10 @@ func ValidateChannelValue(in *Channel) error {
 	var body *jsonChannelTransport
 	{
 		body = &jsonChannelTransport{
-			Name:  &in.Name,
-			Topic: in.Topic,
+			Name:         &in.Name,
+			Generation:   in.Generation,
+			Topic:        in.Topic,
+			LeadWithTeam: in.LeadWithTeam,
 		}
 		headSeq := channelIntTransport(in.HeadSeq)
 		body.HeadSeq = &headSeq
@@ -2193,6 +2782,14 @@ func ValidateChannelValue(in *Channel) error {
 				continue
 			}
 			body.Messages[i] = encodeMessageToMessageTransport(val)
+		}
+		body.Departures = make([]*jsonDepartureRequestTransport, len(in.Departures))
+		for i, val := range in.Departures {
+			if val == nil {
+				body.Departures[i] = nil
+				continue
+			}
+			body.Departures[i] = encodeDepartureRequestToDepartureRequestTransport(val)
 		}
 	}
 	if err := validatejsonChannelTransport(body); err != nil {
@@ -2227,10 +2824,12 @@ func DecodeChannel(data []byte) (out *Channel, err error) {
 	}
 	{
 		out = &Channel{
-			Name:      *body.Name,
-			Topic:     body.Topic,
-			HeadSeq:   int(*body.HeadSeq),
-			Undecoded: int(*body.Undecoded),
+			Name:         *body.Name,
+			Generation:   body.Generation,
+			Topic:        body.Topic,
+			HeadSeq:      int(*body.HeadSeq),
+			Undecoded:    int(*body.Undecoded),
+			LeadWithTeam: body.LeadWithTeam,
 		}
 		if body.Pin != nil {
 			out.Pin = decodePinTransportToPin(body.Pin)
@@ -2250,6 +2849,14 @@ func DecodeChannel(data []byte) (out *Channel, err error) {
 				continue
 			}
 			out.Messages[i] = decodeMessageTransportToMessage(val)
+		}
+		out.Departures = make([]*DepartureRequest, len(body.Departures))
+		for i, val := range body.Departures {
+			if val == nil {
+				out.Departures[i] = nil
+				continue
+			}
+			out.Departures[i] = decodeDepartureRequestTransportToDepartureRequest(val)
 		}
 	}
 	return out, nil
@@ -2679,6 +3286,283 @@ func DecodeDeparted(data []byte) (out *Departed, err error) {
 	return out, nil
 }
 
+// EncodeDepartureRequest turns a service value into JSON using the field names in the Goa design.
+func EncodeDepartureRequest(in *DepartureRequest) ([]byte, error) {
+	if err := checkDepartureRequestValue(in); err != nil {
+		return nil, fmt.Errorf("encode DepartureRequest JSON: %w", err)
+	}
+	if err := validateDepartureRequestOriginal(in); err != nil {
+		return nil, fmt.Errorf("validate DepartureRequest value: %w", err)
+	}
+	var body *jsonDepartureRequestTransport
+	{
+		body = &jsonDepartureRequestTransport{
+			ID:         &in.ID,
+			Channel:    &in.Channel,
+			Handle:     &in.Handle,
+			By:         &in.By,
+			WaitingFor: &in.WaitingFor,
+		}
+		requestedUnix := channelInt64Transport(in.RequestedUnix)
+		body.RequestedUnix = &requestedUnix
+		seq := channelIntTransport(in.Seq)
+		body.Seq = &seq
+	}
+	if err := validatejsonDepartureRequestTransport(body); err != nil {
+		return nil, fmt.Errorf("validate DepartureRequest JSON: %w", err)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode DepartureRequest JSON: %w", err)
+	}
+	return data, nil
+}
+
+// ValidateDepartureRequestValue checks the original Go fields against their declared constraints.
+// It returns validation errors without encoding the value as JSON.
+
+func ValidateDepartureRequestValue(in *DepartureRequest) error {
+	if err := checkDepartureRequestValue(in); err != nil {
+		return fmt.Errorf("validate DepartureRequest value: %w", err)
+	}
+	if err := validateDepartureRequestOriginal(in); err != nil {
+		return fmt.Errorf("validate DepartureRequest value: %w", err)
+	}
+
+	if in == nil {
+		return goa.MissingFieldError("result", "DepartureRequest")
+	}
+
+	var body *jsonDepartureRequestTransport
+	{
+		body = &jsonDepartureRequestTransport{
+			ID:         &in.ID,
+			Channel:    &in.Channel,
+			Handle:     &in.Handle,
+			By:         &in.By,
+			WaitingFor: &in.WaitingFor,
+		}
+		requestedUnix := channelInt64Transport(in.RequestedUnix)
+		body.RequestedUnix = &requestedUnix
+		seq := channelIntTransport(in.Seq)
+		body.Seq = &seq
+	}
+	if err := validatejsonDepartureRequestTransport(body); err != nil {
+		return fmt.Errorf("validate DepartureRequest value: %w", err)
+	}
+	return nil
+}
+
+// DecodeDepartureRequest checks JSON field names from the Goa design and returns a service value.
+func DecodeDepartureRequest(data []byte) (out *DepartureRequest, err error) {
+	root, err := readStrictJSON(data)
+	if err != nil {
+		return out, fmt.Errorf("decode DepartureRequest JSON: %w", err)
+	}
+	if err := validateChannelJSONValue3("", root, ""); err != nil {
+		return out, fmt.Errorf("decode DepartureRequest JSON: %w", err)
+	}
+	var body *jsonDepartureRequestTransport
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		return out, fmt.Errorf("decode DepartureRequest JSON: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return out, fmt.Errorf("decode DepartureRequest JSON: multiple JSON values")
+		}
+		return out, fmt.Errorf("decode DepartureRequest JSON after first value: %w", err)
+	}
+	if err := validatejsonDepartureRequestTransport(body); err != nil {
+		return out, fmt.Errorf("validate DepartureRequest JSON: %w", err)
+	}
+	{
+		out = &DepartureRequest{
+			ID:            *body.ID,
+			Channel:       *body.Channel,
+			Handle:        *body.Handle,
+			By:            *body.By,
+			RequestedUnix: int64(*body.RequestedUnix),
+			Seq:           int(*body.Seq),
+			WaitingFor:    *body.WaitingFor,
+		}
+	}
+	return out, nil
+}
+
+// EncodeDepartureRequestEvent turns a service value into JSON using the field names in the Goa design.
+func EncodeDepartureRequestEvent(in *DepartureRequestEvent) ([]byte, error) {
+	if err := checkDepartureRequestEventValue(in); err != nil {
+		return nil, fmt.Errorf("encode DepartureRequestEvent JSON: %w", err)
+	}
+	if err := validateDepartureRequestEventOriginal(in); err != nil {
+		return nil, fmt.Errorf("validate DepartureRequestEvent value: %w", err)
+	}
+	var body *jsonDepartureRequestEventTransport
+	{
+		body = &jsonDepartureRequestEventTransport{
+			RequestID: &in.RequestID,
+			Handle:    &in.Handle,
+			State:     &in.State,
+		}
+	}
+	if err := validatejsonDepartureRequestEventTransport(body); err != nil {
+		return nil, fmt.Errorf("validate DepartureRequestEvent JSON: %w", err)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode DepartureRequestEvent JSON: %w", err)
+	}
+	return data, nil
+}
+
+// ValidateDepartureRequestEventValue checks the original Go fields against their declared constraints.
+// It returns validation errors without encoding the value as JSON.
+
+func ValidateDepartureRequestEventValue(in *DepartureRequestEvent) error {
+	if err := checkDepartureRequestEventValue(in); err != nil {
+		return fmt.Errorf("validate DepartureRequestEvent value: %w", err)
+	}
+	if err := validateDepartureRequestEventOriginal(in); err != nil {
+		return fmt.Errorf("validate DepartureRequestEvent value: %w", err)
+	}
+
+	if in == nil {
+		return goa.MissingFieldError("result", "DepartureRequestEvent")
+	}
+
+	var body *jsonDepartureRequestEventTransport
+	{
+		body = &jsonDepartureRequestEventTransport{
+			RequestID: &in.RequestID,
+			Handle:    &in.Handle,
+			State:     &in.State,
+		}
+	}
+	if err := validatejsonDepartureRequestEventTransport(body); err != nil {
+		return fmt.Errorf("validate DepartureRequestEvent value: %w", err)
+	}
+	return nil
+}
+
+// DecodeDepartureRequestEvent checks JSON field names from the Goa design and returns a service value.
+func DecodeDepartureRequestEvent(data []byte) (out *DepartureRequestEvent, err error) {
+	root, err := readStrictJSON(data)
+	if err != nil {
+		return out, fmt.Errorf("decode DepartureRequestEvent JSON: %w", err)
+	}
+	if err := validateChannelJSONValue6("", root, ""); err != nil {
+		return out, fmt.Errorf("decode DepartureRequestEvent JSON: %w", err)
+	}
+	var body *jsonDepartureRequestEventTransport
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		return out, fmt.Errorf("decode DepartureRequestEvent JSON: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return out, fmt.Errorf("decode DepartureRequestEvent JSON: multiple JSON values")
+		}
+		return out, fmt.Errorf("decode DepartureRequestEvent JSON after first value: %w", err)
+	}
+	if err := validatejsonDepartureRequestEventTransport(body); err != nil {
+		return out, fmt.Errorf("validate DepartureRequestEvent JSON: %w", err)
+	}
+	{
+		out = &DepartureRequestEvent{
+			RequestID: *body.RequestID,
+			Handle:    *body.Handle,
+			State:     *body.State,
+		}
+	}
+	return out, nil
+}
+
+// EncodeHerdrTeam turns a service value into JSON using the field names in the Goa design.
+func EncodeHerdrTeam(in *HerdrTeam) ([]byte, error) {
+	if err := checkHerdrTeamValue(in); err != nil {
+		return nil, fmt.Errorf("encode HerdrTeam JSON: %w", err)
+	}
+	var body *jsonHerdrTeamTransport
+	{
+		body = &jsonHerdrTeamTransport{
+			ID:     &in.ID,
+			Space:  &in.Space,
+			Folder: &in.Folder,
+		}
+	}
+	if err := validatejsonHerdrTeamTransport(body); err != nil {
+		return nil, fmt.Errorf("validate HerdrTeam JSON: %w", err)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode HerdrTeam JSON: %w", err)
+	}
+	return data, nil
+}
+
+// ValidateHerdrTeamValue checks the original Go fields against their declared constraints.
+// It returns validation errors without encoding the value as JSON.
+
+func ValidateHerdrTeamValue(in *HerdrTeam) error {
+	if err := checkHerdrTeamValue(in); err != nil {
+		return fmt.Errorf("validate HerdrTeam value: %w", err)
+	}
+
+	if in == nil {
+		return goa.MissingFieldError("result", "HerdrTeam")
+	}
+
+	var body *jsonHerdrTeamTransport
+	{
+		body = &jsonHerdrTeamTransport{
+			ID:     &in.ID,
+			Space:  &in.Space,
+			Folder: &in.Folder,
+		}
+	}
+	if err := validatejsonHerdrTeamTransport(body); err != nil {
+		return fmt.Errorf("validate HerdrTeam value: %w", err)
+	}
+	return nil
+}
+
+// DecodeHerdrTeam checks JSON field names from the Goa design and returns a service value.
+func DecodeHerdrTeam(data []byte) (out *HerdrTeam, err error) {
+	root, err := readStrictJSON(data)
+	if err != nil {
+		return out, fmt.Errorf("decode HerdrTeam JSON: %w", err)
+	}
+	if err := validateHerdrTeamJSONValue("", root, ""); err != nil {
+		return out, fmt.Errorf("decode HerdrTeam JSON: %w", err)
+	}
+	var body *jsonHerdrTeamTransport
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		return out, fmt.Errorf("decode HerdrTeam JSON: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return out, fmt.Errorf("decode HerdrTeam JSON: multiple JSON values")
+		}
+		return out, fmt.Errorf("decode HerdrTeam JSON after first value: %w", err)
+	}
+	if err := validatejsonHerdrTeamTransport(body); err != nil {
+		return out, fmt.Errorf("validate HerdrTeam JSON: %w", err)
+	}
+	{
+		out = &HerdrTeam{
+			ID:     *body.ID,
+			Space:  *body.Space,
+			Folder: *body.Folder,
+		}
+	}
+	return out, nil
+}
+
 // EncodeInbox turns a service value into JSON using the field names in the Goa design.
 func EncodeInbox(in *Inbox) ([]byte, error) {
 	if err := checkInboxValue(in); err != nil {
@@ -2814,7 +3698,9 @@ func EncodeMessage(in *Message) ([]byte, error) {
 		body = &jsonMessageTransport{
 			Sender:        &in.Sender,
 			Text:          &in.Text,
+			Standalone:    in.Standalone,
 			ReplyToSender: in.ReplyToSender,
+			Channel:       in.Channel,
 			Human:         in.Human,
 			Model:         in.Model,
 			Gone:          in.Gone,
@@ -2830,6 +3716,13 @@ func EncodeMessage(in *Message) ([]byte, error) {
 		if in.LastSeenUnix != nil {
 			lastSeenUnix := channelInt64Transport(*in.LastSeenUnix)
 			body.LastSeenUnix = &lastSeenUnix
+		}
+		body.Position = encodeMessagePositionToMessagePositionTransport(in.Position)
+		if in.ReplyPosition != nil {
+			body.ReplyPosition = encodeMessagePositionToMessagePositionTransport2(in.ReplyPosition)
+		}
+		if in.Departure != nil {
+			body.Departure = encodeDepartureRequestEventToDepartureRequestEventTransport(in.Departure)
 		}
 	}
 	if err := validatejsonMessageTransport(body); err != nil {
@@ -2862,7 +3755,9 @@ func ValidateMessageValue(in *Message) error {
 		body = &jsonMessageTransport{
 			Sender:        &in.Sender,
 			Text:          &in.Text,
+			Standalone:    in.Standalone,
 			ReplyToSender: in.ReplyToSender,
+			Channel:       in.Channel,
 			Human:         in.Human,
 			Model:         in.Model,
 			Gone:          in.Gone,
@@ -2879,6 +3774,13 @@ func ValidateMessageValue(in *Message) error {
 			lastSeenUnix := channelInt64Transport(*in.LastSeenUnix)
 			body.LastSeenUnix = &lastSeenUnix
 		}
+		body.Position = encodeMessagePositionToMessagePositionTransport(in.Position)
+		if in.ReplyPosition != nil {
+			body.ReplyPosition = encodeMessagePositionToMessagePositionTransport2(in.ReplyPosition)
+		}
+		if in.Departure != nil {
+			body.Departure = encodeDepartureRequestEventToDepartureRequestEventTransport(in.Departure)
+		}
 	}
 	if err := validatejsonMessageTransport(body); err != nil {
 		return fmt.Errorf("validate Message value: %w", err)
@@ -2892,7 +3794,7 @@ func DecodeMessage(data []byte) (out *Message, err error) {
 	if err != nil {
 		return out, fmt.Errorf("decode Message JSON: %w", err)
 	}
-	if err := validateChannelJSONValue3("", root, ""); err != nil {
+	if err := validateChannelJSONValue5("", root, ""); err != nil {
 		return out, fmt.Errorf("decode Message JSON: %w", err)
 	}
 	var body *jsonMessageTransport
@@ -2915,7 +3817,9 @@ func DecodeMessage(data []byte) (out *Message, err error) {
 			Seq:           int(*body.Seq),
 			Sender:        *body.Sender,
 			Text:          *body.Text,
+			Standalone:    body.Standalone,
 			ReplyToSender: body.ReplyToSender,
+			Channel:       body.Channel,
 			SentAtMs:      int64(*body.SentAtMs),
 			Human:         body.Human,
 			Model:         body.Model,
@@ -2928,6 +3832,99 @@ func DecodeMessage(data []byte) (out *Message, err error) {
 		if body.LastSeenUnix != nil {
 			lastSeenUnix := int64(*body.LastSeenUnix)
 			out.LastSeenUnix = &lastSeenUnix
+		}
+		out.Position = decodeMessagePositionTransportToMessagePosition(body.Position)
+		if body.ReplyPosition != nil {
+			out.ReplyPosition = decodeMessagePositionTransportToMessagePosition(body.ReplyPosition)
+		}
+		if body.Departure != nil {
+			out.Departure = decodeDepartureRequestEventTransportToDepartureRequestEvent(body.Departure)
+		}
+	}
+	return out, nil
+}
+
+// EncodeMessagePosition turns a service value into JSON using the field names in the Goa design.
+func EncodeMessagePosition(in *MessagePosition) ([]byte, error) {
+	if err := checkMessagePositionValue(in); err != nil {
+		return nil, fmt.Errorf("encode MessagePosition JSON: %w", err)
+	}
+	if err := validateMessagePositionOriginal(in); err != nil {
+		return nil, fmt.Errorf("validate MessagePosition value: %w", err)
+	}
+	var body *jsonMessagePositionTransport
+	{
+		body = &jsonMessagePositionTransport{
+			Generation: &in.Generation,
+			Anchor:     &in.Anchor,
+		}
+	}
+	if err := validatejsonMessagePositionTransport(body); err != nil {
+		return nil, fmt.Errorf("validate MessagePosition JSON: %w", err)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode MessagePosition JSON: %w", err)
+	}
+	return data, nil
+}
+
+// ValidateMessagePositionValue checks the original Go fields against their declared constraints.
+// It returns validation errors without encoding the value as JSON.
+
+func ValidateMessagePositionValue(in *MessagePosition) error {
+	if err := checkMessagePositionValue(in); err != nil {
+		return fmt.Errorf("validate MessagePosition value: %w", err)
+	}
+	if err := validateMessagePositionOriginal(in); err != nil {
+		return fmt.Errorf("validate MessagePosition value: %w", err)
+	}
+
+	if in == nil {
+		return goa.MissingFieldError("result", "MessagePosition")
+	}
+
+	var body *jsonMessagePositionTransport
+	{
+		body = &jsonMessagePositionTransport{
+			Generation: &in.Generation,
+			Anchor:     &in.Anchor,
+		}
+	}
+	if err := validatejsonMessagePositionTransport(body); err != nil {
+		return fmt.Errorf("validate MessagePosition value: %w", err)
+	}
+	return nil
+}
+
+// DecodeMessagePosition checks JSON field names from the Goa design and returns a service value.
+func DecodeMessagePosition(data []byte) (out *MessagePosition, err error) {
+	root, err := readStrictJSON(data)
+	if err != nil {
+		return out, fmt.Errorf("decode MessagePosition JSON: %w", err)
+	}
+	if err := validateChannelJSONValue7("", root, ""); err != nil {
+		return out, fmt.Errorf("decode MessagePosition JSON: %w", err)
+	}
+	var body *jsonMessagePositionTransport
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		return out, fmt.Errorf("decode MessagePosition JSON: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return out, fmt.Errorf("decode MessagePosition JSON: multiple JSON values")
+		}
+		return out, fmt.Errorf("decode MessagePosition JSON after first value: %w", err)
+	}
+	if err := validatejsonMessagePositionTransport(body); err != nil {
+		return out, fmt.Errorf("validate MessagePosition JSON: %w", err)
+	}
+	{
+		out = &MessagePosition{
+			Generation: *body.Generation,
+			Anchor:     *body.Anchor,
 		}
 	}
 	return out, nil
@@ -2946,6 +3943,7 @@ func EncodePin(in *Pin) ([]byte, error) {
 		body = &jsonPinTransport{
 			Sender: &in.Sender,
 			Text:   &in.Text,
+			Lead:   in.Lead,
 			Human:  in.Human,
 			Model:  in.Model,
 		}
@@ -2982,6 +3980,7 @@ func ValidatePinValue(in *Pin) error {
 		body = &jsonPinTransport{
 			Sender: &in.Sender,
 			Text:   &in.Text,
+			Lead:   in.Lead,
 			Human:  in.Human,
 			Model:  in.Model,
 		}
@@ -3000,7 +3999,7 @@ func DecodePin(data []byte) (out *Pin, err error) {
 	if err != nil {
 		return out, fmt.Errorf("decode Pin JSON: %w", err)
 	}
-	if err := validateChannelJSONValue4("", root, ""); err != nil {
+	if err := validateChannelJSONValue8("", root, ""); err != nil {
 		return out, fmt.Errorf("decode Pin JSON: %w", err)
 	}
 	var body *jsonPinTransport
@@ -3023,6 +4022,7 @@ func DecodePin(data []byte) (out *Pin, err error) {
 			Seq:    int(*body.Seq),
 			Sender: *body.Sender,
 			Text:   *body.Text,
+			Lead:   body.Lead,
 			Human:  body.Human,
 			Model:  body.Model,
 		}
@@ -3097,7 +4097,7 @@ func DecodePosition(data []byte) (out *Position, err error) {
 	if err != nil {
 		return out, fmt.Errorf("decode Position JSON: %w", err)
 	}
-	if err := validateChannelJSONValue6("", root, ""); err != nil {
+	if err := validateChannelJSONValue10("", root, ""); err != nil {
 		return out, fmt.Errorf("decode Position JSON: %w", err)
 	}
 	var body *jsonPositionTransport
@@ -3425,8 +4425,9 @@ func EncodeSwarmView(in *SwarmView) ([]byte, error) {
 	var body *jsonSwarmViewTransport
 	{
 		body = &jsonSwarmViewTransport{
-			Swarm: &in.Swarm,
-			Etag:  &in.Etag,
+			Swarm:                &in.Swarm,
+			AgentLaunchAvailable: in.AgentLaunchAvailable,
+			Etag:                 &in.Etag,
 		}
 		body.Agents = make([]*jsonAgentTransport, len(in.Agents))
 		for i, val := range in.Agents {
@@ -3492,8 +4493,9 @@ func ValidateSwarmViewValue(in *SwarmView) error {
 	var body *jsonSwarmViewTransport
 	{
 		body = &jsonSwarmViewTransport{
-			Swarm: &in.Swarm,
-			Etag:  &in.Etag,
+			Swarm:                &in.Swarm,
+			AgentLaunchAvailable: in.AgentLaunchAvailable,
+			Etag:                 &in.Etag,
 		}
 		body.Agents = make([]*jsonAgentTransport, len(in.Agents))
 		for i, val := range in.Agents {
@@ -3563,8 +4565,9 @@ func DecodeSwarmView(data []byte) (out *SwarmView, err error) {
 	}
 	{
 		out = &SwarmView{
-			Swarm: *body.Swarm,
-			Etag:  *body.Etag,
+			Swarm:                *body.Swarm,
+			AgentLaunchAvailable: body.AgentLaunchAvailable,
+			Etag:                 *body.Etag,
 		}
 		out.Agents = make([]*Agent, len(body.Agents))
 		for i, val := range body.Agents {
@@ -3928,6 +4931,7 @@ func decodeAgentTransportToAgent(v *jsonAgentTransport) *Agent {
 		LastSeenUnix:         int64(*v.LastSeenUnix),
 		WatchingOnThisServer: *v.WatchingOnThisServer,
 		TerminalAvailable:    *v.TerminalAvailable,
+		RegistrationID:       v.RegistrationID,
 		WakeProblem:          v.WakeProblem,
 		UnreadMentions:       int(*v.UnreadMentions),
 	}
@@ -3945,10 +4949,12 @@ func decodeAgentTransportToAgent(v *jsonAgentTransport) *Agent {
 
 func decodeChannelTransportToChannel(v *jsonChannelTransport) *Channel {
 	res := &Channel{
-		Name:      *v.Name,
-		Topic:     v.Topic,
-		HeadSeq:   int(*v.HeadSeq),
-		Undecoded: int(*v.Undecoded),
+		Name:         *v.Name,
+		Generation:   v.Generation,
+		Topic:        v.Topic,
+		HeadSeq:      int(*v.HeadSeq),
+		Undecoded:    int(*v.Undecoded),
+		LeadWithTeam: v.LeadWithTeam,
 	}
 	if v.Pin != nil {
 		res.Pin = decodePinTransportToPin(v.Pin)
@@ -3968,6 +4974,14 @@ func decodeChannelTransportToChannel(v *jsonChannelTransport) *Channel {
 			continue
 		}
 		res.Messages[i] = decodeMessageTransportToMessage(val)
+	}
+	res.Departures = make([]*DepartureRequest, len(v.Departures))
+	for i, val := range v.Departures {
+		if val == nil {
+			res.Departures[i] = nil
+			continue
+		}
+		res.Departures[i] = decodeDepartureRequestTransportToDepartureRequest(val)
 	}
 
 	return res
@@ -4033,6 +5047,30 @@ func decodeDepartedTransportToDeparted(v *jsonDepartedTransport) *Departed {
 	return res
 }
 
+func decodeDepartureRequestEventTransportToDepartureRequestEvent(v *jsonDepartureRequestEventTransport) *DepartureRequestEvent {
+	res := &DepartureRequestEvent{
+		RequestID: *v.RequestID,
+		Handle:    *v.Handle,
+		State:     *v.State,
+	}
+
+	return res
+}
+
+func decodeDepartureRequestTransportToDepartureRequest(v *jsonDepartureRequestTransport) *DepartureRequest {
+	res := &DepartureRequest{
+		ID:            *v.ID,
+		Channel:       *v.Channel,
+		Handle:        *v.Handle,
+		By:            *v.By,
+		RequestedUnix: int64(*v.RequestedUnix),
+		Seq:           int(*v.Seq),
+		WaitingFor:    *v.WaitingFor,
+	}
+
+	return res
+}
+
 func decodeInboxTransportToInbox(v *jsonInboxTransport) *Inbox {
 	res := &Inbox{
 		Recipient: *v.Recipient,
@@ -4052,12 +5090,23 @@ func decodeInboxTransportToInbox(v *jsonInboxTransport) *Inbox {
 	return res
 }
 
+func decodeMessagePositionTransportToMessagePosition(v *jsonMessagePositionTransport) *MessagePosition {
+	res := &MessagePosition{
+		Generation: *v.Generation,
+		Anchor:     *v.Anchor,
+	}
+
+	return res
+}
+
 func decodeMessageTransportToMessage(v *jsonMessageTransport) *Message {
 	res := &Message{
 		Seq:           int(*v.Seq),
 		Sender:        *v.Sender,
 		Text:          *v.Text,
+		Standalone:    v.Standalone,
 		ReplyToSender: v.ReplyToSender,
+		Channel:       v.Channel,
 		SentAtMs:      int64(*v.SentAtMs),
 		Human:         v.Human,
 		Model:         v.Model,
@@ -4071,6 +5120,13 @@ func decodeMessageTransportToMessage(v *jsonMessageTransport) *Message {
 		lastSeenUnix := int64(*v.LastSeenUnix)
 		res.LastSeenUnix = &lastSeenUnix
 	}
+	res.Position = decodeMessagePositionTransportToMessagePosition(v.Position)
+	if v.ReplyPosition != nil {
+		res.ReplyPosition = decodeMessagePositionTransportToMessagePosition(v.ReplyPosition)
+	}
+	if v.Departure != nil {
+		res.Departure = decodeDepartureRequestEventTransportToDepartureRequestEvent(v.Departure)
+	}
 
 	return res
 }
@@ -4080,6 +5136,7 @@ func decodePinTransportToPin(v *jsonPinTransport) *Pin {
 		Seq:    int(*v.Seq),
 		Sender: *v.Sender,
 		Text:   *v.Text,
+		Lead:   v.Lead,
 		Human:  v.Human,
 		Model:  v.Model,
 	}
@@ -4124,6 +5181,7 @@ func encodeAgentToAgentTransport(v *Agent) *jsonAgentTransport {
 		Model:                v.Model,
 		WatchingOnThisServer: &v.WatchingOnThisServer,
 		TerminalAvailable:    &v.TerminalAvailable,
+		RegistrationID:       v.RegistrationID,
 		WakeProblem:          v.WakeProblem,
 	}
 	lastSeenUnix := agentInt64Transport(v.LastSeenUnix)
@@ -4144,8 +5202,10 @@ func encodeAgentToAgentTransport(v *Agent) *jsonAgentTransport {
 
 func encodeChannelToChannelTransport(v *Channel) *jsonChannelTransport {
 	res := &jsonChannelTransport{
-		Name:  &v.Name,
-		Topic: v.Topic,
+		Name:         &v.Name,
+		Generation:   v.Generation,
+		Topic:        v.Topic,
+		LeadWithTeam: v.LeadWithTeam,
 	}
 	headSeq := channelIntTransport(v.HeadSeq)
 	res.HeadSeq = &headSeq
@@ -4169,6 +5229,14 @@ func encodeChannelToChannelTransport(v *Channel) *jsonChannelTransport {
 			continue
 		}
 		res.Messages[i] = encodeMessageToMessageTransport(val)
+	}
+	res.Departures = make([]*jsonDepartureRequestTransport, len(v.Departures))
+	for i, val := range v.Departures {
+		if val == nil {
+			res.Departures[i] = nil
+			continue
+		}
+		res.Departures[i] = encodeDepartureRequestToDepartureRequestTransport(val)
 	}
 
 	return res
@@ -4238,6 +5306,32 @@ func encodeDepartedToDepartedTransport(v *Departed) *jsonDepartedTransport {
 	return res
 }
 
+func encodeDepartureRequestEventToDepartureRequestEventTransport(v *DepartureRequestEvent) *jsonDepartureRequestEventTransport {
+	res := &jsonDepartureRequestEventTransport{
+		RequestID: &v.RequestID,
+		Handle:    &v.Handle,
+		State:     &v.State,
+	}
+
+	return res
+}
+
+func encodeDepartureRequestToDepartureRequestTransport(v *DepartureRequest) *jsonDepartureRequestTransport {
+	res := &jsonDepartureRequestTransport{
+		ID:         &v.ID,
+		Channel:    &v.Channel,
+		Handle:     &v.Handle,
+		By:         &v.By,
+		WaitingFor: &v.WaitingFor,
+	}
+	requestedUnix := channelInt64Transport(v.RequestedUnix)
+	res.RequestedUnix = &requestedUnix
+	seq := channelIntTransport(v.Seq)
+	res.Seq = &seq
+
+	return res
+}
+
 func encodeInboxToInboxTransport(v *Inbox) *jsonInboxTransport {
 	res := &jsonInboxTransport{
 		Recipient: &v.Recipient,
@@ -4260,11 +5354,31 @@ func encodeInboxToInboxTransport(v *Inbox) *jsonInboxTransport {
 	return res
 }
 
+func encodeMessagePositionToMessagePositionTransport(v *MessagePosition) *jsonMessagePositionTransport {
+	res := &jsonMessagePositionTransport{
+		Generation: &v.Generation,
+		Anchor:     &v.Anchor,
+	}
+
+	return res
+}
+
+func encodeMessagePositionToMessagePositionTransport2(v *MessagePosition) *jsonMessagePositionTransport {
+	res := &jsonMessagePositionTransport{
+		Generation: &v.Generation,
+		Anchor:     &v.Anchor,
+	}
+
+	return res
+}
+
 func encodeMessageToMessageTransport(v *Message) *jsonMessageTransport {
 	res := &jsonMessageTransport{
 		Sender:        &v.Sender,
 		Text:          &v.Text,
+		Standalone:    v.Standalone,
 		ReplyToSender: v.ReplyToSender,
+		Channel:       v.Channel,
 		Human:         v.Human,
 		Model:         v.Model,
 		Gone:          v.Gone,
@@ -4280,6 +5394,13 @@ func encodeMessageToMessageTransport(v *Message) *jsonMessageTransport {
 	if v.LastSeenUnix != nil {
 		lastSeenUnix := channelInt64Transport(*v.LastSeenUnix)
 		res.LastSeenUnix = &lastSeenUnix
+	}
+	res.Position = encodeMessagePositionToMessagePositionTransport(v.Position)
+	if v.ReplyPosition != nil {
+		res.ReplyPosition = encodeMessagePositionToMessagePositionTransport2(v.ReplyPosition)
+	}
+	if v.Departure != nil {
+		res.Departure = encodeDepartureRequestEventToDepartureRequestEventTransport(v.Departure)
 	}
 
 	return res
@@ -4289,7 +5410,9 @@ func encodeMessageToMessageTransport2(v *Message) *jsonMessageTransport {
 	res := &jsonMessageTransport{
 		Sender:        &v.Sender,
 		Text:          &v.Text,
+		Standalone:    v.Standalone,
 		ReplyToSender: v.ReplyToSender,
+		Channel:       v.Channel,
 		Human:         v.Human,
 		Model:         v.Model,
 		Gone:          v.Gone,
@@ -4306,6 +5429,13 @@ func encodeMessageToMessageTransport2(v *Message) *jsonMessageTransport {
 		lastSeenUnix := channelInt64Transport(*v.LastSeenUnix)
 		res.LastSeenUnix = &lastSeenUnix
 	}
+	res.Position = encodeMessagePositionToMessagePositionTransport(v.Position)
+	if v.ReplyPosition != nil {
+		res.ReplyPosition = encodeMessagePositionToMessagePositionTransport2(v.ReplyPosition)
+	}
+	if v.Departure != nil {
+		res.Departure = encodeDepartureRequestEventToDepartureRequestEventTransport(v.Departure)
+	}
 
 	return res
 }
@@ -4314,6 +5444,7 @@ func encodePinToPinTransport(v *Pin) *jsonPinTransport {
 	res := &jsonPinTransport{
 		Sender: &v.Sender,
 		Text:   &v.Text,
+		Lead:   v.Lead,
 		Human:  v.Human,
 		Model:  v.Model,
 	}
@@ -4411,6 +5542,13 @@ func validateAgentJSONValue(path string, value any, description string) error {
 			); err != nil {
 				return err
 			}
+		case "registration_id":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "ID of the agent's current registration. A departure request names it, so the request cannot reach a later session that reuses the handle. Absent for people, local services, and records written by older servers.",
+			); err != nil {
+				return err
+			}
 		case "role":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
@@ -4453,6 +5591,7 @@ func validateAgentJSONValue(path string, value any, description string) error {
 				"last_seen_unix",
 				"model",
 				"oldest_unread_mention_ms",
+				"registration_id",
 				"role",
 				"terminal_available",
 				"unread_mentions",
@@ -4572,6 +5711,20 @@ func validateChannelJSONValue(path string, value any, description string) error 
 	sort.Strings(keys)
 	for _, key := range keys {
 		switch key {
+		case "departures":
+			if err := validateChannelJSONValue2(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Pending requests that an agent leave this channel, sorted by handle.",
+			); err != nil {
+				return err
+			}
+		case "generation":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Identity of this channel's stream, even before its first message. Absent if its stream has not been opened.",
+			); err != nil {
+				return err
+			}
 		case "head_seq":
 			if err := validateAgentJSONValue6(
 				generatedJSONChildPath(path, key, false),
@@ -4579,8 +5732,15 @@ func validateChannelJSONValue(path string, value any, description string) error 
 			); err != nil {
 				return err
 			}
+		case "lead_with_team":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "The agent the pin identifies as the channel's lead, as described for the pin's lead, when the channel has at least one other agent. Asked to leave, this agent first waits for a teammate to re-pin the board as the lead. Absent when the pin identifies no agent, and when the lead is the channel's only agent.",
+			); err != nil {
+				return err
+			}
 		case "messages":
-			if err := validateChannelJSONValue2(
+			if err := validateChannelJSONValue4(
 				generatedJSONChildPath(path, key, false),
 				typed[key], "Every retained message, oldest first. Older messages may have been trimmed.",
 			); err != nil {
@@ -4594,14 +5754,14 @@ func validateChannelJSONValue(path string, value any, description string) error 
 				return err
 			}
 		case "pin":
-			if err := validateChannelJSONValue4(
+			if err := validateChannelJSONValue8(
 				generatedJSONChildPath(path, key, false),
 				typed[key], "Active pinned message. Absent when the channel has no pin.",
 			); err != nil {
 				return err
 			}
 		case "positions":
-			if err := validateChannelJSONValue5(
+			if err := validateChannelJSONValue9(
 				generatedJSONChildPath(path, key, false),
 				typed[key], "Read position of every subscribed member, sorted by handle.",
 			); err != nil {
@@ -4623,7 +5783,10 @@ func validateChannelJSONValue(path string, value any, description string) error 
 			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
+				"departures",
+				"generation",
 				"head_seq",
+				"lead_with_team",
 				"messages",
 				"name",
 				"pin",
@@ -4683,6 +5846,131 @@ func validateChannelJSONValue3(path string, value any, description string) error
 	sort.Strings(keys)
 	for _, key := range keys {
 		switch key {
+		case "by":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Person who asked.",
+			); err != nil {
+				return err
+			}
+		case "channel":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Channel the agent is asked to leave.",
+			); err != nil {
+				return err
+			}
+		case "handle":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Agent asked to leave.",
+			); err != nil {
+				return err
+			}
+		case "id":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Request ID. Withdrawing names it, so a request made later for the same agent is never affected.",
+			); err != nil {
+				return err
+			}
+		case "requested_unix":
+			if err := validateAgentJSONValue4(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Unix time in seconds of the request.",
+			); err != nil {
+				return err
+			}
+		case "seq":
+			if err := validateAgentJSONValue6(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Sequence number of the channel line that asked the agent. The agent's handoff report replies to it.",
+			); err != nil {
+				return err
+			}
+		case "waiting_for":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "What the agent's leave of the channel still waits for: 'report' until the agent replies to the request line with its handoff report, 'new_lead' when the agent leads the channel and waits for a teammate to re-pin the board as the lead, and 'leave' when nothing else is needed, including for the channel's last agent. The agent's leave is refused until it is 'leave'.",
+			); err != nil {
+				return err
+			}
+		default:
+			return unknownJSONFieldError(path, key, []string{
+				"by",
+				"channel",
+				"handle",
+				"id",
+				"requested_unix",
+				"seq",
+				"waiting_for",
+			})
+		}
+	}
+	return nil
+}
+
+// validateChannelJSONValue4 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateChannelJSONValue4(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "array", "null", description)
+	}
+	typed, ok := value.([]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "array", decodedJSONType(value), description)
+	}
+	for index, item := range typed {
+		if item == nil {
+			continue
+		}
+		if err := validateChannelJSONValue5(
+			generatedJSONChildPath(path, strconv.Itoa(index), true),
+			item, description,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateChannelJSONValue5 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateChannelJSONValue5(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "object", "null", description)
+	}
+	typed, ok := value.(map[string]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "object", decodedJSONType(value), description)
+	}
+	keys := make([]string, 0, len(typed))
+	for key := range typed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		switch key {
+		case "channel":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "On a direct message, the channel whose view also shows it: the channel the sender chose or Chorus assigned, or the channel of the original a dashboard reply answers. Absent when the message belongs to no channel, and once that channel has been removed, even if a channel with the same name exists again.",
+			); err != nil {
+				return err
+			}
+		case "departure":
+			if err := validateChannelJSONValue6(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Present only on a line Chorus appends to a channel about a person's request that an agent leave it. It is never a member's own words and never answers a question.",
+			); err != nil {
+				return err
+			}
 		case "gone":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
@@ -4711,10 +5999,24 @@ func validateChannelJSONValue3(path string, value any, description string) error
 			); err != nil {
 				return err
 			}
+		case "position":
+			if err := validateChannelJSONValue7(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Position of this published message in the displayed channel or inbox.",
+			); err != nil {
+				return err
+			}
+		case "reply_position":
+			if err := validateChannelJSONValue7(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Position of the original message the person answered. A direct reply names an entry in the person's incoming inbox.",
+			); err != nil {
+				return err
+			}
 		case "reply_to":
 			if err := validateAgentJSONValue6(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Sequence number the sender passed as reply_to. Absent when the message is not a reply. In a direct-message inbox the number is not guaranteed to refer to this inbox.",
+				typed[key], "Number of the channel post being answered, or a legacy sequence supplied by the sender. A legacy direct-message number does not identify its inbox.",
 			); err != nil {
 				return err
 			}
@@ -4746,6 +6048,13 @@ func validateChannelJSONValue3(path string, value any, description string) error
 			); err != nil {
 				return err
 			}
+		case "standalone":
+			if err := validateAgentJSONValue5(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "True when the dashboard published this post without an explicit reply.",
+			); err != nil {
+				return err
+			}
 		case "text":
 			if err := validateAgentJSONValue3(
 				generatedJSONChildPath(path, key, false),
@@ -4755,15 +6064,20 @@ func validateChannelJSONValue3(path string, value any, description string) error
 			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
+				"channel",
+				"departure",
 				"gone",
 				"human",
 				"last_seen_unix",
 				"model",
+				"position",
+				"reply_position",
 				"reply_to",
 				"reply_to_sender",
 				"sender",
 				"sent_at_ms",
 				"seq",
+				"standalone",
 				"text",
 			})
 		}
@@ -4771,8 +6085,104 @@ func validateChannelJSONValue3(path string, value any, description string) error
 	return nil
 }
 
-// validateChannelJSONValue4 checks one value whose JSON shape is fixed by the generated Goa type.
-func validateChannelJSONValue4(path string, value any, description string) error {
+// validateChannelJSONValue6 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateChannelJSONValue6(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "object", "null", description)
+	}
+	typed, ok := value.(map[string]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "object", decodedJSONType(value), description)
+	}
+	keys := make([]string, 0, len(typed))
+	for key := range typed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		switch key {
+		case "handle":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Agent asked to leave.",
+			); err != nil {
+				return err
+			}
+		case "request_id":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "ID of the request the line is about.",
+			); err != nil {
+				return err
+			}
+		case "state":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "What happened: 'requested' when a person asked (the line's sender), 'withdrawn' when a person withdrew the request (the line's sender), 'dropped' when the request ended because another session registered the handle or the agent was forgotten, 'completed' on the agent's own departure line when its leave fulfilled the request.",
+			); err != nil {
+				return err
+			}
+		default:
+			return unknownJSONFieldError(path, key, []string{
+				"handle",
+				"request_id",
+				"state",
+			})
+		}
+	}
+	return nil
+}
+
+// validateChannelJSONValue7 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateChannelJSONValue7(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "object", "null", description)
+	}
+	typed, ok := value.(map[string]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "object", decodedJSONType(value), description)
+	}
+	keys := make([]string, 0, len(typed))
+	for key := range typed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		switch key {
+		case "anchor":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Exact stored entry identifier.",
+			); err != nil {
+				return err
+			}
+		case "generation":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Stream incarnation that owns the entry.",
+			); err != nil {
+				return err
+			}
+		default:
+			return unknownJSONFieldError(path, key, []string{
+				"anchor",
+				"generation",
+			})
+		}
+	}
+	return nil
+}
+
+// validateChannelJSONValue8 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateChannelJSONValue8(path string, value any, description string) error {
 	field := path
 	if field == "" {
 		field = "$payload"
@@ -4795,6 +6205,13 @@ func validateChannelJSONValue4(path string, value any, description string) error
 			if err := validateAgentJSONValue5(
 				generatedJSONChildPath(path, key, false),
 				typed[key], "True when the sender had declared model 'human' when the message was pinned. Absent otherwise.",
+			); err != nil {
+				return err
+			}
+		case "lead":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Handle the pin declares as the channel's lead. A pin declares a lead when its text starts with 'Lead: @' and a handle that ends the text or is followed by a character that cannot be part of a handle, as in 'Lead: @lead | Goal: ...'. Absent when the text starts any other way, for example '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in any letter case, which mentions every member rather than one agent. The handle keeps the pin's exact spelling. Handles that differ only in letter case belong to distinct agents, although a mention of either spelling addresses all of them, so use the lead only when exactly one subscribed agent's handle matches it without regard to case and that handle is spelled exactly as declared. The declaration only names a handle: it never shows that the agent is present, subscribed, or agreed to lead, and never establishes who the agent is.",
 			); err != nil {
 				return err
 			}
@@ -4829,6 +6246,7 @@ func validateChannelJSONValue4(path string, value any, description string) error
 		default:
 			return unknownJSONFieldError(path, key, []string{
 				"human",
+				"lead",
 				"model",
 				"sender",
 				"seq",
@@ -4839,8 +6257,8 @@ func validateChannelJSONValue4(path string, value any, description string) error
 	return nil
 }
 
-// validateChannelJSONValue5 checks one value whose JSON shape is fixed by the generated Goa type.
-func validateChannelJSONValue5(path string, value any, description string) error {
+// validateChannelJSONValue9 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateChannelJSONValue9(path string, value any, description string) error {
 	field := path
 	if field == "" {
 		field = "$payload"
@@ -4856,7 +6274,7 @@ func validateChannelJSONValue5(path string, value any, description string) error
 		if item == nil {
 			continue
 		}
-		if err := validateChannelJSONValue6(
+		if err := validateChannelJSONValue10(
 			generatedJSONChildPath(path, strconv.Itoa(index), true),
 			item, description,
 		); err != nil {
@@ -4866,8 +6284,8 @@ func validateChannelJSONValue5(path string, value any, description string) error
 	return nil
 }
 
-// validateChannelJSONValue6 checks one value whose JSON shape is fixed by the generated Goa type.
-func validateChannelJSONValue6(path string, value any, description string) error {
+// validateChannelJSONValue10 checks one value whose JSON shape is fixed by the generated Goa type.
+func validateChannelJSONValue10(path string, value any, description string) error {
 	field := path
 	if field == "" {
 		field = "$payload"
@@ -5264,6 +6682,58 @@ func validateDepartedJSONValue(path string, value any, description string) error
 	return nil
 }
 
+// validateHerdrTeamJSONValue checks one value whose JSON shape is fixed by the generated Goa type.
+func validateHerdrTeamJSONValue(path string, value any, description string) error {
+	field := path
+	if field == "" {
+		field = "$payload"
+	}
+	if value == nil {
+		return invalidGeneratedFieldTypeError(field, "object", "null", description)
+	}
+	typed, ok := value.(map[string]any)
+	if !ok {
+		return invalidGeneratedFieldTypeError(field, "object", decodedJSONType(value), description)
+	}
+	keys := make([]string, 0, len(typed))
+	for key := range typed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		switch key {
+		case "folder":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Local checkout the new agent will use.",
+			); err != nil {
+				return err
+			}
+		case "id":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Identifier of this verified Herdr team and checkout.",
+			); err != nil {
+				return err
+			}
+		case "space":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Name of the team's Herdr space.",
+			); err != nil {
+				return err
+			}
+		default:
+			return unknownJSONFieldError(path, key, []string{
+				"folder",
+				"id",
+				"space",
+			})
+		}
+	}
+	return nil
+}
+
 // validateInboxJSONValue checks one value whose JSON shape is fixed by the generated Goa type.
 func validateInboxJSONValue(path string, value any, description string) error {
 	field := path
@@ -5349,7 +6819,7 @@ func validateInboxJSONValue2(path string, value any, description string) error {
 		if item == nil {
 			continue
 		}
-		if err := validateChannelJSONValue3(
+		if err := validateChannelJSONValue5(
 			generatedJSONChildPath(path, strconv.Itoa(index), true),
 			item, description,
 		); err != nil {
@@ -5380,7 +6850,7 @@ func validatePostMessageResultJSONValue(path string, value any, description stri
 	for _, key := range keys {
 		switch key {
 		case "message":
-			if err := validateChannelJSONValue3(
+			if err := validateChannelJSONValue5(
 				generatedJSONChildPath(path, key, false),
 				typed[key], "The published message.",
 			); err != nil {
@@ -5510,6 +6980,13 @@ func validateSwarmViewJSONValue(path string, value any, description string) erro
 	sort.Strings(keys)
 	for _, key := range keys {
 		switch key {
+		case "agent_launch_available":
+			if err := validateAgentJSONValue5(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "True when this local dashboard can open the Herdr agent chooser. Read the channel's teams when the person chooses Add agent.",
+			); err != nil {
+				return err
+			}
 		case "agents":
 			if err := validateSwarmViewJSONValue2(
 				generatedJSONChildPath(path, key, false),
@@ -5561,6 +7038,7 @@ func validateSwarmViewJSONValue(path string, value any, description string) erro
 			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
+				"agent_launch_available",
 				"agents",
 				"attention",
 				"channels",
@@ -6066,6 +7544,11 @@ func checkAgentAgentValue(in *Agent, active map[any]bool) (string, error) {
 				return generatedJSONChildPath(generatedJSONChildPath("", "channels", false), strconv.Itoa(index1), true), fmt.Errorf("invalid UTF-8")
 			}
 		}
+		if in.RegistrationID != nil {
+			if !utf8.ValidString(string(*in.RegistrationID)) {
+				return generatedJSONChildPath("", "registration_id", false), fmt.Errorf("invalid UTF-8")
+			}
+		}
 		if in.WakeProblem != nil {
 			if !utf8.ValidString(string(*in.WakeProblem)) {
 				return generatedJSONChildPath("", "wake_problem", false), fmt.Errorf("invalid UTF-8")
@@ -6101,6 +7584,11 @@ func checkChannelChannelValue(in *Channel, active map[any]bool) (string, error) 
 		if !utf8.ValidString(string(in.Name)) {
 			return generatedJSONChildPath("", "name", false), fmt.Errorf("invalid UTF-8")
 		}
+		if in.Generation != nil {
+			if !utf8.ValidString(string(*in.Generation)) {
+				return generatedJSONChildPath("", "generation", false), fmt.Errorf("invalid UTF-8")
+			}
+		}
 		if in.Topic != nil {
 			if !utf8.ValidString(string(*in.Topic)) {
 				return generatedJSONChildPath("", "topic", false), fmt.Errorf("invalid UTF-8")
@@ -6123,6 +7611,18 @@ func checkChannelChannelValue(in *Channel, active map[any]bool) (string, error) 
 				return generatedJSONChildPath(generatedJSONChildPath("", "messages", false), strconv.Itoa(index1), true) + suffix, err
 			}
 		}
+		for index1, item1 := range in.Departures {
+			_ = index1
+			_ = item1
+			if suffix, err := checkChannelDepartureRequestValue(item1, active); err != nil {
+				return generatedJSONChildPath(generatedJSONChildPath("", "departures", false), strconv.Itoa(index1), true) + suffix, err
+			}
+		}
+		if in.LeadWithTeam != nil {
+			if !utf8.ValidString(string(*in.LeadWithTeam)) {
+				return generatedJSONChildPath("", "lead_with_team", false), fmt.Errorf("invalid UTF-8")
+			}
+		}
 	}
 	return "", nil
 }
@@ -6143,6 +7643,11 @@ func checkChannelPinValue(in *Pin, active map[any]bool) (string, error) {
 		}
 		if !utf8.ValidString(string(in.Text)) {
 			return generatedJSONChildPath("", "text", false), fmt.Errorf("invalid UTF-8")
+		}
+		if in.Lead != nil {
+			if !utf8.ValidString(string(*in.Lead)) {
+				return generatedJSONChildPath("", "lead", false), fmt.Errorf("invalid UTF-8")
+			}
 		}
 		if in.Model != nil {
 			if !utf8.ValidString(string(*in.Model)) {
@@ -6188,9 +7693,20 @@ func checkChannelMessageValue(in *Message, active map[any]bool) (string, error) 
 		if !utf8.ValidString(string(in.Text)) {
 			return generatedJSONChildPath("", "text", false), fmt.Errorf("invalid UTF-8")
 		}
+		if suffix, err := checkChannelMessagePositionValue(in.Position, active); err != nil {
+			return generatedJSONChildPath("", "position", false) + suffix, err
+		}
+		if suffix, err := checkChannelMessagePositionValue(in.ReplyPosition, active); err != nil {
+			return generatedJSONChildPath("", "reply_position", false) + suffix, err
+		}
 		if in.ReplyToSender != nil {
 			if !utf8.ValidString(string(*in.ReplyToSender)) {
 				return generatedJSONChildPath("", "reply_to_sender", false), fmt.Errorf("invalid UTF-8")
+			}
+		}
+		if in.Channel != nil {
+			if !utf8.ValidString(string(*in.Channel)) {
+				return generatedJSONChildPath("", "channel", false), fmt.Errorf("invalid UTF-8")
 			}
 		}
 		if in.Model != nil {
@@ -6202,6 +7718,84 @@ func checkChannelMessageValue(in *Message, active map[any]bool) (string, error) 
 			if !utf8.ValidString(string(*in.Gone)) {
 				return generatedJSONChildPath("", "gone", false), fmt.Errorf("invalid UTF-8")
 			}
+		}
+		if suffix, err := checkChannelDepartureRequestEventValue(in.Departure, active); err != nil {
+			return generatedJSONChildPath("", "departure", false) + suffix, err
+		}
+	}
+	return "", nil
+}
+
+// checkChannelMessagePositionValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkChannelMessagePositionValue(in *MessagePosition, active map[any]bool) (string, error) {
+	if in == nil {
+		return "", nil
+	}
+	if active[in] {
+		return "", fmt.Errorf("cyclic Go value")
+	}
+	active[in] = true
+	defer delete(active, in)
+	if in != nil {
+		if !utf8.ValidString(string(in.Generation)) {
+			return generatedJSONChildPath("", "generation", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.Anchor)) {
+			return generatedJSONChildPath("", "anchor", false), fmt.Errorf("invalid UTF-8")
+		}
+	}
+	return "", nil
+}
+
+// checkChannelDepartureRequestEventValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkChannelDepartureRequestEventValue(in *DepartureRequestEvent, active map[any]bool) (string, error) {
+	if in == nil {
+		return "", nil
+	}
+	if active[in] {
+		return "", fmt.Errorf("cyclic Go value")
+	}
+	active[in] = true
+	defer delete(active, in)
+	if in != nil {
+		if !utf8.ValidString(string(in.RequestID)) {
+			return generatedJSONChildPath("", "request_id", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.Handle)) {
+			return generatedJSONChildPath("", "handle", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.State)) {
+			return generatedJSONChildPath("", "state", false), fmt.Errorf("invalid UTF-8")
+		}
+	}
+	return "", nil
+}
+
+// checkChannelDepartureRequestValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkChannelDepartureRequestValue(in *DepartureRequest, active map[any]bool) (string, error) {
+	if in == nil {
+		return "", nil
+	}
+	if active[in] {
+		return "", fmt.Errorf("cyclic Go value")
+	}
+	active[in] = true
+	defer delete(active, in)
+	if in != nil {
+		if !utf8.ValidString(string(in.ID)) {
+			return generatedJSONChildPath("", "id", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.Channel)) {
+			return generatedJSONChildPath("", "channel", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.Handle)) {
+			return generatedJSONChildPath("", "handle", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.By)) {
+			return generatedJSONChildPath("", "by", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.WaitingFor)) {
+			return generatedJSONChildPath("", "waiting_for", false), fmt.Errorf("invalid UTF-8")
 		}
 	}
 	return "", nil
@@ -6380,6 +7974,66 @@ func checkDepartedDepartedValue(in *Departed, active map[any]bool) (string, erro
 	return "", nil
 }
 
+// checkDepartureRequestValue checks text and cycles before conversion.
+func checkDepartureRequestValue(in *DepartureRequest) error {
+	if in == nil {
+		return fmt.Errorf("missing root value")
+	}
+	active := make(map[any]bool)
+	if suffix, err := checkChannelDepartureRequestValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
+	}
+	return nil
+}
+
+// checkDepartureRequestEventValue checks text and cycles before conversion.
+func checkDepartureRequestEventValue(in *DepartureRequestEvent) error {
+	if in == nil {
+		return fmt.Errorf("missing root value")
+	}
+	active := make(map[any]bool)
+	if suffix, err := checkChannelDepartureRequestEventValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
+	}
+	return nil
+}
+
+// checkHerdrTeamValue checks text and cycles before conversion.
+func checkHerdrTeamValue(in *HerdrTeam) error {
+	if in == nil {
+		return fmt.Errorf("missing root value")
+	}
+	active := make(map[any]bool)
+	if suffix, err := checkHerdrTeamHerdrTeamValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
+	}
+	return nil
+}
+
+// checkHerdrTeamHerdrTeamValue checks one generated value on the active path, returning the failing JSON path suffix only on error.
+func checkHerdrTeamHerdrTeamValue(in *HerdrTeam, active map[any]bool) (string, error) {
+	if in == nil {
+		return "", nil
+	}
+	if active[in] {
+		return "", fmt.Errorf("cyclic Go value")
+	}
+	active[in] = true
+	defer delete(active, in)
+	if in != nil {
+		if !utf8.ValidString(string(in.ID)) {
+			return generatedJSONChildPath("", "id", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.Space)) {
+			return generatedJSONChildPath("", "space", false), fmt.Errorf("invalid UTF-8")
+		}
+		if !utf8.ValidString(string(in.Folder)) {
+			return generatedJSONChildPath("", "folder", false), fmt.Errorf("invalid UTF-8")
+		}
+	}
+	return "", nil
+}
+
 // checkInboxValue checks text and cycles before conversion.
 func checkInboxValue(in *Inbox) error {
 	if in == nil {
@@ -6424,6 +8078,18 @@ func checkMessageValue(in *Message) error {
 	}
 	active := make(map[any]bool)
 	if suffix, err := checkChannelMessageValue(in, active); err != nil {
+		return fmt.Errorf("%s%s: %w", "$", suffix, err)
+	}
+	return nil
+}
+
+// checkMessagePositionValue checks text and cycles before conversion.
+func checkMessagePositionValue(in *MessagePosition) error {
+	if in == nil {
+		return fmt.Errorf("missing root value")
+	}
+	active := make(map[any]bool)
+	if suffix, err := checkChannelMessagePositionValue(in, active); err != nil {
 		return fmt.Errorf("%s%s: %w", "$", suffix, err)
 	}
 	return nil

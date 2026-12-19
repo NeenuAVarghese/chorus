@@ -16,6 +16,26 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
+// OpenAgentChooserRequestBody is the type of the "view" service
+// "open_agent_chooser" endpoint HTTP request body.
+type OpenAgentChooserRequestBody struct {
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation string `form:"generation" json:"generation" xml:"generation"`
+	// Identifier of the Herdr team and checkout the person selected.
+	Team string `form:"team" json:"team" xml:"team"`
+}
+
+// PrepareAgentJoinRequestBody is the type of the "view" service
+// "prepare_agent_join" endpoint HTTP request body.
+type PrepareAgentJoinRequestBody struct {
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation string `form:"generation" json:"generation" xml:"generation"`
+	// Handle assigned to the new terminal by the local launcher.
+	Agent string `form:"agent" json:"agent" xml:"agent"`
+}
+
 // PostMessageRequestBody is the type of the "view" service "post_message"
 // endpoint HTTP request body.
 type PostMessageRequestBody struct {
@@ -31,8 +51,24 @@ type PostMessageRequestBody struct {
 	Text string `form:"text" json:"text" xml:"text"`
 	// Sequence number of the message being replied to.
 	ReplyTo *int `form:"reply_to,omitempty" json:"reply_to,omitempty" xml:"reply_to,omitempty"`
+	// Exact message selected as a reply. Omit reply_to. For a direct reply, select
+	// an incoming message from the recipient.
+	ReplyPosition *MessagePositionRequestBody `form:"reply_position,omitempty" json:"reply_position,omitempty" xml:"reply_position,omitempty"`
 	// When true, replace the target channel's active pin.
 	Pin bool `form:"pin" json:"pin" xml:"pin"`
+}
+
+// RequestDepartureRequestBody is the type of the "view" service
+// "request_departure" endpoint HTTP request body.
+type RequestDepartureRequestBody struct {
+	// Channel the agent is asked to leave, including '#'.
+	Channel string `form:"channel" json:"channel" xml:"channel"`
+	// Generation of the channel shown in the confirmation.
+	Generation string `form:"generation" json:"generation" xml:"generation"`
+	// Agent asked to leave.
+	Handle string `form:"handle" json:"handle" xml:"handle"`
+	// The agent's registration ID as the dashboard showed it.
+	RegistrationID string `form:"registration_id" json:"registration_id" xml:"registration_id"`
 }
 
 // SeenRequestBody is the type of the "view" service "seen" endpoint HTTP
@@ -52,6 +88,16 @@ type ForgetRequestBody struct {
 // ObserveTerminalStreamingBody is the type of the "view" service
 // "observe_terminal" endpoint HTTP request body.
 type ObserveTerminalStreamingBody TerminalCreditStreamingBody
+
+// HerdrTeamsResponseBody is the type of the "view" service "herdr_teams"
+// endpoint HTTP response body.
+type HerdrTeamsResponseBody struct {
+	// Verified local teams containing a subscribed agent.
+	Teams []*HerdrTeamResponseBody `form:"teams,omitempty" json:"teams,omitempty" xml:"teams,omitempty"`
+	// Pulse generation of the selected channel. Omit when first listing teams and
+	// return it unchanged when opening or confirming the chooser.
+	Generation *string `form:"generation,omitempty" json:"generation,omitempty" xml:"generation,omitempty"`
+}
 
 // SwarmsResponseBody is the type of the "view" service "swarms" endpoint HTTP
 // response body.
@@ -80,6 +126,9 @@ type ViewResponseBody struct {
 	// Unseen counts for the person named in Chorus-Viewer, present only on that
 	// person's local view request.
 	Attention *DashboardAttentionResponseBody `form:"attention,omitempty" json:"attention,omitempty" xml:"attention,omitempty"`
+	// True when this local dashboard can open the Herdr agent chooser. Read the
+	// channel's teams when the person chooses Add agent.
+	AgentLaunchAvailable *bool `form:"agent_launch_available,omitempty" json:"agent_launch_available,omitempty" xml:"agent_launch_available,omitempty"`
 }
 
 // PostMessageResponseBody is the type of the "view" service "post_message"
@@ -89,6 +138,31 @@ type PostMessageResponseBody struct {
 	Target *string `form:"target,omitempty" json:"target,omitempty" xml:"target,omitempty"`
 	// The published message.
 	Message *MessageResponseBody `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
+// RequestDepartureResponseBody is the type of the "view" service
+// "request_departure" endpoint HTTP response body.
+type RequestDepartureResponseBody struct {
+	// Request ID. Withdrawing names it, so a request made later for the same agent
+	// is never affected.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Channel the agent is asked to leave.
+	Channel *string `form:"channel,omitempty" json:"channel,omitempty" xml:"channel,omitempty"`
+	// Agent asked to leave.
+	Handle *string `form:"handle,omitempty" json:"handle,omitempty" xml:"handle,omitempty"`
+	// Person who asked.
+	By *string `form:"by,omitempty" json:"by,omitempty" xml:"by,omitempty"`
+	// Unix time in seconds of the request.
+	RequestedUnix *int64 `form:"requested_unix,omitempty" json:"requested_unix,omitempty" xml:"requested_unix,omitempty"`
+	// Sequence number of the channel line that asked the agent. The agent's
+	// handoff report replies to it.
+	Seq *int `form:"seq,omitempty" json:"seq,omitempty" xml:"seq,omitempty"`
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor *string `form:"waiting_for,omitempty" json:"waiting_for,omitempty" xml:"waiting_for,omitempty"`
 }
 
 // ForgetResponseBody is the type of the "view" service "forget" endpoint HTTP
@@ -102,6 +176,168 @@ type ForgetResponseBody struct {
 // "observe_terminal" endpoint HTTP response body.
 type ObserveTerminalResponseBody struct {
 	Event *EventResponseBody `form:"event,omitempty" json:"event,omitempty" xml:"event,omitempty"`
+}
+
+// HerdrTeamsNotFoundResponseBody is the type of the "view" service
+// "herdr_teams" endpoint HTTP response body for the "not_found" error.
+type HerdrTeamsNotFoundResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// HerdrTeamsConflictResponseBody is the type of the "view" service
+// "herdr_teams" endpoint HTTP response body for the "conflict" error.
+type HerdrTeamsConflictResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// HerdrTeamsUnavailableResponseBody is the type of the "view" service
+// "herdr_teams" endpoint HTTP response body for the "unavailable" error.
+type HerdrTeamsUnavailableResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// OpenAgentChooserNotFoundResponseBody is the type of the "view" service
+// "open_agent_chooser" endpoint HTTP response body for the "not_found" error.
+type OpenAgentChooserNotFoundResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// OpenAgentChooserConflictResponseBody is the type of the "view" service
+// "open_agent_chooser" endpoint HTTP response body for the "conflict" error.
+type OpenAgentChooserConflictResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// OpenAgentChooserUnavailableResponseBody is the type of the "view" service
+// "open_agent_chooser" endpoint HTTP response body for the "unavailable" error.
+type OpenAgentChooserUnavailableResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// PrepareAgentJoinNotFoundResponseBody is the type of the "view" service
+// "prepare_agent_join" endpoint HTTP response body for the "not_found" error.
+type PrepareAgentJoinNotFoundResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// PrepareAgentJoinConflictResponseBody is the type of the "view" service
+// "prepare_agent_join" endpoint HTTP response body for the "conflict" error.
+type PrepareAgentJoinConflictResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// PrepareAgentJoinUnavailableResponseBody is the type of the "view" service
+// "prepare_agent_join" endpoint HTTP response body for the "unavailable" error.
+type PrepareAgentJoinUnavailableResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
 }
 
 // PostMessageInvalidTargetResponseBody is the type of the "view" service
@@ -122,9 +358,122 @@ type PostMessageInvalidTargetResponseBody struct {
 	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
 }
 
+// PostMessageInvalidReplyResponseBody is the type of the "view" service
+// "post_message" endpoint HTTP response body for the "invalid_reply" error.
+type PostMessageInvalidReplyResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
 // PostMessageHandleInUseResponseBody is the type of the "view" service
 // "post_message" endpoint HTTP response body for the "handle_in_use" error.
 type PostMessageHandleInUseResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// RequestDepartureInvalidViewerResponseBody is the type of the "view" service
+// "request_departure" endpoint HTTP response body for the "invalid_viewer"
+// error.
+type RequestDepartureInvalidViewerResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// RequestDepartureAgentUnavailableResponseBody is the type of the "view"
+// service "request_departure" endpoint HTTP response body for the
+// "agent_unavailable" error.
+type RequestDepartureAgentUnavailableResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// RequestDepartureChannelChangedResponseBody is the type of the "view" service
+// "request_departure" endpoint HTTP response body for the "channel_changed"
+// error.
+type RequestDepartureChannelChangedResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// WithdrawDepartureInvalidViewerResponseBody is the type of the "view" service
+// "withdraw_departure" endpoint HTTP response body for the "invalid_viewer"
+// error.
+type WithdrawDepartureInvalidViewerResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
+// WithdrawDepartureRequestEndedResponseBody is the type of the "view" service
+// "withdraw_departure" endpoint HTTP response body for the "request_ended"
+// error.
+type WithdrawDepartureRequestEndedResponseBody struct {
 	// Name is the name of this class of errors.
 	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
 	// ID is a unique identifier for this particular occurrence of the problem.
@@ -195,6 +544,16 @@ type ObserveTerminalTerminalUnavailableResponseBody struct {
 	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
 }
 
+// HerdrTeamResponseBody is used to define fields on response body types.
+type HerdrTeamResponseBody struct {
+	// Identifier of this verified Herdr team and checkout.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Name of the team's Herdr space.
+	Space *string `form:"space,omitempty" json:"space,omitempty" xml:"space,omitempty"`
+	// Local checkout the new agent will use.
+	Folder *string `form:"folder,omitempty" json:"folder,omitempty" xml:"folder,omitempty"`
+}
+
 // AgentResponseBody is used to define fields on response body types.
 type AgentResponseBody struct {
 	// Participant handle (without '@').
@@ -214,6 +573,10 @@ type AgentResponseBody struct {
 	WatchingOnThisServer *bool `form:"watching_on_this_server,omitempty" json:"watching_on_this_server,omitempty" xml:"watching_on_this_server,omitempty"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable *bool `form:"terminal_available,omitempty" json:"terminal_available,omitempty" xml:"terminal_available,omitempty"`
+	// ID of the agent's current registration. A departure request names it, so the
+	// request cannot reach a later session that reuses the handle. Absent for
+	// people, local services, and records written by older servers.
+	RegistrationID *string `form:"registration_id,omitempty" json:"registration_id,omitempty" xml:"registration_id,omitempty"`
 	// Why this agent may miss messages. 'Notified, messages unread' means its
 	// watch printed a notice at least two minutes ago and the agent still has not
 	// read. 'No Chorus watch running' means the agent has no active watch.
@@ -259,6 +622,9 @@ type DepartedResponseBody struct {
 type ChannelResponseBody struct {
 	// Channel name including '#'.
 	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// Identity of this channel's stream, even before its first message. Absent if
+	// its stream has not been opened.
+	Generation *string `form:"generation,omitempty" json:"generation,omitempty" xml:"generation,omitempty"`
 	// Channel topic. Absent when none was set.
 	Topic *string `form:"topic,omitempty" json:"topic,omitempty" xml:"topic,omitempty"`
 	// Active pinned message. Absent when the channel has no pin.
@@ -273,6 +639,14 @@ type ChannelResponseBody struct {
 	// missing from messages and have no sequence number; the dashboard says how
 	// many could not be shown.
 	Undecoded *int `form:"undecoded,omitempty" json:"undecoded,omitempty" xml:"undecoded,omitempty"`
+	// Pending requests that an agent leave this channel, sorted by handle.
+	Departures []*DepartureRequestResponseBody `form:"departures,omitempty" json:"departures,omitempty" xml:"departures,omitempty"`
+	// The agent the pin identifies as the channel's lead, as described for the
+	// pin's lead, when the channel has at least one other agent. Asked to leave,
+	// this agent first waits for a teammate to re-pin the board as the lead.
+	// Absent when the pin identifies no agent, and when the lead is the channel's
+	// only agent.
+	LeadWithTeam *string `form:"lead_with_team,omitempty" json:"lead_with_team,omitempty" xml:"lead_with_team,omitempty"`
 }
 
 // PinResponseBody is used to define fields on response body types.
@@ -283,6 +657,20 @@ type PinResponseBody struct {
 	Sender *string `form:"sender,omitempty" json:"sender,omitempty" xml:"sender,omitempty"`
 	// Pinned message body exactly as sent.
 	Text *string `form:"text,omitempty" json:"text,omitempty" xml:"text,omitempty"`
+	// Handle the pin declares as the channel's lead. A pin declares a lead when
+	// its text starts with 'Lead: @' and a handle that ends the text or is
+	// followed by a character that cannot be part of a handle, as in 'Lead: @lead
+	// | Goal: ...'. Absent when the text starts any other way, for example
+	// '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in
+	// any letter case, which mentions every member rather than one agent. The
+	// handle keeps the pin's exact spelling. Handles that differ only in letter
+	// case belong to distinct agents, although a mention of either spelling
+	// addresses all of them, so use the lead only when exactly one subscribed
+	// agent's handle matches it without regard to case and that handle is spelled
+	// exactly as declared. The declaration only names a handle: it never shows
+	// that the agent is present, subscribed, or agreed to lead, and never
+	// establishes who the agent is.
+	Lead *string `form:"lead,omitempty" json:"lead,omitempty" xml:"lead,omitempty"`
 	// True when the sender had declared model 'human' when the message was pinned.
 	// Absent otherwise.
 	Human *bool `form:"human,omitempty" json:"human,omitempty" xml:"human,omitempty"`
@@ -313,13 +701,24 @@ type MessageResponseBody struct {
 	Sender *string `form:"sender,omitempty" json:"sender,omitempty" xml:"sender,omitempty"`
 	// Message body exactly as sent.
 	Text *string `form:"text,omitempty" json:"text,omitempty" xml:"text,omitempty"`
-	// Sequence number the sender passed as reply_to. Absent when the message is
-	// not a reply. In a direct-message inbox the number is not guaranteed to refer
-	// to this inbox.
+	// Position of this published message in the displayed channel or inbox.
+	Position *MessagePositionResponseBody `form:"position,omitempty" json:"position,omitempty" xml:"position,omitempty"`
+	// Position of the original message the person answered. A direct reply names
+	// an entry in the person's incoming inbox.
+	ReplyPosition *MessagePositionResponseBody `form:"reply_position,omitempty" json:"reply_position,omitempty" xml:"reply_position,omitempty"`
+	// True when the dashboard published this post without an explicit reply.
+	Standalone *bool `form:"standalone,omitempty" json:"standalone,omitempty" xml:"standalone,omitempty"`
+	// Number of the channel post being answered, or a legacy sequence supplied by
+	// the sender. A legacy direct-message number does not identify its inbox.
 	ReplyTo *int `form:"reply_to,omitempty" json:"reply_to,omitempty" xml:"reply_to,omitempty"`
 	// Exact handle of the author this channel reply answers, even if that post has
 	// been trimmed. Absent on direct messages and when the author is unknown.
 	ReplyToSender *string `form:"reply_to_sender,omitempty" json:"reply_to_sender,omitempty" xml:"reply_to_sender,omitempty"`
+	// On a direct message, the channel whose view also shows it: the channel the
+	// sender chose or Chorus assigned, or the channel of the original a dashboard
+	// reply answers. Absent when the message belongs to no channel, and once that
+	// channel has been removed, even if a channel with the same name exists again.
+	Channel *string `form:"channel,omitempty" json:"channel,omitempty" xml:"channel,omitempty"`
 	// Unix time in milliseconds when Redis stored the message, taken from its
 	// stream entry ID.
 	SentAtMs *int64 `form:"sent_at_ms,omitempty" json:"sent_at_ms,omitempty" xml:"sent_at_ms,omitempty"`
@@ -339,6 +738,57 @@ type MessageResponseBody struct {
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.
 	LastSeenUnix *int64 `form:"last_seen_unix,omitempty" json:"last_seen_unix,omitempty" xml:"last_seen_unix,omitempty"`
+	// Present only on a line Chorus appends to a channel about a person's request
+	// that an agent leave it. It is never a member's own words and never answers a
+	// question.
+	Departure *DepartureRequestEventResponseBody `form:"departure,omitempty" json:"departure,omitempty" xml:"departure,omitempty"`
+}
+
+// MessagePositionResponseBody is used to define fields on response body types.
+type MessagePositionResponseBody struct {
+	// Stream incarnation that owns the entry.
+	Generation *string `form:"generation,omitempty" json:"generation,omitempty" xml:"generation,omitempty"`
+	// Exact stored entry identifier.
+	Anchor *string `form:"anchor,omitempty" json:"anchor,omitempty" xml:"anchor,omitempty"`
+}
+
+// DepartureRequestEventResponseBody is used to define fields on response body
+// types.
+type DepartureRequestEventResponseBody struct {
+	// ID of the request the line is about.
+	RequestID *string `form:"request_id,omitempty" json:"request_id,omitempty" xml:"request_id,omitempty"`
+	// Agent asked to leave.
+	Handle *string `form:"handle,omitempty" json:"handle,omitempty" xml:"handle,omitempty"`
+	// What happened: 'requested' when a person asked (the line's sender),
+	// 'withdrawn' when a person withdrew the request (the line's sender),
+	// 'dropped' when the request ended because another session registered the
+	// handle or the agent was forgotten, 'completed' on the agent's own departure
+	// line when its leave fulfilled the request.
+	State *string `form:"state,omitempty" json:"state,omitempty" xml:"state,omitempty"`
+}
+
+// DepartureRequestResponseBody is used to define fields on response body types.
+type DepartureRequestResponseBody struct {
+	// Request ID. Withdrawing names it, so a request made later for the same agent
+	// is never affected.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Channel the agent is asked to leave.
+	Channel *string `form:"channel,omitempty" json:"channel,omitempty" xml:"channel,omitempty"`
+	// Agent asked to leave.
+	Handle *string `form:"handle,omitempty" json:"handle,omitempty" xml:"handle,omitempty"`
+	// Person who asked.
+	By *string `form:"by,omitempty" json:"by,omitempty" xml:"by,omitempty"`
+	// Unix time in seconds of the request.
+	RequestedUnix *int64 `form:"requested_unix,omitempty" json:"requested_unix,omitempty" xml:"requested_unix,omitempty"`
+	// Sequence number of the channel line that asked the agent. The agent's
+	// handoff report replies to it.
+	Seq *int `form:"seq,omitempty" json:"seq,omitempty" xml:"seq,omitempty"`
+	// What the agent's leave of the channel still waits for: 'report' until the
+	// agent replies to the request line with its handoff report, 'new_lead' when
+	// the agent leads the channel and waits for a teammate to re-pin the board as
+	// the lead, and 'leave' when nothing else is needed, including for the
+	// channel's last agent. The agent's leave is refused until it is 'leave'.
+	WaitingFor *string `form:"waiting_for,omitempty" json:"waiting_for,omitempty" xml:"waiting_for,omitempty"`
 }
 
 // InboxResponseBody is used to define fields on response body types.
@@ -402,6 +852,14 @@ type TerminalSizeResponseBody struct {
 	Cols *uint32 `form:"cols,omitempty" json:"cols,omitempty" xml:"cols,omitempty"`
 	// Height in character cells.
 	Rows *uint32 `form:"rows,omitempty" json:"rows,omitempty" xml:"rows,omitempty"`
+}
+
+// MessagePositionRequestBody is used to define fields on request body types.
+type MessagePositionRequestBody struct {
+	// Stream incarnation that owns the entry.
+	Generation string `form:"generation" json:"generation" xml:"generation"`
+	// Exact stored entry identifier.
+	Anchor string `form:"anchor" json:"anchor" xml:"anchor"`
 }
 
 // SeenConversationRequestBody is used to define fields on request body types.
@@ -589,6 +1047,26 @@ func (u *EventResponseBody) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NewOpenAgentChooserRequestBody builds the HTTP request body from the payload
+// of the "open_agent_chooser" endpoint of the "view" service.
+func NewOpenAgentChooserRequestBody(p *view.OpenAgentChooserPayload) *OpenAgentChooserRequestBody {
+	body := &OpenAgentChooserRequestBody{
+		Generation: p.Generation,
+		Team:       p.Team,
+	}
+	return body
+}
+
+// NewPrepareAgentJoinRequestBody builds the HTTP request body from the payload
+// of the "prepare_agent_join" endpoint of the "view" service.
+func NewPrepareAgentJoinRequestBody(p *view.PrepareAgentJoinPayload) *PrepareAgentJoinRequestBody {
+	body := &PrepareAgentJoinRequestBody{
+		Generation: p.Generation,
+		Agent:      p.Agent,
+	}
+	return body
+}
+
 // NewPostMessageRequestBody builds the HTTP request body from the payload of
 // the "post_message" endpoint of the "view" service.
 func NewPostMessageRequestBody(p *view.PostMessagePayload) *PostMessageRequestBody {
@@ -601,11 +1079,26 @@ func NewPostMessageRequestBody(p *view.PostMessagePayload) *PostMessageRequestBo
 		ReplyTo: p.ReplyTo,
 		Pin:     p.Pin,
 	}
+	if p.ReplyPosition != nil {
+		body.ReplyPosition = marshalViewMessagePositionToMessagePositionRequestBody(p.ReplyPosition)
+	}
 	{
 		var zero bool
 		if body.Pin == zero {
 			body.Pin = false
 		}
+	}
+	return body
+}
+
+// NewRequestDepartureRequestBody builds the HTTP request body from the payload
+// of the "request_departure" endpoint of the "view" service.
+func NewRequestDepartureRequestBody(p *view.RequestDeparturePayload) *RequestDepartureRequestBody {
+	body := &RequestDepartureRequestBody{
+		Channel:        p.Channel,
+		Generation:     p.Generation,
+		Handle:         p.Handle,
+		RegistrationID: p.RegistrationID,
 	}
 	return body
 }
@@ -653,6 +1146,159 @@ func NewObserveTerminalStreamingBody(p *view.TerminalCredit) *ObserveTerminalStr
 	return body
 }
 
+// NewHerdrTeamsResultOK builds a "view" service "herdr_teams" endpoint result
+// from a HTTP "OK" response.
+func NewHerdrTeamsResultOK(body *HerdrTeamsResponseBody) *view.HerdrTeamsResult {
+	v := &view.HerdrTeamsResult{
+		Generation: *body.Generation,
+	}
+	v.Teams = make([]*view.HerdrTeam, len(body.Teams))
+	for i, val := range body.Teams {
+		if val == nil {
+			v.Teams[i] = nil
+			continue
+		}
+		v.Teams[i] = unmarshalHerdrTeamResponseBodyToViewHerdrTeam(val)
+	}
+
+	return v
+}
+
+// NewHerdrTeamsNotFound builds a view service herdr_teams endpoint not_found
+// error.
+func NewHerdrTeamsNotFound(body *HerdrTeamsNotFoundResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewHerdrTeamsConflict builds a view service herdr_teams endpoint conflict
+// error.
+func NewHerdrTeamsConflict(body *HerdrTeamsConflictResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewHerdrTeamsUnavailable builds a view service herdr_teams endpoint
+// unavailable error.
+func NewHerdrTeamsUnavailable(body *HerdrTeamsUnavailableResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewOpenAgentChooserNotFound builds a view service open_agent_chooser
+// endpoint not_found error.
+func NewOpenAgentChooserNotFound(body *OpenAgentChooserNotFoundResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewOpenAgentChooserConflict builds a view service open_agent_chooser
+// endpoint conflict error.
+func NewOpenAgentChooserConflict(body *OpenAgentChooserConflictResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewOpenAgentChooserUnavailable builds a view service open_agent_chooser
+// endpoint unavailable error.
+func NewOpenAgentChooserUnavailable(body *OpenAgentChooserUnavailableResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewPrepareAgentJoinNotFound builds a view service prepare_agent_join
+// endpoint not_found error.
+func NewPrepareAgentJoinNotFound(body *PrepareAgentJoinNotFoundResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewPrepareAgentJoinConflict builds a view service prepare_agent_join
+// endpoint conflict error.
+func NewPrepareAgentJoinConflict(body *PrepareAgentJoinConflictResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewPrepareAgentJoinUnavailable builds a view service prepare_agent_join
+// endpoint unavailable error.
+func NewPrepareAgentJoinUnavailable(body *PrepareAgentJoinUnavailableResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
 // NewSwarmsResultOK builds a "view" service "swarms" endpoint result from a
 // HTTP "OK" response.
 func NewSwarmsResultOK(body *SwarmsResponseBody) *view.SwarmsResult {
@@ -669,7 +1315,8 @@ func NewSwarmsResultOK(body *SwarmsResponseBody) *view.SwarmsResult {
 // HTTP "OK" response.
 func NewViewSwarmViewOK(body *ViewResponseBody, etag string) *view.SwarmView {
 	v := &view.SwarmView{
-		Swarm: *body.Swarm,
+		Swarm:                *body.Swarm,
+		AgentLaunchAvailable: body.AgentLaunchAvailable,
 	}
 	v.Agents = make([]*view.Agent, len(body.Agents))
 	for i, val := range body.Agents {
@@ -750,9 +1397,115 @@ func NewPostMessageInvalidTarget(body *PostMessageInvalidTargetResponseBody) *go
 	return v
 }
 
+// NewPostMessageInvalidReply builds a view service post_message endpoint
+// invalid_reply error.
+func NewPostMessageInvalidReply(body *PostMessageInvalidReplyResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
 // NewPostMessageHandleInUse builds a view service post_message endpoint
 // handle_in_use error.
 func NewPostMessageHandleInUse(body *PostMessageHandleInUseResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewRequestDepartureDepartureRequestCreated builds a "view" service
+// "request_departure" endpoint result from a HTTP "Created" response.
+func NewRequestDepartureDepartureRequestCreated(body *RequestDepartureResponseBody) *view.DepartureRequest {
+	v := &view.DepartureRequest{
+		ID:            *body.ID,
+		Channel:       *body.Channel,
+		Handle:        *body.Handle,
+		By:            *body.By,
+		RequestedUnix: *body.RequestedUnix,
+		Seq:           *body.Seq,
+		WaitingFor:    *body.WaitingFor,
+	}
+
+	return v
+}
+
+// NewRequestDepartureInvalidViewer builds a view service request_departure
+// endpoint invalid_viewer error.
+func NewRequestDepartureInvalidViewer(body *RequestDepartureInvalidViewerResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewRequestDepartureAgentUnavailable builds a view service request_departure
+// endpoint agent_unavailable error.
+func NewRequestDepartureAgentUnavailable(body *RequestDepartureAgentUnavailableResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewRequestDepartureChannelChanged builds a view service request_departure
+// endpoint channel_changed error.
+func NewRequestDepartureChannelChanged(body *RequestDepartureChannelChangedResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewWithdrawDepartureInvalidViewer builds a view service withdraw_departure
+// endpoint invalid_viewer error.
+func NewWithdrawDepartureInvalidViewer(body *WithdrawDepartureInvalidViewerResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewWithdrawDepartureRequestEnded builds a view service withdraw_departure
+// endpoint request_ended error.
+func NewWithdrawDepartureRequestEnded(body *WithdrawDepartureRequestEndedResponseBody) *goa.ServiceError {
 	v := &goa.ServiceError{
 		Name:      *body.Name,
 		ID:        *body.ID,
@@ -851,6 +1604,28 @@ func NewObserveTerminalTerminalUnavailable(body *ObserveTerminalTerminalUnavaila
 	return v
 }
 
+// ValidateHerdrTeamsResponseBody runs the validations defined on
+// HerdrTeamsResponseBody
+func ValidateHerdrTeamsResponseBody(body *HerdrTeamsResponseBody) (err error) {
+	if body.Teams == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("teams", "body"))
+	}
+	if body.Generation == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("generation", "body"))
+	}
+	for _, e := range body.Teams {
+		if e != nil {
+			if err2 := validateHerdrTeamResponseBody(e, "body.teams[*]"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+	}
+	if body.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", *body.Generation, "^[1-9][0-9]*$"))
+	}
+	return
+}
+
 // ValidateSwarmsResponseBody runs the validations defined on SwarmsResponseBody
 func ValidateSwarmsResponseBody(body *SwarmsResponseBody) (err error) {
 	if body.Swarms == nil {
@@ -929,6 +1704,52 @@ func ValidatePostMessageResponseBody(body *PostMessageResponseBody) (err error) 
 	return
 }
 
+// ValidateRequestDepartureResponseBody runs the validations defined on
+// RequestDepartureResponseBody
+func ValidateRequestDepartureResponseBody(body *RequestDepartureResponseBody) (err error) {
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Channel == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("channel", "body"))
+	}
+	if body.Handle == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("handle", "body"))
+	}
+	if body.By == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("by", "body"))
+	}
+	if body.RequestedUnix == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("requested_unix", "body"))
+	}
+	if body.Seq == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("seq", "body"))
+	}
+	if body.WaitingFor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("waiting_for", "body"))
+	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.Handle != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", *body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.By != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.by", *body.By, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.Seq != nil {
+		if *body.Seq < 1 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", *body.Seq, 1, true))
+		}
+	}
+	if body.WaitingFor != nil {
+		if !(*body.WaitingFor == "report" || *body.WaitingFor == "new_lead" || *body.WaitingFor == "leave") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.waiting_for", *body.WaitingFor, []any{"report", "new_lead", "leave"}))
+		}
+	}
+	return
+}
+
 // ValidateForgetResponseBody runs the validations defined on ForgetResponseBody
 func ValidateForgetResponseBody(body *ForgetResponseBody) (err error) {
 	if body.Forgotten == nil {
@@ -963,6 +1784,222 @@ func ValidateObserveTerminalResponseBody(body *ObserveTerminalResponseBody) (err
 	return
 }
 
+// ValidateHerdrTeamsNotFoundResponseBody runs the validations defined on
+// HerdrTeamsNotFoundResponseBody
+func ValidateHerdrTeamsNotFoundResponseBody(body *HerdrTeamsNotFoundResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateHerdrTeamsConflictResponseBody runs the validations defined on
+// HerdrTeamsConflictResponseBody
+func ValidateHerdrTeamsConflictResponseBody(body *HerdrTeamsConflictResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateHerdrTeamsUnavailableResponseBody runs the validations defined on
+// HerdrTeamsUnavailableResponseBody
+func ValidateHerdrTeamsUnavailableResponseBody(body *HerdrTeamsUnavailableResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateOpenAgentChooserNotFoundResponseBody runs the validations defined on
+// OpenAgentChooserNotFoundResponseBody
+func ValidateOpenAgentChooserNotFoundResponseBody(body *OpenAgentChooserNotFoundResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateOpenAgentChooserConflictResponseBody runs the validations defined on
+// OpenAgentChooserConflictResponseBody
+func ValidateOpenAgentChooserConflictResponseBody(body *OpenAgentChooserConflictResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateOpenAgentChooserUnavailableResponseBody runs the validations defined
+// on OpenAgentChooserUnavailableResponseBody
+func ValidateOpenAgentChooserUnavailableResponseBody(body *OpenAgentChooserUnavailableResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidatePrepareAgentJoinNotFoundResponseBody runs the validations defined on
+// PrepareAgentJoinNotFoundResponseBody
+func ValidatePrepareAgentJoinNotFoundResponseBody(body *PrepareAgentJoinNotFoundResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidatePrepareAgentJoinConflictResponseBody runs the validations defined on
+// PrepareAgentJoinConflictResponseBody
+func ValidatePrepareAgentJoinConflictResponseBody(body *PrepareAgentJoinConflictResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidatePrepareAgentJoinUnavailableResponseBody runs the validations defined
+// on PrepareAgentJoinUnavailableResponseBody
+func ValidatePrepareAgentJoinUnavailableResponseBody(body *PrepareAgentJoinUnavailableResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
 // ValidatePostMessageInvalidTargetResponseBody runs the validations defined on
 // PostMessageInvalidTargetResponseBody
 func ValidatePostMessageInvalidTargetResponseBody(body *PostMessageInvalidTargetResponseBody) (err error) {
@@ -987,9 +2024,153 @@ func ValidatePostMessageInvalidTargetResponseBody(body *PostMessageInvalidTarget
 	return
 }
 
+// ValidatePostMessageInvalidReplyResponseBody runs the validations defined on
+// PostMessageInvalidReplyResponseBody
+func ValidatePostMessageInvalidReplyResponseBody(body *PostMessageInvalidReplyResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
 // ValidatePostMessageHandleInUseResponseBody runs the validations defined on
 // PostMessageHandleInUseResponseBody
 func ValidatePostMessageHandleInUseResponseBody(body *PostMessageHandleInUseResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateRequestDepartureInvalidViewerResponseBody runs the validations
+// defined on RequestDepartureInvalidViewerResponseBody
+func ValidateRequestDepartureInvalidViewerResponseBody(body *RequestDepartureInvalidViewerResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateRequestDepartureAgentUnavailableResponseBody runs the validations
+// defined on RequestDepartureAgentUnavailableResponseBody
+func ValidateRequestDepartureAgentUnavailableResponseBody(body *RequestDepartureAgentUnavailableResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateRequestDepartureChannelChangedResponseBody runs the validations
+// defined on RequestDepartureChannelChangedResponseBody
+func ValidateRequestDepartureChannelChangedResponseBody(body *RequestDepartureChannelChangedResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateWithdrawDepartureInvalidViewerResponseBody runs the validations
+// defined on WithdrawDepartureInvalidViewerResponseBody
+func ValidateWithdrawDepartureInvalidViewerResponseBody(body *WithdrawDepartureInvalidViewerResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateWithdrawDepartureRequestEndedResponseBody runs the validations
+// defined on WithdrawDepartureRequestEndedResponseBody
+func ValidateWithdrawDepartureRequestEndedResponseBody(body *WithdrawDepartureRequestEndedResponseBody) (err error) {
 	if body.Name == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
 	}
@@ -1079,6 +2260,35 @@ func ValidateObserveTerminalTerminalUnavailableResponseBody(body *ObserveTermina
 	}
 	if body.Fault == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
+// ValidateHerdrTeamResponseBody runs the validations defined on HerdrTeam
+func ValidateHerdrTeamResponseBody(body *HerdrTeamResponseBody) (err error) {
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Space == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("space", "body"))
+	}
+	if body.Folder == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("folder", "body"))
+	}
+	return
+}
+
+// validateHerdrTeamResponseBody checks HerdrTeam and reports errors using the
+// path supplied by its caller
+func validateHerdrTeamResponseBody(body *HerdrTeamResponseBody, path string) (err error) {
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", path))
+	}
+	if body.Space == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("space", path))
+	}
+	if body.Folder == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("folder", path))
 	}
 	return
 }
@@ -1222,6 +2432,12 @@ func ValidateChannelResponseBody(body *ChannelResponseBody) (err error) {
 	if body.Undecoded == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("undecoded", "body"))
 	}
+	if body.Departures == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("departures", "body"))
+	}
+	if body.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", *body.Generation, "^[1-9][0-9]*$"))
+	}
 	if body.Pin != nil {
 		if err2 := validatePinResponseBody(body.Pin, "body.pin"); err2 != nil {
 			err = goa.MergeErrors(err, err2)
@@ -1251,6 +2467,16 @@ func ValidateChannelResponseBody(body *ChannelResponseBody) (err error) {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.undecoded", *body.Undecoded, 0, true))
 		}
 	}
+	for _, e := range body.Departures {
+		if e != nil {
+			if err2 := validateDepartureRequestResponseBody(e, "body.departures[*]"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+	}
+	if body.LeadWithTeam != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.lead_with_team", *body.LeadWithTeam, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	return
 }
 
@@ -1271,6 +2497,12 @@ func validateChannelResponseBody(body *ChannelResponseBody, path string) (err er
 	}
 	if body.Undecoded == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("undecoded", path))
+	}
+	if body.Departures == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("departures", path))
+	}
+	if body.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".generation", *body.Generation, "^[1-9][0-9]*$"))
 	}
 	if body.Pin != nil {
 		if err2 := validatePinResponseBody(body.Pin, path+".pin"); err2 != nil {
@@ -1301,6 +2533,16 @@ func validateChannelResponseBody(body *ChannelResponseBody, path string) (err er
 			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".undecoded", *body.Undecoded, 0, true))
 		}
 	}
+	for _, e := range body.Departures {
+		if e != nil {
+			if err2 := validateDepartureRequestResponseBody(e, path+".departures[*]"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
+			}
+		}
+	}
+	if body.LeadWithTeam != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".lead_with_team", *body.LeadWithTeam, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	return
 }
 
@@ -1319,6 +2561,9 @@ func ValidatePinResponseBody(body *PinResponseBody) (err error) {
 		if *body.Seq < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", *body.Seq, 1, true))
 		}
+	}
+	if body.Lead != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.lead", *body.Lead, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return
 }
@@ -1339,6 +2584,9 @@ func validatePinResponseBody(body *PinResponseBody, path string) (err error) {
 		if *body.Seq < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".seq", *body.Seq, 1, true))
 		}
+	}
+	if body.Lead != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".lead", *body.Lead, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	return
 }
@@ -1412,9 +2660,22 @@ func ValidateMessageResponseBody(body *MessageResponseBody) (err error) {
 	if body.SentAtMs == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("sent_at_ms", "body"))
 	}
+	if body.Position == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("position", "body"))
+	}
 	if body.Seq != nil {
 		if *body.Seq < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", *body.Seq, 1, true))
+		}
+	}
+	if body.Position != nil {
+		if err2 := validateMessagePositionResponseBody(body.Position, "body.position"); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if body.ReplyPosition != nil {
+		if err2 := validateMessagePositionResponseBody(body.ReplyPosition, "body.reply_position"); err2 != nil {
+			err = goa.MergeErrors(err, err2)
 		}
 	}
 	if body.ReplyTo != nil {
@@ -1422,9 +2683,17 @@ func ValidateMessageResponseBody(body *MessageResponseBody) (err error) {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.reply_to", *body.ReplyTo, 1, true))
 		}
 	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	if body.Gone != nil {
 		if !(*body.Gone == "expired" || *body.Gone == "left") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.gone", *body.Gone, []any{"expired", "left"}))
+		}
+	}
+	if body.Departure != nil {
+		if err2 := validateDepartureRequestEventResponseBody(body.Departure, "body.departure"); err2 != nil {
+			err = goa.MergeErrors(err, err2)
 		}
 	}
 	return
@@ -1445,9 +2714,22 @@ func validateMessageResponseBody(body *MessageResponseBody, path string) (err er
 	if body.SentAtMs == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("sent_at_ms", path))
 	}
+	if body.Position == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("position", path))
+	}
 	if body.Seq != nil {
 		if *body.Seq < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".seq", *body.Seq, 1, true))
+		}
+	}
+	if body.Position != nil {
+		if err2 := validateMessagePositionResponseBody(body.Position, path+".position"); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	if body.ReplyPosition != nil {
+		if err2 := validateMessagePositionResponseBody(body.ReplyPosition, path+".reply_position"); err2 != nil {
+			err = goa.MergeErrors(err, err2)
 		}
 	}
 	if body.ReplyTo != nil {
@@ -1455,9 +2737,201 @@ func validateMessageResponseBody(body *MessageResponseBody, path string) (err er
 			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".reply_to", *body.ReplyTo, 1, true))
 		}
 	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	if body.Gone != nil {
 		if !(*body.Gone == "expired" || *body.Gone == "left") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError(path+".gone", *body.Gone, []any{"expired", "left"}))
+		}
+	}
+	if body.Departure != nil {
+		if err2 := validateDepartureRequestEventResponseBody(body.Departure, path+".departure"); err2 != nil {
+			err = goa.MergeErrors(err, err2)
+		}
+	}
+	return
+}
+
+// ValidateMessagePositionResponseBody runs the validations defined on
+// MessagePosition
+func ValidateMessagePositionResponseBody(body *MessagePositionResponseBody) (err error) {
+	if body.Generation == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("generation", "body"))
+	}
+	if body.Anchor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", "body"))
+	}
+	if body.Generation != nil {
+		if utf8.RuneCountInString(*body.Generation) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", *body.Generation, utf8.RuneCountInString(*body.Generation), 1, true))
+		}
+		if utf8.RuneCountInString(*body.Generation) > 128 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", *body.Generation, utf8.RuneCountInString(*body.Generation), 128, false))
+		}
+	}
+	if body.Anchor != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", *body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	}
+	return
+}
+
+// validateMessagePositionResponseBody checks MessagePosition and reports
+// errors using the path supplied by its caller
+func validateMessagePositionResponseBody(body *MessagePositionResponseBody, path string) (err error) {
+	if body.Generation == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("generation", path))
+	}
+	if body.Anchor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("anchor", path))
+	}
+	if body.Generation != nil {
+		if utf8.RuneCountInString(*body.Generation) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError(path+".generation", *body.Generation, utf8.RuneCountInString(*body.Generation), 1, true))
+		}
+		if utf8.RuneCountInString(*body.Generation) > 128 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError(path+".generation", *body.Generation, utf8.RuneCountInString(*body.Generation), 128, false))
+		}
+	}
+	if body.Anchor != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".anchor", *body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	}
+	return
+}
+
+// ValidateDepartureRequestEventResponseBody runs the validations defined on
+// DepartureRequestEvent
+func ValidateDepartureRequestEventResponseBody(body *DepartureRequestEventResponseBody) (err error) {
+	if body.RequestID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("request_id", "body"))
+	}
+	if body.Handle == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("handle", "body"))
+	}
+	if body.State == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("state", "body"))
+	}
+	if body.Handle != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", *body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.State != nil {
+		if !(*body.State == "requested" || *body.State == "withdrawn" || *body.State == "dropped" || *body.State == "completed") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.state", *body.State, []any{"requested", "withdrawn", "dropped", "completed"}))
+		}
+	}
+	return
+}
+
+// validateDepartureRequestEventResponseBody checks DepartureRequestEvent and
+// reports errors using the path supplied by its caller
+func validateDepartureRequestEventResponseBody(body *DepartureRequestEventResponseBody, path string) (err error) {
+	if body.RequestID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("request_id", path))
+	}
+	if body.Handle == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("handle", path))
+	}
+	if body.State == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("state", path))
+	}
+	if body.Handle != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".handle", *body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.State != nil {
+		if !(*body.State == "requested" || *body.State == "withdrawn" || *body.State == "dropped" || *body.State == "completed") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError(path+".state", *body.State, []any{"requested", "withdrawn", "dropped", "completed"}))
+		}
+	}
+	return
+}
+
+// ValidateDepartureRequestResponseBody runs the validations defined on
+// DepartureRequest
+func ValidateDepartureRequestResponseBody(body *DepartureRequestResponseBody) (err error) {
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Channel == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("channel", "body"))
+	}
+	if body.Handle == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("handle", "body"))
+	}
+	if body.By == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("by", "body"))
+	}
+	if body.RequestedUnix == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("requested_unix", "body"))
+	}
+	if body.Seq == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("seq", "body"))
+	}
+	if body.WaitingFor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("waiting_for", "body"))
+	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.Handle != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", *body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.By != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.by", *body.By, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.Seq != nil {
+		if *body.Seq < 1 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError("body.seq", *body.Seq, 1, true))
+		}
+	}
+	if body.WaitingFor != nil {
+		if !(*body.WaitingFor == "report" || *body.WaitingFor == "new_lead" || *body.WaitingFor == "leave") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.waiting_for", *body.WaitingFor, []any{"report", "new_lead", "leave"}))
+		}
+	}
+	return
+}
+
+// validateDepartureRequestResponseBody checks DepartureRequest and reports
+// errors using the path supplied by its caller
+func validateDepartureRequestResponseBody(body *DepartureRequestResponseBody, path string) (err error) {
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", path))
+	}
+	if body.Channel == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("channel", path))
+	}
+	if body.Handle == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("handle", path))
+	}
+	if body.By == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("by", path))
+	}
+	if body.RequestedUnix == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("requested_unix", path))
+	}
+	if body.Seq == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("seq", path))
+	}
+	if body.WaitingFor == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("waiting_for", path))
+	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.Handle != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".handle", *body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.By != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".by", *body.By, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.Seq != nil {
+		if *body.Seq < 1 {
+			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".seq", *body.Seq, 1, true))
+		}
+	}
+	if body.WaitingFor != nil {
+		if !(*body.WaitingFor == "report" || *body.WaitingFor == "new_lead" || *body.WaitingFor == "leave") {
+			err = goa.MergeErrors(err, goa.InvalidEnumValueError(path+".waiting_for", *body.WaitingFor, []any{"report", "new_lead", "leave"}))
 		}
 	}
 	return
@@ -1803,6 +3277,32 @@ func validateTerminalSizeResponseBody(body *TerminalSizeResponseBody, path strin
 			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".rows", *body.Rows, 1, true))
 		}
 	}
+	return
+}
+
+// ValidateMessagePositionRequestBody runs the validations defined on
+// MessagePosition
+func ValidateMessagePositionRequestBody(body *MessagePositionRequestBody) (err error) {
+	if utf8.RuneCountInString(body.Generation) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", body.Generation, utf8.RuneCountInString(body.Generation), 1, true))
+	}
+	if utf8.RuneCountInString(body.Generation) > 128 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError("body.generation", body.Generation, utf8.RuneCountInString(body.Generation), 128, false))
+	}
+	err = goa.MergeErrors(err, goa.ValidatePattern("body.anchor", body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
+	return
+}
+
+// validateMessagePositionRequestBody checks MessagePosition and reports errors
+// using the path supplied by its caller
+func validateMessagePositionRequestBody(body *MessagePositionRequestBody, path string) (err error) {
+	if utf8.RuneCountInString(body.Generation) < 1 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError(path+".generation", body.Generation, utf8.RuneCountInString(body.Generation), 1, true))
+	}
+	if utf8.RuneCountInString(body.Generation) > 128 {
+		err = goa.MergeErrors(err, goa.InvalidLengthError(path+".generation", body.Generation, utf8.RuneCountInString(body.Generation), 128, false))
+	}
+	err = goa.MergeErrors(err, goa.ValidatePattern(path+".anchor", body.Anchor, "^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$"))
 	return
 }
 

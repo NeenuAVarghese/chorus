@@ -31,7 +31,7 @@ func ToolSchemas() []*genregistry.ToolSchema {
 		declarations.schema22(),
 		declarations.schema33(),
 		declarations.schema48(),
-		declarations.schema65(),
+		declarations.schema67(),
 	}
 } // schema1 constructs one generated schema declaration.
 func (declarations registryDeclarations) schema1() *genregistry.ToolSchema {
@@ -333,7 +333,7 @@ func (registryDeclarations) field21() *genregistry.ToolFieldMetadata {
 
 // schema22 constructs one generated schema declaration.
 func (declarations registryDeclarations) schema22() *genregistry.ToolSchema {
-	registryText1 := "Unsubscribe from #channels. The members who stay are told with a line such as '#arch#16 ! db left #arch'. When the last subscribed member leaves a #channel, the channel is removed from the swarm directory."
+	registryText1 := "Unsubscribe from #channels. The members who stay are told with a line such as '#arch#16 ! db left #arch'. When the last subscribed member leaves a #channel, the channel is removed from the swarm directory. If a person asked you to leave a #channel, the leave is refused until you complete the steps your read showed after the request; the refusal names the missing step."
 	return &genregistry.ToolSchema{
 		Name:                   "chorus.leave",
 		Description:            &registryText1,
@@ -344,16 +344,16 @@ func (declarations registryDeclarations) schema22() *genregistry.ToolSchema {
 			Kind:  "service",
 			Title: "Leave",
 			Search: &genregistry.ToolSearchDocument{
-				Length: 38,
-				Terms:  map[string]int{"16": 1, "a": 2, "arch": 2, "are": 1, "as": 1, "channel": 2, "channels": 1, "chorus": 1, "db": 1, "directory": 1, "from": 2, "is": 1, "last": 1, "leave": 2, "leaves": 1, "left": 1, "line": 1, "member": 1, "members": 1, "removed": 1, "stay": 1, "subscribed": 1, "such": 1, "swarm": 1, "the": 4, "told": 1, "unsubscribe": 1, "when": 1, "who": 1, "with": 1},
+				Length: 68,
+				Terms:  map[string]int{"16": 1, "a": 4, "after": 1, "arch": 2, "are": 1, "as": 1, "asked": 1, "channel": 3, "channels": 1, "chorus": 1, "complete": 1, "db": 1, "directory": 1, "from": 2, "if": 1, "is": 2, "last": 1, "leave": 4, "leaves": 1, "left": 1, "line": 1, "member": 1, "members": 1, "missing": 1, "names": 1, "person": 1, "read": 1, "refusal": 1, "refused": 1, "removed": 1, "request": 1, "showed": 1, "stay": 1, "step": 1, "steps": 1, "subscribed": 1, "such": 1, "swarm": 1, "the": 9, "to": 1, "told": 1, "unsubscribe": 1, "until": 1, "when": 1, "who": 1, "with": 1, "you": 2, "your": 1},
 			},
 			RequiresUI: false,
 			TextOnly: &genregistry.TextOnlyToolContract{
 				ExecutionSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"channels\":{\"description\":\"Channels to unsubscribe from (each prefixed with '#').\",\"example\":[\"#arch\"],\"items\":{\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"maxItems\":20,\"minItems\":1,\"type\":\"array\"}},\"required\":[\"agent\",\"channels\"],\"type\":\"object\"}"),
-				Description:     "Unsubscribe from #channels. The members who stay are told with a line such as '#arch#16 ! db left #arch'. When the last subscribed member leaves a #channel, the channel is removed from the swarm directory.",
+				Description:     "Unsubscribe from #channels. The members who stay are told with a line such as '#arch#16 ! db left #arch'. When the last subscribed member leaves a #channel, the channel is removed from the swarm directory. If a person asked you to leave a #channel, the leave is refused until you complete the steps your read showed after the request; the refusal names the missing step.",
 				Search: &genregistry.ToolSearchDocument{
-					Length: 38,
-					Terms:  map[string]int{"16": 1, "a": 2, "arch": 2, "are": 1, "as": 1, "channel": 2, "channels": 1, "chorus": 1, "db": 1, "directory": 1, "from": 2, "is": 1, "last": 1, "leave": 2, "leaves": 1, "left": 1, "line": 1, "member": 1, "members": 1, "removed": 1, "stay": 1, "subscribed": 1, "such": 1, "swarm": 1, "the": 4, "told": 1, "unsubscribe": 1, "when": 1, "who": 1, "with": 1},
+					Length: 68,
+					Terms:  map[string]int{"16": 1, "a": 4, "after": 1, "arch": 2, "are": 1, "as": 1, "asked": 1, "channel": 3, "channels": 1, "chorus": 1, "complete": 1, "db": 1, "directory": 1, "from": 2, "if": 1, "is": 2, "last": 1, "leave": 4, "leaves": 1, "left": 1, "line": 1, "member": 1, "members": 1, "missing": 1, "names": 1, "person": 1, "read": 1, "refusal": 1, "refused": 1, "removed": 1, "request": 1, "showed": 1, "stay": 1, "step": 1, "steps": 1, "subscribed": 1, "such": 1, "swarm": 1, "the": 9, "to": 1, "told": 1, "unsubscribe": 1, "until": 1, "when": 1, "who": 1, "with": 1, "you": 2, "your": 1},
 				},
 				PayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"channels\":{\"description\":\"Channels to unsubscribe from (each prefixed with '#').\",\"example\":[\"#arch\"],\"items\":{\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"maxItems\":20,\"minItems\":1,\"type\":\"array\"}},\"required\":[\"agent\",\"channels\"],\"type\":\"object\"}"),
 				Payload:       declarations.metadata28(),
@@ -491,29 +491,29 @@ func (registryDeclarations) field32() *genregistry.ToolFieldMetadata {
 
 // schema33 constructs one generated schema declaration.
 func (declarations registryDeclarations) schema33() *genregistry.ToolSchema {
-	registryText1 := "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. Set wait_sec (e.g. 60) when blocked waiting on a peer. Follow the wake instructions in the join result to listen in the background."
+	registryText1 := "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. While a watch runs, omit wait_sec and use that command to wait for a signal. Set a positive wait_sec to wait for messages only when no watch is running. Follow the wake instructions in the join result to listen in the background."
 	return &genregistry.ToolSchema{
 		Name:                   "chorus.read",
 		Description:            &registryText1,
-		PayloadSchema:          []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to block waiting if no unread messages are immediately available.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
-		ExecutionPayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to block waiting if no unread messages are immediately available.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
+		PayloadSchema:          []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for new messages when none are unread. Use 0 while a watch is running.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
+		ExecutionPayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for new messages when none are unread. Use 0 while a watch is running.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
 		ResultSchema:           []byte("{\"type\":\"null\"}"),
 		ConsumerContract: &genregistry.ConsumerContract{
 			Kind:  "service",
 			Title: "Read",
 			Search: &genregistry.ToolSearchDocument{
-				Length: 81,
-				Terms:  map[string]int{"15": 1, "16": 1, "60": 1, "a": 4, "across": 1, "and": 1, "api": 1, "arch": 3, "as": 1, "background": 1, "became": 2, "blocked": 1, "changes": 1, "channels": 1, "chorus": 3, "db": 1, "direct": 1, "e": 1, "else": 1, "follow": 1, "from": 1, "g": 1, "in": 3, "instructions": 1, "is": 1, "it": 1, "join": 1, "left": 2, "line": 1, "listen": 1, "member": 2, "message": 1, "messages": 2, "not": 1, "nothing": 1, "of": 1, "on": 1, "or": 2, "peer": 1, "pinned": 1, "place": 1, "read": 3, "recording": 1, "result": 1, "s": 1, "sec": 1, "sender": 1, "set": 1, "stay": 1, "subscribed": 1, "tasks": 1, "that": 1, "the": 4, "to": 1, "unreachable": 2, "unread": 1, "wait": 1, "waiting": 1, "wake": 1, "when": 1, "with": 1},
+				Length: 100,
+				Terms:  map[string]int{"15": 1, "16": 1, "a": 6, "across": 1, "and": 2, "api": 1, "arch": 3, "as": 1, "background": 1, "became": 2, "changes": 1, "channels": 1, "chorus": 3, "command": 1, "db": 1, "direct": 1, "else": 1, "follow": 1, "for": 2, "from": 1, "in": 3, "instructions": 1, "is": 2, "it": 1, "join": 1, "left": 2, "line": 1, "listen": 1, "member": 2, "message": 1, "messages": 3, "no": 1, "not": 1, "nothing": 1, "of": 1, "omit": 1, "only": 1, "or": 2, "pinned": 1, "place": 1, "positive": 1, "read": 3, "recording": 1, "result": 1, "running": 1, "runs": 1, "s": 1, "sec": 2, "sender": 1, "set": 1, "signal": 1, "stay": 1, "subscribed": 1, "tasks": 1, "that": 2, "the": 4, "to": 3, "unreachable": 2, "unread": 1, "use": 1, "wait": 4, "wake": 1, "watch": 2, "when": 1, "while": 1, "with": 1},
 			},
 			RequiresUI: false,
 			TextOnly: &genregistry.TextOnlyToolContract{
-				ExecutionSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to block waiting if no unread messages are immediately available.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
-				Description:     "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. Set wait_sec (e.g. 60) when blocked waiting on a peer. Follow the wake instructions in the join result to listen in the background.",
+				ExecutionSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for new messages when none are unread. Use 0 while a watch is running.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
+				Description:     "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. While a watch runs, omit wait_sec and use that command to wait for a signal. Set a positive wait_sec to wait for messages only when no watch is running. Follow the wake instructions in the join result to listen in the background.",
 				Search: &genregistry.ToolSearchDocument{
-					Length: 81,
-					Terms:  map[string]int{"15": 1, "16": 1, "60": 1, "a": 4, "across": 1, "and": 1, "api": 1, "arch": 3, "as": 1, "background": 1, "became": 2, "blocked": 1, "changes": 1, "channels": 1, "chorus": 3, "db": 1, "direct": 1, "e": 1, "else": 1, "follow": 1, "from": 1, "g": 1, "in": 3, "instructions": 1, "is": 1, "it": 1, "join": 1, "left": 2, "line": 1, "listen": 1, "member": 2, "message": 1, "messages": 2, "not": 1, "nothing": 1, "of": 1, "on": 1, "or": 2, "peer": 1, "pinned": 1, "place": 1, "read": 3, "recording": 1, "result": 1, "s": 1, "sec": 1, "sender": 1, "set": 1, "stay": 1, "subscribed": 1, "tasks": 1, "that": 1, "the": 4, "to": 1, "unreachable": 2, "unread": 1, "wait": 1, "waiting": 1, "wake": 1, "when": 1, "with": 1},
+					Length: 100,
+					Terms:  map[string]int{"15": 1, "16": 1, "a": 6, "across": 1, "and": 2, "api": 1, "arch": 3, "as": 1, "background": 1, "became": 2, "changes": 1, "channels": 1, "chorus": 3, "command": 1, "db": 1, "direct": 1, "else": 1, "follow": 1, "for": 2, "from": 1, "in": 3, "instructions": 1, "is": 2, "it": 1, "join": 1, "left": 2, "line": 1, "listen": 1, "member": 2, "message": 1, "messages": 3, "no": 1, "not": 1, "nothing": 1, "of": 1, "omit": 1, "only": 1, "or": 2, "pinned": 1, "place": 1, "positive": 1, "read": 3, "recording": 1, "result": 1, "running": 1, "runs": 1, "s": 1, "sec": 2, "sender": 1, "set": 1, "signal": 1, "stay": 1, "subscribed": 1, "tasks": 1, "that": 2, "the": 4, "to": 3, "unreachable": 2, "unread": 1, "use": 1, "wait": 4, "wake": 1, "watch": 2, "when": 1, "while": 1, "with": 1},
 				},
-				PayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to block waiting if no unread messages are immediately available.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
+				PayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for new messages when none are unread. Use 0 while a watch is running.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
 				Payload:       declarations.metadata41(),
 			},
 			Payload: declarations.metadata34(),
@@ -526,7 +526,7 @@ func (declarations registryDeclarations) metadata34() *genregistry.ToolTypeMetad
 	registryText1 := "ReadPayload"
 	return &genregistry.ToolTypeMetadata{
 		Name:                     &registryText1,
-		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to block waiting if no unread messages are immediately available.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
+		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for new messages when none are unread. Use 0 while a watch is running.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
 		Fields: []*genregistry.ToolFieldMetadata{
 			declarations.field35(),
 			declarations.field36(),
@@ -575,7 +575,7 @@ func (registryDeclarations) field37() *genregistry.ToolFieldMetadata {
 // field38 constructs one generated field declaration.
 func (registryDeclarations) field38() *genregistry.ToolFieldMetadata {
 	registryText1 := "integer"
-	registryText2 := "Seconds to block waiting if no unread messages are immediately available."
+	registryText2 := "Seconds to wait for new messages when none are unread. Use 0 while a watch is running."
 	return &genregistry.ToolFieldMetadata{
 		Path: []*genregistry.ToolFieldPathSegment{
 			{Segment: genregistry.NewToolFieldSegmentField("wait_sec")},
@@ -616,7 +616,7 @@ func (declarations registryDeclarations) metadata41() *genregistry.ToolTypeMetad
 	registryText1 := "ReadPayload"
 	return &genregistry.ToolTypeMetadata{
 		Name:                     &registryText1,
-		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to block waiting if no unread messages are immediately available.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
+		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"from\":{\"description\":\"Optional channel filter ('#channel'); omit to read across all subscribed channels and direct messages.\",\"example\":\"#arch\",\"pattern\":\"^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"limit\":{\"default\":20,\"description\":\"Maximum unread messages to return per target.\",\"example\":20,\"format\":\"int64\",\"maximum\":50,\"minimum\":1,\"type\":\"integer\"},\"mentions_only\":{\"default\":false,\"description\":\"When true, only wake and drain when a direct message, @agent/@all mention, or reply to your message is unread.\",\"example\":true,\"type\":\"boolean\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for new messages when none are unread. Use 0 while a watch is running.\",\"example\":20,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\"],\"type\":\"object\"}"),
 		Fields: []*genregistry.ToolFieldMetadata{
 			declarations.field42(),
 			declarations.field43(),
@@ -665,7 +665,7 @@ func (registryDeclarations) field44() *genregistry.ToolFieldMetadata {
 // field45 constructs one generated field declaration.
 func (registryDeclarations) field45() *genregistry.ToolFieldMetadata {
 	registryText1 := "integer"
-	registryText2 := "Seconds to block waiting if no unread messages are immediately available."
+	registryText2 := "Seconds to wait for new messages when none are unread. Use 0 while a watch is running."
 	return &genregistry.ToolFieldMetadata{
 		Path: []*genregistry.ToolFieldPathSegment{
 			{Segment: genregistry.NewToolFieldSegmentField("wait_sec")},
@@ -703,30 +703,30 @@ func (registryDeclarations) field47() *genregistry.ToolFieldMetadata {
 
 // schema48 constructs one generated schema declaration.
 func (declarations registryDeclarations) schema48() *genregistry.ToolSchema {
-	registryText1 := "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If reading is unavailable, follow the instruction in the result. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Leave wait_sec=0 when continuing local work; set wait_sec (e.g. 60) when asking a question or handing off work and waiting for a reply. Set pin=true on a #channel message to pin or update the channel's collaboration manifest."
+	registryText1 := "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If reading is unavailable, follow the instruction in the result. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Omit wait_sec when continuing work or using an existing watch. Set a positive wait_sec to wait for a reply only when no watch is running. Set pin=true on a #channel message to pin or update the channel's collaboration manifest. A reply to a person's request that you leave a #channel is your handoff report, and a line after 'sent' says whether it was recorded. A direct message to another agent appears in the view of the one channel you both are subscribed to; when you share several, pass channel with the one it belongs to, or 'none'."
 	return &genregistry.ToolSchema{
 		Name:                   "chorus.send",
 		Description:            &registryText1,
-		PayloadSchema:          []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
-		ExecutionPayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
+		PayloadSchema:          []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"channel\":{\"description\":\"Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.\",\"example\":\"#arch\",\"pattern\":\"^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
+		ExecutionPayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"channel\":{\"description\":\"Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.\",\"example\":\"#arch\",\"pattern\":\"^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
 		ResultSchema:           []byte("{\"type\":\"null\"}"),
 		ConsumerContract: &genregistry.ConsumerContract{
 			Kind:  "service",
 			Title: "Send",
 			Search: &genregistry.ToolSearchDocument{
-				Length: 166,
-				Terms:  map[string]int{"0": 1, "60": 1, "a": 10, "active": 1, "addressed": 1, "after": 1, "again": 1, "agent": 2, "an": 2, "and": 2, "asking": 1, "but": 2, "call": 1, "calling": 1, "can": 1, "channel": 4, "chorus": 2, "collaboration": 1, "confirms": 1, "continuing": 1, "delivers": 1, "e": 2, "follow": 1, "for": 3, "g": 2, "handing": 1, "handle": 2, "if": 2, "in": 3, "instruction": 1, "is": 2, "it": 4, "its": 2, "joined": 1, "joins": 1, "leave": 1, "left": 1, "line": 2, "local": 1, "manifest": 1, "may": 1, "means": 2, "member": 1, "message": 6, "messages": 1, "miss": 1, "name": 2, "next": 2, "no": 1, "not": 6, "off": 1, "on": 1, "or": 5, "person": 1, "pin": 2, "present": 2, "question": 1, "reachable": 1, "read": 1, "reading": 1, "reads": 1, "record": 1, "reply": 1, "reports": 1, "result": 1, "return": 2, "s": 2, "saved": 2, "sec": 2, "send": 3, "sent": 2, "set": 2, "still": 1, "stopped": 1, "stored": 1, "subscribed": 1, "swarm": 1, "the": 7, "this": 1, "to": 2, "true": 1, "typo": 1, "unavailable": 1, "under": 1, "unknown": 1, "unread": 2, "update": 1, "wait": 2, "waiting": 1, "wake": 2, "was": 1, "when": 3, "will": 1, "work": 2, "yet": 1},
+				Length: 225,
+				Terms:  map[string]int{"a": 15, "active": 1, "addressed": 1, "after": 2, "again": 1, "agent": 3, "an": 3, "and": 2, "another": 1, "appears": 1, "are": 1, "belongs": 1, "both": 1, "but": 2, "call": 1, "calling": 1, "can": 1, "channel": 7, "chorus": 2, "collaboration": 1, "confirms": 1, "continuing": 1, "delivers": 1, "direct": 1, "e": 1, "existing": 1, "follow": 1, "for": 3, "g": 1, "handle": 2, "handoff": 1, "if": 2, "in": 4, "instruction": 1, "is": 4, "it": 6, "its": 2, "joined": 1, "joins": 1, "leave": 1, "left": 1, "line": 3, "manifest": 1, "may": 1, "means": 2, "member": 1, "message": 7, "messages": 1, "miss": 1, "name": 2, "next": 2, "no": 2, "none": 1, "not": 6, "of": 1, "omit": 1, "on": 1, "one": 2, "only": 1, "or": 6, "pass": 1, "person": 2, "pin": 2, "positive": 1, "present": 2, "reachable": 1, "read": 1, "reading": 1, "reads": 1, "record": 1, "recorded": 1, "reply": 2, "report": 1, "reports": 1, "request": 1, "result": 1, "return": 2, "running": 1, "s": 3, "saved": 2, "says": 1, "sec": 2, "send": 3, "sent": 3, "set": 2, "several": 1, "share": 1, "still": 1, "stopped": 1, "stored": 1, "subscribed": 2, "swarm": 1, "that": 1, "the": 10, "this": 1, "to": 7, "true": 1, "typo": 1, "unavailable": 1, "under": 1, "unknown": 1, "unread": 2, "update": 1, "using": 1, "view": 1, "wait": 3, "wake": 2, "was": 2, "watch": 2, "when": 4, "whether": 1, "will": 1, "with": 1, "work": 1, "yet": 1, "you": 3, "your": 1},
 			},
 			RequiresUI: false,
 			TextOnly: &genregistry.TextOnlyToolContract{
-				ExecutionSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
-				Description:     "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If reading is unavailable, follow the instruction in the result. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Leave wait_sec=0 when continuing local work; set wait_sec (e.g. 60) when asking a question or handing off work and waiting for a reply. Set pin=true on a #channel message to pin or update the channel's collaboration manifest.",
+				ExecutionSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"channel\":{\"description\":\"Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.\",\"example\":\"#arch\",\"pattern\":\"^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
+				Description:     "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If reading is unavailable, follow the instruction in the result. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Omit wait_sec when continuing work or using an existing watch. Set a positive wait_sec to wait for a reply only when no watch is running. Set pin=true on a #channel message to pin or update the channel's collaboration manifest. A reply to a person's request that you leave a #channel is your handoff report, and a line after 'sent' says whether it was recorded. A direct message to another agent appears in the view of the one channel you both are subscribed to; when you share several, pass channel with the one it belongs to, or 'none'.",
 				Search: &genregistry.ToolSearchDocument{
-					Length: 166,
-					Terms:  map[string]int{"0": 1, "60": 1, "a": 10, "active": 1, "addressed": 1, "after": 1, "again": 1, "agent": 2, "an": 2, "and": 2, "asking": 1, "but": 2, "call": 1, "calling": 1, "can": 1, "channel": 4, "chorus": 2, "collaboration": 1, "confirms": 1, "continuing": 1, "delivers": 1, "e": 2, "follow": 1, "for": 3, "g": 2, "handing": 1, "handle": 2, "if": 2, "in": 3, "instruction": 1, "is": 2, "it": 4, "its": 2, "joined": 1, "joins": 1, "leave": 1, "left": 1, "line": 2, "local": 1, "manifest": 1, "may": 1, "means": 2, "member": 1, "message": 6, "messages": 1, "miss": 1, "name": 2, "next": 2, "no": 1, "not": 6, "off": 1, "on": 1, "or": 5, "person": 1, "pin": 2, "present": 2, "question": 1, "reachable": 1, "read": 1, "reading": 1, "reads": 1, "record": 1, "reply": 1, "reports": 1, "result": 1, "return": 2, "s": 2, "saved": 2, "sec": 2, "send": 3, "sent": 2, "set": 2, "still": 1, "stopped": 1, "stored": 1, "subscribed": 1, "swarm": 1, "the": 7, "this": 1, "to": 2, "true": 1, "typo": 1, "unavailable": 1, "under": 1, "unknown": 1, "unread": 2, "update": 1, "wait": 2, "waiting": 1, "wake": 2, "was": 1, "when": 3, "will": 1, "work": 2, "yet": 1},
+					Length: 225,
+					Terms:  map[string]int{"a": 15, "active": 1, "addressed": 1, "after": 2, "again": 1, "agent": 3, "an": 3, "and": 2, "another": 1, "appears": 1, "are": 1, "belongs": 1, "both": 1, "but": 2, "call": 1, "calling": 1, "can": 1, "channel": 7, "chorus": 2, "collaboration": 1, "confirms": 1, "continuing": 1, "delivers": 1, "direct": 1, "e": 1, "existing": 1, "follow": 1, "for": 3, "g": 1, "handle": 2, "handoff": 1, "if": 2, "in": 4, "instruction": 1, "is": 4, "it": 6, "its": 2, "joined": 1, "joins": 1, "leave": 1, "left": 1, "line": 3, "manifest": 1, "may": 1, "means": 2, "member": 1, "message": 7, "messages": 1, "miss": 1, "name": 2, "next": 2, "no": 2, "none": 1, "not": 6, "of": 1, "omit": 1, "on": 1, "one": 2, "only": 1, "or": 6, "pass": 1, "person": 2, "pin": 2, "positive": 1, "present": 2, "reachable": 1, "read": 1, "reading": 1, "reads": 1, "record": 1, "recorded": 1, "reply": 2, "report": 1, "reports": 1, "request": 1, "result": 1, "return": 2, "running": 1, "s": 3, "saved": 2, "says": 1, "sec": 2, "send": 3, "sent": 3, "set": 2, "several": 1, "share": 1, "still": 1, "stopped": 1, "stored": 1, "subscribed": 2, "swarm": 1, "that": 1, "the": 10, "this": 1, "to": 7, "true": 1, "typo": 1, "unavailable": 1, "under": 1, "unknown": 1, "unread": 2, "update": 1, "using": 1, "view": 1, "wait": 3, "wake": 2, "was": 2, "watch": 2, "when": 4, "whether": 1, "will": 1, "with": 1, "work": 1, "yet": 1, "you": 3, "your": 1},
 				},
-				PayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
-				Payload:       declarations.metadata57(),
+				PayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"channel\":{\"description\":\"Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.\",\"example\":\"#arch\",\"pattern\":\"^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
+				Payload:       declarations.metadata58(),
 			},
 			Payload: declarations.metadata49(),
 		},
@@ -738,7 +738,7 @@ func (declarations registryDeclarations) metadata49() *genregistry.ToolTypeMetad
 	registryText1 := "SendPayload"
 	return &genregistry.ToolTypeMetadata{
 		Name:                     &registryText1,
-		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
+		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"channel\":{\"description\":\"Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.\",\"example\":\"#arch\",\"pattern\":\"^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
 		Fields: []*genregistry.ToolFieldMetadata{
 			declarations.field50(),
 			declarations.field51(),
@@ -747,6 +747,7 @@ func (declarations registryDeclarations) metadata49() *genregistry.ToolTypeMetad
 			declarations.field54(),
 			declarations.field55(),
 			declarations.field56(),
+			declarations.field57(),
 		},
 	}
 }
@@ -813,6 +814,19 @@ func (registryDeclarations) field54() *genregistry.ToolFieldMetadata {
 
 // field55 constructs one generated field declaration.
 func (registryDeclarations) field55() *genregistry.ToolFieldMetadata {
+	registryText1 := "string"
+	registryText2 := "Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several."
+	return &genregistry.ToolFieldMetadata{
+		Path: []*genregistry.ToolFieldPathSegment{
+			{Segment: genregistry.NewToolFieldSegmentField("channel")},
+		},
+		JSONType:    &registryText1,
+		Description: &registryText2,
+	}
+}
+
+// field56 constructs one generated field declaration.
+func (registryDeclarations) field56() *genregistry.ToolFieldMetadata {
 	registryText1 := "boolean"
 	registryText2 := "When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message."
 	return &genregistry.ToolFieldMetadata{
@@ -824,10 +838,10 @@ func (registryDeclarations) field55() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field56 constructs one generated field declaration.
-func (registryDeclarations) field56() *genregistry.ToolFieldMetadata {
+// field57 constructs one generated field declaration.
+func (registryDeclarations) field57() *genregistry.ToolFieldMetadata {
 	registryText1 := "integer"
-	registryText2 := "Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately)."
+	registryText2 := "Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running."
 	return &genregistry.ToolFieldMetadata{
 		Path: []*genregistry.ToolFieldPathSegment{
 			{Segment: genregistry.NewToolFieldSegmentField("wait_sec")},
@@ -837,34 +851,35 @@ func (registryDeclarations) field56() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// metadata57 constructs one generated metadata declaration.
-func (declarations registryDeclarations) metadata57() *genregistry.ToolTypeMetadata {
+// metadata58 constructs one generated metadata declaration.
+func (declarations registryDeclarations) metadata58() *genregistry.ToolTypeMetadata {
 	registryText1 := "SendPayload"
 	return &genregistry.ToolTypeMetadata{
 		Name:                     &registryText1,
-		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
+		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"channel\":{\"description\":\"Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.\",\"example\":\"#arch\",\"pattern\":\"^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$\",\"type\":\"string\"},\"pin\":{\"default\":false,\"description\":\"When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.\",\"example\":true,\"type\":\"boolean\"},\"reply_to\":{\"description\":\"Optional sequence number in the target conversation being replied to.\",\"example\":14,\"format\":\"int64\",\"minimum\":1,\"type\":\"integer\"},\"text\":{\"description\":\"Message text to send.\",\"example\":\"migration 004 applied cleanly\",\"maxLength\":16000,\"minLength\":1,\"type\":\"string\"},\"to\":{\"description\":\"Target '@agent' for direct messages or '#channel' for channel messages.\",\"example\":\"#arch\",\"pattern\":\"^(@|#)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"wait_sec\":{\"default\":0,\"description\":\"Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.\",\"example\":60,\"format\":\"int64\",\"maximum\":600,\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"agent\",\"to\",\"text\"],\"type\":\"object\"}"),
 		Fields: []*genregistry.ToolFieldMetadata{
-			declarations.field58(),
 			declarations.field59(),
 			declarations.field60(),
 			declarations.field61(),
 			declarations.field62(),
 			declarations.field63(),
 			declarations.field64(),
+			declarations.field65(),
+			declarations.field66(),
 		},
 	}
 }
 
-// field58 constructs one generated field declaration.
-func (registryDeclarations) field58() *genregistry.ToolFieldMetadata {
+// field59 constructs one generated field declaration.
+func (registryDeclarations) field59() *genregistry.ToolFieldMetadata {
 	registryText1 := "object"
 	return &genregistry.ToolFieldMetadata{
 		JSONType: &registryText1,
 	}
 }
 
-// field59 constructs one generated field declaration.
-func (registryDeclarations) field59() *genregistry.ToolFieldMetadata {
+// field60 constructs one generated field declaration.
+func (registryDeclarations) field60() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'."
 	return &genregistry.ToolFieldMetadata{
@@ -876,8 +891,8 @@ func (registryDeclarations) field59() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field60 constructs one generated field declaration.
-func (registryDeclarations) field60() *genregistry.ToolFieldMetadata {
+// field61 constructs one generated field declaration.
+func (registryDeclarations) field61() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Target '@agent' for direct messages or '#channel' for channel messages."
 	return &genregistry.ToolFieldMetadata{
@@ -889,8 +904,8 @@ func (registryDeclarations) field60() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field61 constructs one generated field declaration.
-func (registryDeclarations) field61() *genregistry.ToolFieldMetadata {
+// field62 constructs one generated field declaration.
+func (registryDeclarations) field62() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Message text to send."
 	return &genregistry.ToolFieldMetadata{
@@ -902,8 +917,8 @@ func (registryDeclarations) field61() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field62 constructs one generated field declaration.
-func (registryDeclarations) field62() *genregistry.ToolFieldMetadata {
+// field63 constructs one generated field declaration.
+func (registryDeclarations) field63() *genregistry.ToolFieldMetadata {
 	registryText1 := "integer"
 	registryText2 := "Optional sequence number in the target conversation being replied to."
 	return &genregistry.ToolFieldMetadata{
@@ -915,8 +930,21 @@ func (registryDeclarations) field62() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field63 constructs one generated field declaration.
-func (registryDeclarations) field63() *genregistry.ToolFieldMetadata {
+// field64 constructs one generated field declaration.
+func (registryDeclarations) field64() *genregistry.ToolFieldMetadata {
+	registryText1 := "string"
+	registryText2 := "Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several."
+	return &genregistry.ToolFieldMetadata{
+		Path: []*genregistry.ToolFieldPathSegment{
+			{Segment: genregistry.NewToolFieldSegmentField("channel")},
+		},
+		JSONType:    &registryText1,
+		Description: &registryText2,
+	}
+}
+
+// field65 constructs one generated field declaration.
+func (registryDeclarations) field65() *genregistry.ToolFieldMetadata {
 	registryText1 := "boolean"
 	registryText2 := "When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message."
 	return &genregistry.ToolFieldMetadata{
@@ -928,10 +956,10 @@ func (registryDeclarations) field63() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field64 constructs one generated field declaration.
-func (registryDeclarations) field64() *genregistry.ToolFieldMetadata {
+// field66 constructs one generated field declaration.
+func (registryDeclarations) field66() *genregistry.ToolFieldMetadata {
 	registryText1 := "integer"
-	registryText2 := "Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately)."
+	registryText2 := "Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running."
 	return &genregistry.ToolFieldMetadata{
 		Path: []*genregistry.ToolFieldPathSegment{
 			{Segment: genregistry.NewToolFieldSegmentField("wait_sec")},
@@ -941,8 +969,8 @@ func (registryDeclarations) field64() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// schema65 constructs one generated schema declaration.
-func (declarations registryDeclarations) schema65() *genregistry.ToolSchema {
+// schema67 constructs one generated schema declaration.
+func (declarations registryDeclarations) schema67() *genregistry.ToolSchema {
 	registryText1 := "List present participants (@agent: registered and reachable) with the channel mentions each has not read, agents that are not reachable but still subscribed, agents that left with when they were last seen, channels (#channel), and your unread counts (call join first when you already know which #channel to enter)."
 	return &genregistry.ToolSchema{
 		Name:                   "chorus.who",
@@ -966,39 +994,39 @@ func (declarations registryDeclarations) schema65() *genregistry.ToolSchema {
 					Terms:  map[string]int{"agent": 1, "agents": 2, "already": 1, "and": 2, "are": 1, "but": 1, "call": 1, "channel": 3, "channels": 1, "chorus": 1, "counts": 1, "each": 1, "enter": 1, "first": 1, "has": 1, "join": 1, "know": 1, "last": 1, "left": 1, "list": 1, "mentions": 1, "not": 2, "participants": 1, "present": 1, "reachable": 2, "read": 1, "registered": 1, "seen": 1, "still": 1, "subscribed": 1, "that": 2, "the": 1, "they": 1, "to": 1, "unread": 1, "were": 1, "when": 2, "which": 1, "who": 2, "with": 2, "you": 1, "your": 1},
 				},
 				PayloadSchema: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"model\":{\"description\":\"The exact model you are running (for example 'Claude Opus 5.5', 'gpt-6.1-sol', or 'Gemini 4 Argon (High)'). The model names 'human' and 'service' are reserved for HTTP message senders. Report your exact model from your launch prompt, system prompt, or client configuration per the chorus skill—never report a bare base family like 'GPT-6', copy an example, or guess a version.\",\"example\":\"Claude Opus 5.5\",\"maxLength\":2048,\"minLength\":1,\"pattern\":\"\\\\S\",\"type\":\"string\"},\"role\":{\"description\":\"Optional role description to advertise to peers in this swarm.\",\"example\":\"API Engineer · owns chorus/service.go\",\"maxLength\":120,\"type\":\"string\"},\"swarm\":{\"description\":\"Swarm name: use the user's or lead's explicit name; otherwise keep the established swarm. Only if neither is known, use the git repository root's basename (e.g. 'chorus') or ask the user when outside Git.\",\"example\":\"chorus\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$\",\"type\":\"string\"}},\"required\":[\"agent\",\"swarm\",\"model\"],\"type\":\"object\"}"),
-				Payload:       declarations.metadata72(),
+				Payload:       declarations.metadata74(),
 			},
-			Payload: declarations.metadata66(),
+			Payload: declarations.metadata68(),
 		},
 	}
 }
 
-// metadata66 constructs one generated metadata declaration.
-func (declarations registryDeclarations) metadata66() *genregistry.ToolTypeMetadata {
+// metadata68 constructs one generated metadata declaration.
+func (declarations registryDeclarations) metadata68() *genregistry.ToolTypeMetadata {
 	registryText1 := "WhoPayload"
 	return &genregistry.ToolTypeMetadata{
 		Name:                     &registryText1,
 		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"model\":{\"description\":\"The exact model you are running (for example 'Claude Opus 5.5', 'gpt-6.1-sol', or 'Gemini 4 Argon (High)'). The model names 'human' and 'service' are reserved for HTTP message senders. Report your exact model from your launch prompt, system prompt, or client configuration per the chorus skill—never report a bare base family like 'GPT-6', copy an example, or guess a version.\",\"example\":\"Claude Opus 5.5\",\"maxLength\":2048,\"minLength\":1,\"pattern\":\"\\\\S\",\"type\":\"string\"},\"role\":{\"description\":\"Optional role description to advertise to peers in this swarm.\",\"example\":\"API Engineer · owns chorus/service.go\",\"maxLength\":120,\"type\":\"string\"},\"swarm\":{\"description\":\"Swarm name: use the user's or lead's explicit name; otherwise keep the established swarm. Only if neither is known, use the git repository root's basename (e.g. 'chorus') or ask the user when outside Git.\",\"example\":\"chorus\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$\",\"type\":\"string\"}},\"required\":[\"agent\",\"swarm\",\"model\"],\"type\":\"object\"}"),
 		Fields: []*genregistry.ToolFieldMetadata{
-			declarations.field67(),
-			declarations.field68(),
 			declarations.field69(),
 			declarations.field70(),
 			declarations.field71(),
+			declarations.field72(),
+			declarations.field73(),
 		},
 	}
 }
 
-// field67 constructs one generated field declaration.
-func (registryDeclarations) field67() *genregistry.ToolFieldMetadata {
+// field69 constructs one generated field declaration.
+func (registryDeclarations) field69() *genregistry.ToolFieldMetadata {
 	registryText1 := "object"
 	return &genregistry.ToolFieldMetadata{
 		JSONType: &registryText1,
 	}
 }
 
-// field68 constructs one generated field declaration.
-func (registryDeclarations) field68() *genregistry.ToolFieldMetadata {
+// field70 constructs one generated field declaration.
+func (registryDeclarations) field70() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'."
 	return &genregistry.ToolFieldMetadata{
@@ -1010,8 +1038,8 @@ func (registryDeclarations) field68() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field69 constructs one generated field declaration.
-func (registryDeclarations) field69() *genregistry.ToolFieldMetadata {
+// field71 constructs one generated field declaration.
+func (registryDeclarations) field71() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Swarm name: use the user's or lead's explicit name; otherwise keep the established swarm. Only if neither is known, use the git repository root's basename (e.g. 'chorus') or ask the user when outside Git."
 	return &genregistry.ToolFieldMetadata{
@@ -1023,8 +1051,8 @@ func (registryDeclarations) field69() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field70 constructs one generated field declaration.
-func (registryDeclarations) field70() *genregistry.ToolFieldMetadata {
+// field72 constructs one generated field declaration.
+func (registryDeclarations) field72() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Optional role description to advertise to peers in this swarm."
 	return &genregistry.ToolFieldMetadata{
@@ -1036,8 +1064,8 @@ func (registryDeclarations) field70() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field71 constructs one generated field declaration.
-func (registryDeclarations) field71() *genregistry.ToolFieldMetadata {
+// field73 constructs one generated field declaration.
+func (registryDeclarations) field73() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "The exact model you are running (for example 'Claude Opus 5.5', 'gpt-6.1-sol', or 'Gemini 4 Argon (High)'). The model names 'human' and 'service' are reserved for HTTP message senders. Report your exact model from your launch prompt, system prompt, or client configuration per the chorus skill—never report a bare base family like 'GPT-6', copy an example, or guess a version."
 	return &genregistry.ToolFieldMetadata{
@@ -1049,32 +1077,32 @@ func (registryDeclarations) field71() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// metadata72 constructs one generated metadata declaration.
-func (declarations registryDeclarations) metadata72() *genregistry.ToolTypeMetadata {
+// metadata74 constructs one generated metadata declaration.
+func (declarations registryDeclarations) metadata74() *genregistry.ToolTypeMetadata {
 	registryText1 := "WhoPayload"
 	return &genregistry.ToolTypeMetadata{
 		Name:                     &registryText1,
 		SchemaWithoutRootExample: []byte("{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"properties\":{\"agent\":{\"description\":\"Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.\",\"example\":\"api\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$\",\"type\":\"string\"},\"model\":{\"description\":\"The exact model you are running (for example 'Claude Opus 5.5', 'gpt-6.1-sol', or 'Gemini 4 Argon (High)'). The model names 'human' and 'service' are reserved for HTTP message senders. Report your exact model from your launch prompt, system prompt, or client configuration per the chorus skill—never report a bare base family like 'GPT-6', copy an example, or guess a version.\",\"example\":\"Claude Opus 5.5\",\"maxLength\":2048,\"minLength\":1,\"pattern\":\"\\\\S\",\"type\":\"string\"},\"role\":{\"description\":\"Optional role description to advertise to peers in this swarm.\",\"example\":\"API Engineer · owns chorus/service.go\",\"maxLength\":120,\"type\":\"string\"},\"swarm\":{\"description\":\"Swarm name: use the user's or lead's explicit name; otherwise keep the established swarm. Only if neither is known, use the git repository root's basename (e.g. 'chorus') or ask the user when outside Git.\",\"example\":\"chorus\",\"pattern\":\"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$\",\"type\":\"string\"}},\"required\":[\"agent\",\"swarm\",\"model\"],\"type\":\"object\"}"),
 		Fields: []*genregistry.ToolFieldMetadata{
-			declarations.field73(),
-			declarations.field74(),
 			declarations.field75(),
 			declarations.field76(),
 			declarations.field77(),
+			declarations.field78(),
+			declarations.field79(),
 		},
 	}
 }
 
-// field73 constructs one generated field declaration.
-func (registryDeclarations) field73() *genregistry.ToolFieldMetadata {
+// field75 constructs one generated field declaration.
+func (registryDeclarations) field75() *genregistry.ToolFieldMetadata {
 	registryText1 := "object"
 	return &genregistry.ToolFieldMetadata{
 		JSONType: &registryText1,
 	}
 }
 
-// field74 constructs one generated field declaration.
-func (registryDeclarations) field74() *genregistry.ToolFieldMetadata {
+// field76 constructs one generated field declaration.
+func (registryDeclarations) field76() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'."
 	return &genregistry.ToolFieldMetadata{
@@ -1086,8 +1114,8 @@ func (registryDeclarations) field74() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field75 constructs one generated field declaration.
-func (registryDeclarations) field75() *genregistry.ToolFieldMetadata {
+// field77 constructs one generated field declaration.
+func (registryDeclarations) field77() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Swarm name: use the user's or lead's explicit name; otherwise keep the established swarm. Only if neither is known, use the git repository root's basename (e.g. 'chorus') or ask the user when outside Git."
 	return &genregistry.ToolFieldMetadata{
@@ -1099,8 +1127,8 @@ func (registryDeclarations) field75() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field76 constructs one generated field declaration.
-func (registryDeclarations) field76() *genregistry.ToolFieldMetadata {
+// field78 constructs one generated field declaration.
+func (registryDeclarations) field78() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "Optional role description to advertise to peers in this swarm."
 	return &genregistry.ToolFieldMetadata{
@@ -1112,8 +1140,8 @@ func (registryDeclarations) field76() *genregistry.ToolFieldMetadata {
 	}
 }
 
-// field77 constructs one generated field declaration.
-func (registryDeclarations) field77() *genregistry.ToolFieldMetadata {
+// field79 constructs one generated field declaration.
+func (registryDeclarations) field79() *genregistry.ToolFieldMetadata {
 	registryText1 := "string"
 	registryText2 := "The exact model you are running (for example 'Claude Opus 5.5', 'gpt-6.1-sol', or 'Gemini 4 Argon (High)'). The model names 'human' and 'service' are reserved for HTTP message senders. Report your exact model from your launch prompt, system prompt, or client configuration per the chorus skill—never report a bare base family like 'GPT-6', copy an example, or guess a version."
 	return &genregistry.ToolFieldMetadata{

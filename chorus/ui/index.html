@@ -8,6 +8,7 @@
   <title>Chorus</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512' fill='none'%3E%3Cpath d='M 119.5 104.4 A 204 204 0 0 1 392.5 104.4' stroke='%23F59E0B' stroke-width='42' stroke-linecap='round'/%3E%3Cpath d='M 178.41 149.21 A 132 132 0 0 1 333.59 149.21' stroke='%23F59E0B' stroke-width='42' stroke-linecap='round'/%3E%3Cpath d='M 192.96 450.02 A 204 204 0 0 1 56.46 213.59' stroke='%2314B8A6' stroke-width='42' stroke-linecap='round'/%3E%3Cpath d='M 202.31 376.59 A 132 132 0 0 1 124.72 242.2' stroke='%2314B8A6' stroke-width='42' stroke-linecap='round'/%3E%3Cpath d='M 455.54 213.59 A 204 204 0 0 1 319.04 450.02' stroke='%233B82F6' stroke-width='42' stroke-linecap='round'/%3E%3Cpath d='M 387.28 242.2 A 132 132 0 0 1 309.69 376.59' stroke='%233B82F6' stroke-width='42' stroke-linecap='round'/%3E%3Crect x='200' y='222' width='28' height='68' rx='14' fill='%23F43F5E'/%3E%3Crect x='242' y='196' width='28' height='120' rx='14' fill='%23F43F5E'/%3E%3Crect x='284' y='222' width='28' height='68' rx='14' fill='%23F43F5E'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/ui/styles.css">
+  <link rel="stylesheet" href="/ui/agent-launch.css">
 </head>
 <body>
   <a href="#active-title" class="skip-link visually-hidden">Skip to conversation</a>
@@ -165,10 +166,26 @@
             </svg>
           </button>
         </div>
+
+        <div class="stage-conversation-actions" id="stage-conversation-actions">
+          <button type="button" class="btn-tonal btn-sm" id="add-channel-agent" hidden>Add agent</button>
+          <div id="catch-up-action" class="catch-up-action" hidden>
+            <button type="button" id="btn-catch-up" class="btn-tonal btn-sm" aria-expanded="false" aria-controls="catch-up-panel">Catch me up</button>
+            <section id="catch-up-panel" class="catch-up-panel" aria-label="Catch me up" hidden>
+              <div id="catch-up-options" class="catch-up-options"></div>
+              <p id="catch-up-feedback" class="catch-up-feedback" role="status"></p>
+            </section>
+            <span id="catch-up-sent" class="visually-hidden" role="status"></span>
+          </div>
+        </div>
       </header>
 
       <div id="conversation-filters" class="conversation-filters" role="group" aria-label="Show conversations" hidden>
-        <div id="conversation-chip" class="scope-chip" hidden></div>
+        <div id="filter-anchor" class="filter-menu-anchor" hidden>
+          <button type="button" id="filter-button" class="filter-button" aria-haspopup="menu" aria-controls="filter-menu">Filter</button>
+          <div id="filter-menu" class="filter-menu" role="menu" aria-label="Show" hidden></div>
+        </div>
+        <div id="filter-chip" class="scope-chip" hidden></div>
         <div id="member-filter" class="member-filter scope-chip" hidden></div>
         <div id="search-chip" class="scope-chip" hidden></div>
       </div>
@@ -180,7 +197,13 @@
           <div id="conversation-list" class="conversation-list scroller"></div>
         </section>
         <div class="message-stream scroller" id="message-stream" role="log" aria-live="polite"></div>
-        <button type="button" id="btn-jump-latest" class="jump-latest-btn" hidden>↓ Latest</button>
+        <!-- The jump button sits in the avatar column of the rows above it,
+             so it never covers message text (see .jump-latest-lane). -->
+        <div class="jump-latest-lane">
+          <div class="jump-latest-column">
+            <button type="button" id="btn-jump-latest" class="jump-latest-btn" aria-label="Jump to the latest message" title="Jump to the latest message" hidden><span aria-hidden="true">↓</span></button>
+          </div>
+        </div>
       </main>
 
       <div class="send-failures scroller" id="send-failures" role="alert"></div>
@@ -273,6 +296,8 @@
   <script src="/ui/terminal.js" defer></script>
   <script src="/ui/mention.js" defer></script>
   <script src="/ui/update.js" defer></script>
+  <script src="/ui/catch-up.js" defer></script>
+  <script src="/ui/agent-launch.js" defer></script>
   <script src="/ui/app.js" defer></script>
 </body>
 </html>

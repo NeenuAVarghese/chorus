@@ -30,6 +30,8 @@ type terminalClaim struct {
 	// labeled reports that Herdr verified the request's terminal as the
 	// running owner of the labels for the request's swarm and handle.
 	labeled bool
+	// initialChannel is the saved choice for a verified pending launch.
+	initialChannel *ChannelLifetime
 }
 
 // resolvedTerminalAgent pairs a live registration with what Chorus verified
@@ -446,11 +448,18 @@ func (s *swarmHandle) verifyReadTargets(ctx context.Context, handle string, posi
 // in the terminal at address. Herdr failures are recorded on the span and
 // returned.
 func (s *Service) ownerIdentity(ctx context.Context, address, swarm, handle string) (string, bool, error) {
+	if s.terminalBindings == nil {
+		return "", false, errTerminalBindingsUnavailable
+	}
 	ctx, span := s.tracer.Start(ctx, "chorus.hc.owner_identity")
 	owner, matched, err := s.terminalBindings.OwnerIdentity(ctx, address, swarm, handle)
 	finishSpan(span, err)
 	return owner, matched, err
 }
+
+// errTerminalBindingsUnavailable distinguishes a replica that cannot examine
+// the running Herdr program from one that confirmed it ended.
+var errTerminalBindingsUnavailable = errors.New("Herdr terminal bindings are unavailable")
 
 // releaseTerminal cleans up daemon-made bindings after a final departure is
 // saved. The caller still holds the handle lease, so a rejoin has to wait for

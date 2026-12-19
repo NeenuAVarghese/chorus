@@ -46,7 +46,8 @@ type (
 		// Optional channel filter ('#channel'); omit to read across all subscribed
 		// channels and direct messages.
 		From *string
-		// Seconds to block waiting if no unread messages are immediately available.
+		// Seconds to wait for new messages when none are unread. Use 0 while a watch
+		// is running.
 		WaitSec int
 		// When true, only wake and drain when a direct message, @agent/@all mention,
 		// or reply to your message is unread.
@@ -64,13 +65,18 @@ type (
 		Text string
 		// Optional sequence number in the target conversation being replied to.
 		ReplyTo *int
+		// Only on a direct message: the '#channel' whose view also shows the message,
+		// which must be one you are subscribed to, or 'none'. When omitted, Chorus
+		// shows a direct message between two agents in the one channel they share, and
+		// in no channel view when they share none or several.
+		Channel *string
 		// When true on a #channel message, pins this message as the channel's active
 		// collaboration manifest (replacing any previous pin) so joining agents always
 		// see it. Pinning adds no wake of its own: the message wakes the same members
 		// as any channel message.
 		Pin bool
-		// Optional seconds to block waiting for a reply, @mention, @all, or direct
-		// message after sending (0 returns immediately).
+		// Seconds to wait for a reply, @mention, @all, or direct message after
+		// sending. Use 0 while a watch is running.
 		WaitSec int
 	}
 	// WhoPayload defines the JSON payload for the chorus.who tool.

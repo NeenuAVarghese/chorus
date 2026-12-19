@@ -1,0 +1,84 @@
+/* Keep channel launch controls readable in the compact conversation header. */
+.agent-launch-button {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8125rem;
+  min-block-size: 2rem;
+  padding: 0.35rem 0.7rem;
+}
+
+#add-channel-agent {
+  flex: none;
+  white-space: nowrap;
+}
+
+.agent-launch-button:hover:enabled {
+  background: var(--bg-hover);
+}
+
+.agent-launch-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.agent-launch-button:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.agent-launch-dialog {
+  background: var(--bg-popover);
+  border: 1px solid var(--border-popover);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-lg);
+  color: var(--text-primary);
+  inline-size: min(30rem, calc(100vw - 2rem));
+  padding: 1rem;
+}
+
+.agent-launch-dialog::backdrop {
+  background: rgb(15 23 42 / 45%);
+}
+
+.agent-launch-notice {
+  position: fixed;
+  inset: 3.5rem 1rem auto auto;
+  z-index: 30;
+  margin: 0;
+}
+
+.agent-launch-dialog h2 {
+  font-size: 1.1rem;
+  margin: 0;
+}
+
+.agent-launch-content {
+  display: grid;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+
+.agent-launch-content p {
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.agent-launch-target {
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.agent-launch-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+@media (max-width: 767px) {
+  .agent-launch-button {
+    min-block-size: 2.75rem;
+  }
+}

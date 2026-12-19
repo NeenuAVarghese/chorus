@@ -9,7 +9,10 @@ import vm from 'node:vm';
 
 const markedSource = await readFile(new URL('./ui/marked.umd.js', import.meta.url), 'utf8');
 const streamSource = await readFile(new URL('./ui/stream.js', import.meta.url), 'utf8');
+const catchUpSource = await readFile(new URL('./ui/catch-up.js', import.meta.url), 'utf8');
 const appSource = await readFile(new URL('./ui/app.js', import.meta.url), 'utf8');
+const agentLaunchSource = await readFile(new URL('./ui/agent-launch.js', import.meta.url), 'utf8');
+const workspaceHTML = await readFile(new URL('./ui/index.html', import.meta.url), 'utf8');
 
 // classSet simulates DOMTokenList for classList checks.
 function classSet(initial = '') {
@@ -110,7 +113,7 @@ function unseenCounter(source, oldest, count, peer) {
 
 // createWorkspaceHarness boots marked.umd.js, stream.js, and app.js inside an
 // isolated vm context with deterministic fetch/long-poll control.
-function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], viewsBySwarm = null, handle = '', hash = '', conflictSender = '', reducedMotion = false, initialStorage = [], draftStorage = new Map(), now = null, paintFrames = false } = {}) {
+function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], viewsBySwarm = null, handle = '', hash = '', conflictSender = '', reducedMotion = false, initialStorage = [], draftStorage = new Map(), now = null, paintFrames = false, agentLaunchFetch, departureFetch } = {}) {
   let currentView = initialView;
   let currentEtag = '"v1"';
   const posted = [];
@@ -379,6 +382,9 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
       this.dispatchSync('focusout', { target: this, relatedTarget: null, bubbles: true });
     }
     select() {}
+    showModal() { this.open = true; }
+    show() { this.open = true; }
+    close() { this.open = false; }
     scrollIntoView(options = {}) {
       scrolledIntoView.push({ key: this.dataset?.messageKey || '', behavior: options.behavior || '' });
     }
@@ -432,6 +438,11 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   const composerForm = makeId('form', 'composer-form');
   const links = makeId('div', 'question-links', { hidden: true });
   links.append(makeId('button', 'question-link'), makeId('nav', 'question-list', { hidden: true }));
+  const catchUp = makeId('div', 'catch-up-action', { hidden: true });
+  const catchUpPanel = makeId('section', 'catch-up-panel', { hidden: true });
+  catchUpPanel.append(makeId('div', 'catch-up-options'), makeId('p', 'catch-up-feedback'));
+  catchUp.append(makeId('button', 'btn-catch-up'), catchUpPanel, makeId('span', 'catch-up-sent'));
+  stageColumn.append(catchUp);
   stageColumn.append(links);
   composerDock.append(composerCard);
   stageColumn.append(
@@ -441,7 +452,8 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     makeId('button', 'open-conversations', { hidden: true }),
     makeId('section', 'conversations', { hidden: true }),
     makeId('div', 'conversation-filters', { hidden: true }),
-    makeId('div', 'conversation-chip', { hidden: true }),
+    makeId('div', 'filter-anchor', { hidden: true }),
+    makeId('div', 'filter-chip', { hidden: true }),
     makeId('div', 'search-chip', { hidden: true }),
     makeId('div', 'conversation-list'),
     makeId('h1', 'active-title'),
@@ -455,6 +467,11 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     makeId('div', 'send-failures'),
     composerDock,
   );
+  byId.get('filter-anchor').append(makeId('button', 'filter-button'), makeId('div', 'filter-menu', { hidden: true }));
+  if (agentLaunchFetch) {
+    assert.match(workspaceHTML, /<button\b[^>]*\bid="add-channel-agent"[^>]*\bhidden\b/);
+    stageColumn.append(makeId('button', 'add-channel-agent', { hidden: true }));
+  }
   const sendtoPopover = makeId('div', 'sendto-popover', { hidden: true });
   sendtoPopover.append(
     makeId('input', 'sendto-filter'),
@@ -487,6 +504,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
 
   const documentListeners = new Map();
   const document = {
+    body: root,
     readyState: 'complete',
     visibilityState: 'visible',
     title: 'Chorus',
@@ -566,6 +584,9 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   // heldView, while set, makes every view request wait the same way, so a
   // test can act between a send and the view that shows it.
   let heldView = null;
+  // failingViews, while set, makes every view request fail the way an
+  // unreachable server does.
+  let failingViews = false;
   let heldAcknowledgement = null;
   let rejectAcknowledgement = false;
   const unchangedView = { ok: false, status: 304, headers: { get: () => null } };
@@ -595,6 +616,12 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   }
 
   async function fetch(url, opts = {}) {
+    if (agentLaunchFetch && /\/(?:herdr-teams|agent-chooser)$/.test(url)) {
+      return agentLaunchFetch(url, opts);
+    }
+    if (departureFetch && /\/departures(?:\/|$)/.test(url)) {
+      return departureFetch(url, opts);
+    }
     if (url === '/swarms') {
       return { ok: true, status: 200, headers: new Map(), async json() { return { swarms }; } };
     }
@@ -649,10 +676,13 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
       // Use a server clock intentionally far earlier than Date.now() to verify
       // awaiting compares Redis sent_at_ms to Redis sent_at_ms without skew.
       const serverSentAtMs = 10000 + posted.length * 100;
+      const msg = {
+        seq, sender: body.sender, human: true, sent_at_ms: serverSentAtMs, text: body.text,
+        reply_position: body.reply_position, reply_to: body.reply_to,
+      };
       if (body.to.startsWith('#')) {
         const ch = currentView.channels.find((c) => c.name === body.to);
         if (ch) {
-          const msg = { seq, sender: body.sender, human: true, sent_at_ms: serverSentAtMs, text: body.text, reply_to: body.reply_to };
           ch.messages.push(msg);
           if (body.pin) ch.pin = msg;
         }
@@ -664,18 +694,19 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
           currentView.inboxes.push(ib);
         }
         ib.head_seq = seq;
-        ib.messages.push({ seq, sender: body.sender, human: true, sent_at_ms: serverSentAtMs, text: body.text });
+        ib.messages.push(msg);
       }
       currentEtag = `"v${1 + posted.length}"`;
       return {
         ok: true,
         status: 200,
         headers: new Map(),
-        async json() { return { target: body.to, message: { seq, sent_at_ms: serverSentAtMs } }; },
+        async json() { return { target: body.to, message: msg }; },
       };
     }
     viewRequests.push(url);
     if (heldView) await heldView;
+    if (failingViews) return { ok: false, status: 503, headers: { get: () => null }, async json() { return {}; } };
     if (opts.headers["If-None-Match"] !== currentEtag) return viewReply(opts.headers, url);
     if (url.endsWith('/view?wait=0')) return unchangedView;
     // Hold long-polls until explicitly settled or aborted so tests stay deterministic.
@@ -741,6 +772,8 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   }
   vm.runInNewContext(markedSource, context);
   vm.runInNewContext(streamSource, context);
+  vm.runInNewContext(catchUpSource, context);
+  if (agentLaunchFetch) vm.runInNewContext(agentLaunchSource, context);
   vm.runInNewContext(appSource, context);
 
   const flush = async () => {
@@ -784,6 +817,12 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
       heldView = new Promise((resolve) => { release = resolve; });
       return () => { heldView = null; release(); };
     },
+    // failViews makes every view request fail until the returned function is
+    // called.
+    failViews() {
+      failingViews = true;
+      return () => { failingViews = false; };
+    },
     holdAcknowledgements() {
       let release;
       heldAcknowledgement = new Promise((resolve) => { release = resolve; });
@@ -797,6 +836,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
       const ev = {
         type,
         target: init.target || root,
+        composedPath: () => init.path || [init.target || root],
         key: init.key || '',
         keyCode: init.keyCode || 0,
         shiftKey: Boolean(init.shiftKey),
@@ -827,6 +867,175 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     },
   };
 }
+
+test('Catch me up sends only an explicit channel request and keeps drafts through a change of lead or view', async () => {
+  const channel = (name, handles, pin) => ({
+    name, pin, head_seq: pin?.seq ?? 0, undecoded: 0,
+    positions: handles.map(handle => ({ handle, read_seq: 0, behind: 0, mentioned: false })),
+    messages: [],
+  });
+  const agent = (handle, channels, watching_on_this_server = true) => ({
+    handle, channels, watching_on_this_server, model: 'fixture', last_seen_unix: 100,
+  });
+  const shipping = channel('#shipping', ['nora', 'eli'], { seq: 1, sender: 'eli', lead: 'nora', text: 'Lead: @nora | Ship orders.' });
+  const support = channel('#support', ['mira', 'eli', 'Eli', 'all']);
+  const view = {
+    swarm: 'deliveries',
+    channels: [shipping, support],
+    agents: [agent('nora', ['#shipping']), agent('eli', ['#shipping', '#support']),
+      agent('mira', ['#support'], false), agent('all', ['#support'])],
+    inboxes: [{ recipient: 'eli', head_seq: 1, read_seq: 1,
+      messages: [{ seq: 1, sender: 'nora', sent_at_ms: 1000, text: 'A team conversation.' }] }],
+  };
+  const page = createWorkspaceHarness({ initialView: view, swarms: ['deliveries'], handle: 'sam',
+    hash: '#swarm=deliveries&target=conversations' });
+  await page.flush();
+  const { actions, state } = page.window.ChorusUI;
+  const trigger = page.byId.get('btn-catch-up');
+  const panel = page.byId.get('catch-up-panel');
+  const options = page.byId.get('catch-up-options');
+  const message = page.byId.get('send-text');
+  const buttons = () => options.querySelectorAll('button');
+  const select = (label) => buttons().find(button => button.textContent.startsWith(label));
+
+  assert.equal(state.selectedTarget.kind, 'conversations', 'the explicit link opens All conversations');
+  assert.equal(page.byId.get('catch-up-action').hidden, false);
+  await trigger.dispatch('click');
+  assert.equal(panel.hidden, false);
+  assert.deepEqual(buttons().map(button => button.textContent), ['#shipping', '#support']);
+  const supportChoice = select('#support');
+  await supportChoice.dispatch('click');
+  await page.dispatchDocument('click', { target: supportChoice,
+    path: [supportChoice, options, panel, page.byId.get('catch-up-action')] });
+  assert.equal(panel.hidden, false, 'the channel choice stays open after the old button leaves the DOM');
+  assert.match(options.textContent, /Choose who to ask in #support/);
+  assert.match(options.textContent, /Replies may be delayed\./, 'a status every choice shares is said once');
+  assert.deepEqual(buttons().map(button => button.textContent), ['Ask @mira', 'Change channel']);
+  await trigger.dispatch('click');
+  assert.equal(panel.hidden, true);
+  assert.equal(page.posted.length, 0, 'opening and closing only draws the choices');
+
+  actions.selectTarget({ kind: 'channel', name: '#shipping' });
+  message.value = 'A draft about shipping.';
+  await message.dispatch('input');
+  await trigger.dispatch('click');
+  assert.deepEqual(buttons().map(button => button.textContent), ['Ask @nora'], 'the pin author is not inferred to be the lead');
+  const oldAsk = select('Ask @nora');
+  page.pushLiveView({ ...view, channels: [
+    { ...shipping, pin: { seq: 2, sender: 'eli', lead: 'eli', text: 'Lead: @eli\n\nShip orders.' } }, support,
+  ] });
+  await page.flush();
+  assert.equal(page.document.activeElement, oldAsk, 'a poll does not replace the button under the reader');
+  await oldAsk.dispatch('click');
+  assert.equal(page.posted.length, 0, 'asking against an old suggestion cannot post or silently redirect');
+  assert.match(page.byId.get('catch-up-feedback').textContent, /recipient changed/);
+
+  const release = page.holdPosts();
+  const ask = select('Ask @eli');
+  const request = ask.dispatch('click');
+  assert.equal(ask.disabled, true);
+  // The second click starts while the first post is held, so a missing guard
+  // posts twice instead of waiting behind the held request.
+  const repeat = ask.dispatch('click');
+  actions.selectTarget({ kind: 'channel', name: '#support' });
+  message.value = 'Leave this support draft here.';
+  await message.dispatch('input');
+  release();
+  await Promise.all([request, repeat]);
+  await page.flush();
+  assert.equal(page.posted.length, 1);
+  assert.equal(page.posted[0].kind, 'human');
+  assert.equal(page.posted[0].to, '#shipping');
+  assert.match(page.posted[0].text, /^@eli Catch me up in plain English, assuming no context\./);
+  assert.match(page.posted[0].text, /Reply here\.$/);
+  assert.equal(page.posted[0].reply_to, undefined);
+  assert.equal(state.selectedTarget.name, '#support');
+  assert.equal(message.value, 'Leave this support draft here.');
+  actions.selectTarget({ kind: 'channel', name: '#shipping' });
+  assert.equal(message.value, 'A draft about shipping.');
+
+  // A request that fails after its panel closed is still reported, with a way
+  // back to the channel it was meant for.
+  await trigger.dispatch('click');
+  const failPost = page.holdPosts();
+  const failing = select('Ask @eli').dispatch('click');
+  actions.selectTarget({ kind: 'channel', name: '#support' });
+  failPost(new Error('Temporary failure'));
+  await failing;
+  await page.flush();
+  assert.equal(page.posted.length, 1, 'the failed request was not stored');
+  const failures = page.byId.get('send-failures').querySelectorAll('button');
+  assert.deepEqual(failures.map(button => button.textContent),
+    ['Couldn’t confirm your request to @eli in #shipping. Open conversation']);
+  await failures[0].dispatch('click');
+  assert.equal(state.selectedTarget.name, '#shipping');
+  assert.equal(page.byId.get('send-failures').children.length, 0, 'opening the channel clears its entry');
+});
+
+test('Add agent opens a chooser for the channel being read and never posts to chat', async () => {
+  const channel = name => ({
+    name, head_seq: 1, positions: [],
+    messages: [{ seq: 1, sender: 'builder', text: 'Ready.', sent_at_ms: 1000 }],
+  });
+  const opened = [];
+  const reads = [];
+  const h = createWorkspaceHarness({
+    hash: '#swarm=work&target=%23reports',
+    swarms: ['work'],
+    initialView: {
+      swarm: 'work', agents: [], inboxes: [], agent_launch_available: true,
+      channels: [channel('#reports'), channel('#notes')],
+    },
+    agentLaunchFetch: async (url, opts) => {
+      if (opts.method === 'POST') {
+        opened.push([url, JSON.parse(opts.body)]);
+        return { ok: true, status: 204 };
+      }
+      reads.push(url);
+      if (reads.length === 1) return { ok: false, status: 503 };
+      return { ok: true, status: 200, json: async () => ({
+        generation: '7',
+        teams: [
+          { id: 'one', space: 'First checkout', folder: '/example/one' },
+          { id: 'two', space: 'Second checkout', folder: '/example/two' },
+        ],
+      }) };
+    },
+  });
+  await h.flush();
+  const button = h.byId.get('add-channel-agent');
+  assert.equal(button.hidden, false);
+  assert.deepEqual(reads, [], 'reading the channel does not contact Herdr');
+  await button.click();
+  await h.flush();
+  const dialog = h.document.body.querySelector('.agent-launch-dialog');
+  assert.match(nodeText(dialog), /Could not check local Herdr teams/);
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+  assert.deepEqual(opened, []);
+  const retry = dialog.querySelector('.agent-launch-retry');
+  assert.equal(retry.hidden, false);
+  assert.equal(retry.disabled, false);
+  await retry.click();
+  await h.flush();
+  assert.deepEqual(reads, Array(2).fill('/swarms/work/channels/reports/herdr-teams'));
+  assert.equal(dialog.open, true);
+  assert.match(nodeText(dialog), /Add agent to #reports/);
+  assert.equal(opened.length, 0, 'opening the team picker does not start a chooser');
+  await dialog.querySelectorAll('.agent-launch-target')[1].click();
+  assert.deepEqual(opened, [['/swarms/work/channels/reports/agent-chooser', { team: 'two', generation: '7' }]]);
+  assert.match(nodeText(dialog), /after it joins the channel/);
+  assert.equal(dialog.classList.contains('agent-launch-notice'), true, 'the notice leaves the conversation usable');
+  h.window.ChorusUI.actions.revealMessage('#notes', 1);
+  await h.flush();
+  assert.equal(dialog.open, false);
+  assert.equal(button.hidden, false);
+  assert.equal(reads.length, 2, 'navigating to another channel does not contact Herdr');
+  h.pushLiveView({ swarm: 'work', agents: [], inboxes: [], channels: [channel('#notes')] });
+  await h.flush();
+  assert.equal(button.hidden, true, 'an unsupported dashboard never offers the action');
+  assert.deepEqual(h.posted, []);
+});
 
 test('connection status announces transitions once and keeps retry ticks outside the live region', async () => {
   const initialView = {
@@ -979,14 +1188,13 @@ test('attention-first landing picks #passkeys with human blocker, folds goal int
   await h.flush();
 
   // Lands on #passkeys (not alphabetical #benchmarks) because @raphael has an unanswered question there,
-  // folding the goal headline directly into #active-subtitle with zero separate #goal-bar and keeping
-  // #passkeys in the persistent scope chip without repeating #passkeys in #active-title.
+  // folding the goal headline directly into #active-subtitle with zero separate #goal-bar. The title names
+  // the channel, and a channel view has no filter strip: the sidebar already says where the reader is.
   assert.equal(h.window.ChorusUI.state.selectedTarget.name, '#passkeys');
-  assert.equal(h.byId.get('active-title').textContent, 'Channel');
-  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), 'Channel #passkeys');
-  assert.equal(h.byId.get('conversation-kind').hidden, true);
-  assert.equal(h.byId.get('conversation-filters').hidden, false);
-  assert.match(h.byId.get('conversation-chip').textContent, /#passkeys/);
+  assert.equal(h.byId.get('active-title').textContent, '#passkeys');
+  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), null);
+  assert.equal(h.byId.get('conversation-kind').textContent, 'Channel');
+  assert.equal(h.byId.get('conversation-filters').hidden, true);
   assert.equal(h.document.title, '(1) passkey-rollout · Chorus');
   assert.equal(h.byId.get('active-subtitle').textContent, 'Ship WebAuthn passkeys');
   assert.equal(h.byId.get('active-subtitle').classList.contains('is-plan-summary'), true);
@@ -1056,7 +1264,8 @@ test('channel replies count toward the exact parent author even after that post 
 
   // The stream uses the controller's supplied reply cues when rendering a view.
   const { state, actions } = h.window.ChorusUI;
-  h.window.ChorusStream.render({ streamEl, unansweredKeys: new Set() }, state, actions);
+  const noAttention = { unansweredKeys: new Set(), waitingKeys: new Set() };
+  h.window.ChorusStream.render({ streamEl, attention: noAttention }, state, actions);
   assert.equal(streamEl.querySelectorAll('article.is-unanswered').length, 0);
   h.window.ChorusStream.render({ streamEl }, state, actions);
   assert.deepEqual(streamEl.querySelectorAll('article.is-unanswered').map(row => row.textContent), rows.map(row => row.textContent));
@@ -1186,16 +1395,15 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   await h.flush();
   assert.equal(bar.querySelector('.question-dock-text'), card);
 
-  // "Not now" puts the question away: it stays marked in the stream, and the
-  // next one docks.
+  // "Not now" puts the question away and leaves only the next one highlighted.
   await bar.querySelector('.question-later-btn').click();
   assert.equal(dockedText(), 'Which region goes first?');
   assert.equal(bar.querySelector('.question-dock-text').style.maxBlockSize, '60dvh');
   await bar.querySelector('.question-divider').dispatch('dblclick');
   assert.equal(bar.querySelector('.question-dock-text').style.maxBlockSize, '32dvh');
   assert.equal(cardSlot.classList.contains('has-more-questions'), false);
-  const unansweredRows = () => h.byId.get('message-stream').querySelectorAll('article.is-unanswered').length;
-  assert.equal(unansweredRows(), 2);
+  const waitingRows = () => h.byId.get('message-stream').querySelectorAll('article.is-unanswered').length;
+  assert.equal(waitingRows(), 1);
 
   // Send answers the docked question with a reply to it, and nothing docks
   // again: codex's question was put away. A refused send keeps the question
@@ -1206,7 +1414,7 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   const qLinks = h.byId.get('question-links');
   const qLink = h.byId.get('question-link');
   assert.equal(qLinks.hidden, false);
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @codex · #ops');
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later');
 
   const failSend = h.holdPosts();
   textarea.value = 'EU first.';
@@ -1218,7 +1426,7 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   assert.equal(h.posted.length, 0);
   assert.equal(dockedText(), 'Which region goes first?', 'refused send keeps the question and draft intact');
   assert.equal(textarea.value, 'EU first.');
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @codex · #ops');
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later');
 
   const streamEl = h.byId.get('message-stream');
   const mapAttentionHalos = () => h.byId.get('discussion-map').querySelectorAll('.is-attention').length;
@@ -1226,7 +1434,7 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   streamEl.clientHeight = 400;
   streamEl.scrollTop = 1200;
   h.window.ChorusUI.state.pinnedToBottom = true;
-  assert.equal(mapAttentionHalos(), 2);
+  assert.equal(mapAttentionHalos(), 1);
 
   const releaseViews = h.holdViews();
   const releaseAcceptedPost = h.holdPosts();
@@ -1239,10 +1447,10 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   assert.equal(h.posted.length, 1);
   assert.equal(bar.hidden, true);
   assert.equal(qLinks.hidden, false);
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @codex · #ops', 'accepted answer must not reappear in header chooser while views are held');
-  assert.equal(opsRow().querySelector('.question-pill')?.textContent, '?');
-  assert.equal(unansweredRows(), 1, 'accepted answer clears .is-unanswered row while post-send view is held');
-  assert.equal(mapAttentionHalos(), 1, 'accepted answer clears timeline map pending halo while post-send view is held');
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later', 'accepted answer must not reappear in header chooser while views are held');
+  assert.equal(Boolean(opsRow().querySelector('.question-pill')), false);
+  assert.equal(waitingRows(), 0, 'accepted answer clears the question highlight while the post-send view is held');
+  assert.equal(mapAttentionHalos(), 0, 'accepted answer clears the timeline halo while the post-send view is held');
   assert.equal(streamEl.scrollTop, 240, 'accepted-send refresh preserves reader scroll position moved during POST');
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, false);
 
@@ -1254,11 +1462,13 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   assert.equal(h.window.ChorusUI.state.acceptedAnswers.length, 0);
   assert.equal(bar.hidden, true);
   assert.equal(textarea.placeholder, 'Message #ops…');
-  assert.equal(unansweredRows(), 1);
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @codex · #ops');
+  assert.equal(waitingRows(), 0);
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later');
 
   await opsRow().click();
-  assert.equal(dockedText(), 'Should we cut the release now?', 'marked row recalls only the deferred question, never the accepted answer');
+  assert.equal(bar.hidden, true, 'ordinary conversation navigation leaves the question deferred');
+  await qLink.click();
+  assert.equal(dockedText(), 'Should we cut the release now?');
   await bar.querySelector('.question-later-btn').click();
   assert.equal(bar.hidden, true);
 
@@ -1307,28 +1517,42 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   h.window.ChorusUI.state.pollAbort?.abort();
 });
 
-test('a direct question docks in its conversation and the answer goes to the asker', async () => {
+test('a delayed direct answer addresses only the selected question', async () => {
+  const position = { generation: 'incoming', anchor: '1000-0' };
+  const question = { seq: 4, sender: 'codex', sent_at_ms: 1000, position, text: 'Should I merge?' };
   const h = createWorkspaceHarness({
     handle: 'dana',
     swarms: ['release'],
     initialView: {
       swarm: 'release',
       agents: ['codex', 'Codex'].map((handle) => ({ handle, model: 'test', channels: [], last_seen_unix: 100, watching_on_this_server: true })),
-      channels: [{
-        name: '#ops', head_seq: 1, positions: [], pin: null,
-        messages: [{ seq: 1, sender: 'codex', sent_at_ms: 500, text: 'Deploy notes are in the wiki.' }],
-      }],
+      channels: [
+        {
+          name: '#ops', head_seq: 1, positions: [],
+          pin: { seq: 1, sender: 'codex', lead: 'codex', text: 'Lead: @codex | Coordinate the release.' },
+          messages: [{ seq: 1, sender: 'codex', sent_at_ms: 500, text: 'Lead: @codex | Coordinate the release.' }],
+        },
+        {
+          name: '#work', head_seq: 1, positions: [],
+          messages: [{ seq: 1, sender: 'Codex', sent_at_ms: 750, text: 'The draft is ready.' }],
+        },
+      ],
       inboxes: [{
         recipient: 'dana',
         head_seq: 4,
         read_seq: 0,
-        messages: [{ seq: 4, sender: 'codex', sent_at_ms: 1000, text: 'Should I merge?' }],
+        messages: [question],
       }],
     },
   });
   await h.flush();
   const bar = h.byId.get('composer-context-bar');
   const textarea = h.byId.get('send-text');
+  assert.equal(h.window.ChorusUI.state.selectedTarget.name, '#ops', 'the bare URL opens the channel with a plan');
+  assert.equal(h.byId.get('question-link').getAttribute('aria-label'), 'Question from @codex · DM');
+  assert.equal(h.byId.get('send-target').value, '#ops', 'an unanswered direct question keeps the channel open');
+  await h.byId.get('nav-conversations').click();
+  await h.flush();
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
   assert.equal(h.byId.get('nav-conversations').getAttribute('aria-current'), 'page');
   assert.equal(h.byId.get('composer-dock').hidden, false);
@@ -1354,9 +1578,9 @@ test('a direct question docks in its conversation and the answer goes to the ask
   await h.flush();
   assert.equal(h.byId.get('question-links').hidden, true);
   assert.equal(h.byId.get('send-target').value, '@codex');
-  assert.equal(h.byId.get('active-title').textContent, 'Direct message');
-  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), 'Direct message @codex');
-  assert.equal(h.byId.get('conversation-kind').hidden, true);
+  assert.equal(h.byId.get('active-title').textContent, '@codex');
+  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), null);
+  assert.equal(h.byId.get('conversation-kind').textContent, 'Direct message');
   assert.equal(h.posted.length, 0);
   assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I merge?');
 
@@ -1377,14 +1601,12 @@ test('a direct question docks in its conversation and the answer goes to the ask
   assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I merge?');
   assert.equal(textarea.placeholder, 'Answer @codex…');
 
-  // The answer goes to codex's inbox, whose numbers differ from dana's, so it
-  // names no parent. If a newer question from @codex arrives in a view before
-  // the delayed POST response returns (accepted at sent_at_ms 10100), older
-  // and equal-time questions clear while the newer question at 10200 stays
-  // navigable from the header and ?-marked DM row.
+  // The answer goes to codex's inbox, whose numbers differ from dana's. It
+  // names the exact original, so intervening questions stay unanswered.
   const holdDMViews = h.holdViews();
   const releaseDMPost = h.holdPosts();
-  textarea.value = 'Yes, merge it.';
+  const answer = '  Yes, merge it.\n';
+  textarea.value = answer;
   await textarea.dispatch('input');
   await textarea.dispatch('keydown', { key: 'Enter' });
   h.pushLiveView({
@@ -1394,9 +1616,9 @@ test('a direct question docks in its conversation and the answer goes to the ask
       head_seq: 6,
       read_seq: 6,
       messages: [
-        { seq: 4, sender: 'codex', sent_at_ms: 1000, text: 'Should I merge?' },
+        question,
         { seq: 5, sender: 'codex', sent_at_ms: 10100, text: 'Include the equal-millisecond check?' },
-        { seq: 6, sender: 'codex', sent_at_ms: 10200, text: 'Should I tag v1.13.0 next?' },
+        { seq: 6, sender: 'codex', sent_at_ms: 10200, text: 'Should I tag the release next?' },
       ],
     }],
   }, '"dm-newer-while-post-delayed"');
@@ -1405,20 +1627,94 @@ test('a direct question docks in its conversation and the answer goes to the ask
   await h.flush();
   releaseDMPost();
   await h.flush();
-  assert.deepEqual(h.posted.map(({ to, reply_to }) => ({ to, reply_to })), [{ to: '@codex', reply_to: undefined }]);
+  assert.deepEqual(h.posted.map(({ to, text, reply_to, reply_position }) => ({ to, text, reply_to, reply_position })), [
+    { to: '@codex', text: answer, reply_to: undefined, reply_position: position },
+  ]);
   assert.equal(h.byId.get('question-links').hidden, false, 'newer same-peer DM question must stay in header chooser');
-  assert.equal(link.getAttribute('aria-label'), 'Question from @codex · DM');
+  assert.equal(link.getAttribute('aria-label'), '2 questions');
   const codexDMNav = () => h.byId.get('dm-nav').querySelector('[data-nav-key="dm:codex↔dana"]');
   assert.equal(codexDMNav().querySelector('.question-pill')?.textContent, '?');
   await codexDMNav().click();
-  assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I tag v1.13.0 next?');
+  assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Include the equal-millisecond check?');
 
   // The first non-aborted 200 view installed after the restarted poll loop
   // begins retires the temporary accepted-answer facts.
   holdDMViews();
   await h.flush();
   assert.equal(h.window.ChorusUI.state.acceptedAnswers.length, 0);
+  const reloaded = structuredClone(h.window.ChorusUI.state.view);
+  reloaded.inboxes.find(ib => ib.recipient === 'codex').messages.push({
+    seq: 101, sender: 'dana', sent_at_ms: 10300, text: 'Catch me up on progress.', standalone: true,
+  });
+  const reopened = h.window.ChorusStream.computeAttention(reloaded, 'dana');
+  assert.deepEqual([...reopened.unansweredKeys].sort(), ['@dana:5', '@dana:6']);
   h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('deferred questions stay quiet and reopen from Later or the original message', async () => {
+  const initialView = {
+    swarm: 'release',
+    agents: [{ handle: 'bot', model: 'test', channels: ['#ops'], watching_on_this_server: true }],
+    channels: [{
+      name: '#ops', head_seq: 1, positions: [], pin: null,
+      messages: [{ seq: 1, sender: 'bot', sent_at_ms: 1000, text: '@all Release on Friday?' }],
+    }],
+    inboxes: [{
+      recipient: 'dana', head_seq: 1, read_seq: 1,
+      messages: [{ seq: 1, sender: 'bot', sent_at_ms: 2000, text: 'Should I prepare the notes?' }],
+    }],
+  };
+  const draftStorage = new Map();
+  const options = { initialView, handle: 'dana', swarms: ['release'], draftStorage, hash: '#swarm=release&target=%23ops' };
+  const h = createWorkspaceHarness(options);
+  const pill = (page, id) => Boolean(page.byId.get(id).querySelector('.question-pill'));
+  const header = (page) => page.byId.get('question-link');
+  const bar = (page) => page.byId.get('composer-context-bar');
+  await h.flush();
+  assert.ok(pill(h, 'primary-nav'));
+  assert.ok(pill(h, 'dm-nav'));
+
+  await bar(h).querySelector('.question-later-btn').click();
+  assert.equal(pill(h, 'primary-nav'), false, 'Not now clears the channel alert before another view arrives');
+  assert.ok(pill(h, 'dm-nav'), 'a different question still needs attention');
+  assert.equal(header(h).querySelector('.question-count-num').textContent, '1');
+  await header(h).click();
+  const mixed = h.byId.get('question-list');
+  assert.match(mixed.textContent, /Saved for later/);
+  await mixed.querySelector('[data-focus-key^="@dana:1:"]').click();
+  await h.byId.get('send-text').dispatch('keydown', { key: 'Escape' });
+  assert.equal(pill(h, 'dm-nav'), false, 'Escape defers the DM as well');
+  assert.equal(h.byId.get('mobile-attention-dot').hidden, true);
+  assert.equal(header(h).getAttribute('aria-label'), 'Saved for later');
+  assert.equal(h.posted.length, 0);
+
+  // If this view has no available person handle, it has no answer status to
+  // reconcile with the saved deferrals. Restore the original person to check.
+  const noPerson = structuredClone(initialView);
+  const takenHandles = ['dana', 'you', 'person', 'you-release', ...Array.from({ length: 8 }, (_, i) => `you-release-${i + 2}`)];
+  noPerson.agents.push(...takenHandles.map((handle) => ({ handle, model: 'test', channels: ['#ops'] })));
+  h.pushLiveView(noPerson, '"no-person"');
+  await h.flush();
+  h.pushLiveView(initialView, '"person-restored"');
+  await h.flush();
+  assert.equal(header(h).getAttribute('aria-label'), 'Saved for later', 'an unresolved viewer cannot clear saved questions');
+  h.window.ChorusUI.state.pollAbort?.abort();
+
+  const reopened = createWorkspaceHarness(options);
+  await reopened.flush();
+  assert.equal(bar(reopened).hidden, true, 'a deferred question stays out of the composer on reload');
+  assert.equal(pill(reopened, 'primary-nav'), false);
+  assert.equal(pill(reopened, 'dm-nav'), false);
+
+  const otherPerson = createWorkspaceHarness({ ...options, handle: 'other' });
+  await otherPerson.flush();
+  assert.ok(pill(otherPerson, 'primary-nav'), 'the same message still asks another person');
+  otherPerson.window.ChorusUI.state.pollAbort?.abort();
+
+  await reopened.byId.get('message-stream').querySelector('[data-focus-key="reply:#ops:1"]').click();
+  assert.match(bar(reopened).textContent, /Release on Friday\?/);
+  assert.equal(reopened.posted.length, 0);
+  reopened.window.ChorusUI.state.pollAbort?.abort();
 });
 
 test('channel and direct-message drafts keep their own text and reply across navigation and tab reload', async () => {
@@ -1925,6 +2221,7 @@ test('All with a member filter, a channel, and a DM acknowledge only the rows ea
   const message = (seq, sender) => ({ seq, sender, sent_at_ms: 1000 * seq, text: '@sam an update' });
   const h = createWorkspaceHarness({
     handle: 'sam', paintFrames: true, reducedMotion: true,
+    hash: '#swarm=passkey-rollout&target=conversations',
     initialView: {
       swarm: 'passkey-rollout',
       attention: { viewer: 'sam', conversations: [
@@ -2427,10 +2724,11 @@ test('popover omits redundant filter action and light-dismisses, tucked search o
     ],
   };
 
-  const h = createWorkspaceHarness({ initialView, handle: 'raphael' });
+  const h = createWorkspaceHarness({ initialView, handle: 'raphael',
+    hash: '#swarm=passkey-rollout&target=conversations' });
   await h.flush();
 
-  // 1. Mixed channels and DMs land on All conversations; opening @alice's DM via its clickable source badge and replying targets @alice, NOT self (@raphael).
+  // 1. Open @alice's DM from its source badge in All conversations. A reply goes to @alice.
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
   await h.byId.get('message-stream').querySelector('[data-nav-key="dm:alice↔raphael"]').click();
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'dm');
@@ -2504,12 +2802,13 @@ test('popover omits redundant filter action and light-dismisses, tucked search o
   await h.byId.get('dm-nav').querySelector('[data-nav-key="dm:claude↔codex"]').click();
   assert.equal(h.byId.get('composer-row').hidden, true);
   assert.equal(h.byId.get('composer-readonly-hint').hidden, false);
-  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose DM @sender on a message/);
+  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose Message on one of their messages to write to its sender/);
   assert.equal(h.byId.get('composer-context-bar').hidden, true);
 
   const peerDmRow = h.byId.get('message-stream').querySelector('article.message-row');
   const peerDmAction = peerDmRow.querySelector('[data-focus-key="reply:@claude:1"]');
-  assert.equal(peerDmAction.textContent.trim(), 'DM @codex');
+  assert.equal(peerDmAction.textContent.trim(), 'Message sender');
+  assert.equal(peerDmAction.getAttribute('aria-label'), 'Message @codex');
   await peerDmAction.click();
   assert.equal(h.window.ChorusUI.state.selectedTarget.pairKey, 'codex↔raphael');
   assert.equal(h.byId.get('composer-row').hidden, false);
@@ -2581,7 +2880,7 @@ test('auto-derives human handle without bottom-left footer, orders oldest-to-new
 
   // A Timeline expand or Plan slide shrinks the viewport mid-transition before a queued scroll event
   // runs at the unchanged scrollTop (dist = 900 - 500 - 330 = 70px > 32px): the reader never scrolled up,
-  // so the stream stays pinned and re-anchors to the bottom without showing "↓ Latest".
+  // so the stream stays pinned and re-anchors to the bottom without showing the jump button.
   streamEl.clientHeight = 330;
   await streamEl.dispatch('scroll');
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, true, 'layout shrink beneath a pinned reader must not unpin');
@@ -2602,15 +2901,15 @@ test('auto-derives human handle without bottom-left footer, orders oldest-to-new
   assert.equal(streamEl.scrollTop, 1100, 'auto-scrolls to newest message when user has not scrolled away');
   assert.equal(jumpBtn.hidden, true);
 
-  // User scrolls away from the bottom (scrollTop = 200, distance = 500 > 32px): pill shows "↓ Latest".
+  // User scrolls away from the bottom (scrollTop = 200, distance = 500 > 32px): the jump button appears.
   streamEl.scrollTop = 200;
   await streamEl.dispatch('scroll');
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, false);
   assert.equal(jumpBtn.hidden, false);
-  assert.equal(jumpBtn.textContent, '↓ Latest');
+  assert.equal(jumpBtn.getAttribute('aria-label'), 'Jump to the latest message');
   assert.equal(jumpBtn.classList.contains('has-new'), false);
 
-  // Incoming message #5 while scrolled away preserves reading position (does NOT auto-scroll) and upgrades pill to "↓ New messages".
+  // Incoming message #5 while scrolled away preserves reading position (does NOT auto-scroll) and fills the button for new messages.
   streamEl.scrollHeight = 1300;
   const viewWith5 = structuredClone(viewWith4);
   viewWith5.channels[0].head_seq = 5;
@@ -2619,10 +2918,10 @@ test('auto-derives human handle without bottom-left footer, orders oldest-to-new
   await h.flush();
   assert.equal(streamEl.scrollTop, 200, 'preserves scrollTop when user has scrolled away');
   assert.equal(jumpBtn.hidden, false);
-  assert.equal(jumpBtn.textContent, '↓ New messages');
+  assert.equal(jumpBtn.getAttribute('aria-label'), 'Jump to new messages');
   assert.equal(jumpBtn.classList.contains('has-new'), true);
 
-  // Clicking "↓ New messages" jumps to the bottom, clears has-new, and hides the pill.
+  // Clicking the filled jump button jumps to the bottom, clears has-new, and hides the pill.
   await jumpBtn.click();
   assert.equal(streamEl.scrollTop, 1300);
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, true);
@@ -2822,15 +3121,15 @@ test('smooth scrolling glides on new messages, guards intermediate animation fra
   assert.equal(waitingRow.classList.contains('is-read'), true);
 
   // 4. Manual upward wheel input mid-animation halts smooth scroll in place immediately, unpins auto-scroll,
-  // and reveals "↓ Latest".
+  // and reveals the jump button.
   await streamEl.dispatch('wheel', { deltaY: -30 });
   assert.equal(scrollCalls.at(-1)?.behavior, 'auto', 'manual upward wheel halts in-flight smooth scroll immediately');
   assert.equal(streamEl.scrollTop, 560);
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, false);
   assert.equal(jumpBtn.hidden, false);
-  assert.equal(jumpBtn.textContent, '↓ Latest');
+  assert.equal(jumpBtn.getAttribute('aria-label'), 'Jump to the latest message');
 
-  // 5. While unpinned, a new agent reply does NOT scroll the viewport and updates the pill to "↓ New messages".
+  // 5. While unpinned, a new agent reply does NOT scroll the viewport and fills the button for new messages.
   streamEl.scrollHeight = 1350;
   const viewAfterReply = structuredClone(readPollView);
   viewAfterReply.channels[0].head_seq = 101;
@@ -2842,7 +3141,7 @@ test('smooth scrolling glides on new messages, guards intermediate animation fra
   await h.flush();
   assert.equal(scrollCalls.length, prevCallCount, 'must not smooth-scroll when reader manually scrolled up');
   assert.equal(streamEl.scrollTop, 560);
-  assert.equal(jumpBtn.textContent, '↓ New messages');
+  assert.equal(jumpBtn.getAttribute('aria-label'), 'Jump to new messages');
 
   // 6. Manually scrolling all the way back down (within 32px of bottom: 1350 - 400 = 950) automatically
   // re-enables auto-scroll and hides the pill, so the next agent message glides smoothly again.
@@ -2860,7 +3159,7 @@ test('smooth scrolling glides on new messages, guards intermediate animation fra
   assert.deepEqual({ ...scrollCalls.at(-1) }, { top: 1520, behavior: 'smooth' });
 
   // 6b. Revealing an earlier message mid-glide cancels smoothBottomScroll so trailing scroll frames never
-  // re-pin pinnedToBottom, and clicking "↓ Latest" clears .is-selected and smoothly glides back to bottom.
+  // re-pin pinnedToBottom, and clicking the jump button clears .is-selected and smoothly glides back to bottom.
   h.window.ChorusUI.actions.revealMessage('#passkeys', 2);
   streamEl.scrollTop = 945; // tiny downward ease-in frame that previously would have re-pinned if smoothBottomScroll stayed active
   await streamEl.dispatch('scroll');
@@ -3778,11 +4077,27 @@ test('waiting for an answer continues past the line about another member leaving
   const streamEl = h.byId.get('message-stream');
   assert.match(streamEl.querySelector('.waiting-row')?.textContent || '', /Waiting for @codex/);
 
+  // The person asks @ops to leave, and another person withdraws that: a line
+  // that records an action is no answer, so the person is still waiting.
+  const actionsView = structuredClone(initialView);
+  const sent = actionsView.channels[0].messages.at(-1);
+  const sentSeq = sent.seq;
+  actionsView.channels[0].messages.push(
+    { seq: sentSeq + 1, sender: sent.sender, human: true, sent_at_ms: Date.now(),
+      text: 'asked @ops to hand off its work and leave #passkeys',
+      departure: { request_id: 'q1', handle: 'ops', state: 'requested' } },
+    { seq: sentSeq + 2, sender: 'riley', human: true, sent_at_ms: Date.now(),
+      text: 'withdrew the request for @ops to leave #passkeys',
+      departure: { request_id: 'q1', handle: 'ops', state: 'withdrawn' } });
+  h.pushLiveView(actionsView, '"v-actions"');
+  await h.flush();
+  assert.match(streamEl.querySelector('.waiting-row')?.textContent || '', /Waiting for @codex/,
+    'asking an agent to leave, or withdrawing that, does not answer');
+
   // @ops leaves the channel before @codex answers: the person is still waiting.
-  const leftView = structuredClone(initialView);
-  const sentSeq = leftView.channels[0].messages.at(-1).seq;
+  const leftView = structuredClone(actionsView);
   leftView.channels[0].messages.push({
-    seq: sentSeq + 1, sender: 'ops', model: 'gpt-5.4', sent_at_ms: Date.now(),
+    seq: sentSeq + 3, sender: 'ops', model: 'gpt-5.4', sent_at_ms: Date.now(),
     text: 'ops left #passkeys', gone: 'left', last_seen_unix: Math.floor(Date.now() / 1000),
   });
   h.pushLiveView(leftView, '"v-left"');
@@ -3791,7 +4106,7 @@ test('waiting for an answer continues past the line about another member leaving
   assert.match(streamEl.querySelector('.waiting-row')?.textContent || '', /Waiting for @codex/);
 
   const repliedView = structuredClone(leftView);
-  repliedView.channels[0].messages.push({ seq: sentSeq + 2, sender: 'codex', sent_at_ms: Date.now(), text: 'Keeping it.' });
+  repliedView.channels[0].messages.push({ seq: sentSeq + 4, sender: 'codex', sent_at_ms: Date.now(), text: 'Keeping it.' });
   h.pushLiveView(repliedView, '"v-replied"');
   await h.flush();
   assert.equal(streamEl.querySelector('.waiting-row'), null);
@@ -4696,6 +5011,7 @@ test('seen unanswered questions stay visible outside top-5 DMs, question focus r
     initialView,
     swarms: ['library'],
     handle: 'sam',
+    hash: '#swarm=library&target=conversations',
   });
   await h.flush();
   const textarea = h.byId.get('send-text');
@@ -4703,7 +5019,7 @@ test('seen unanswered questions stay visible outside top-5 DMs, question focus r
   const mapEl = h.byId.get('discussion-map');
   const qLink = h.byId.get('question-link');
 
-  // 1. Mixed channels and DMs land on All conversations with active rail item and title tooltip.
+  // 1. The explicit All conversations link sets the active rail item and tooltip.
   assert.equal(h.window.ChorusUI.state.selectedTarget.kind, 'conversations');
   assert.equal(h.byId.get('nav-conversations').getAttribute('aria-current'), 'page');
   assert.equal(titleEl.title, 'All conversations');
@@ -4728,18 +5044,15 @@ test('seen unanswered questions stay visible outside top-5 DMs, question focus r
   await h.byId.get('conversation-filters').querySelector('[data-filter="channels"]').click();
   assert.equal(mapEl.hidden, false, '1-dot overview timeline stays visible for matching filter');
   await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library-catalog-import-plan"]').click();
-  assert.equal(titleEl.textContent, 'Channel');
-  assert.equal(titleEl.getAttribute('aria-label'), 'Channel #library-catalog-import-plan');
-  assert.match(h.byId.get('conversation-chip').textContent, /#library-catalog-import-plan/);
+  assert.equal(titleEl.textContent, '#library-catalog-import-plan');
+  assert.equal(titleEl.title, '#library-catalog-import-plan', 'a long channel name stays readable on hover');
   assert.equal(mapEl.hidden, true, '1-message channel detail hides timeline');
 
   // 5. Touch tap on #question-link opens @zinnia's 1-message DM (hiding timeline) without focusing #send-text;
   // touch tap on "Not now" likewise keeps focus off #send-text so no mobile keyboard opens.
   await qLink.dispatch('click', { detail: 1, pointerType: 'touch' });
   assert.equal(h.window.ChorusUI.state.selectedTarget.pairKey, 'sam↔zinnia');
-  assert.equal(titleEl.textContent, 'Direct message');
-  assert.equal(titleEl.getAttribute('aria-label'), 'Direct message @zinnia');
-  assert.match(h.byId.get('conversation-chip').textContent, /@zinnia/);
+  assert.equal(titleEl.textContent, '@zinnia');
   assert.equal(mapEl.hidden, true, '1-message DM detail hides timeline');
   assert.equal(h.document.activeElement, titleEl, 'touch tap must not summon mobile keyboard');
   await h.byId.get('composer-context-bar').querySelector('.question-later-btn').dispatch('click', { detail: 1, pointerType: 'touch' });
@@ -4825,7 +5138,8 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
     ],
   };
 
-  const h = createWorkspaceHarness({ initialView, swarms: ['scale-swarm'], handle: 'dana' });
+  const h = createWorkspaceHarness({ initialView, swarms: ['scale-swarm'], handle: 'dana',
+    hash: '#swarm=scale-swarm&target=conversations' });
   await h.flush();
 
   const { state } = h.window.ChorusUI;
@@ -4858,8 +5172,9 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
   assert.equal(streamEl.querySelector('[data-focus-key="reply:#ops:400"]').textContent.trim(), 'Reply');
   assert.equal(streamEl.querySelector('[data-focus-key="reply:@dana:400"]').textContent.trim(), 'Reply');
   const teamDmAction = streamEl.querySelector('[data-focus-key="reply:@editor:400"]');
-  assert.equal(teamDmAction.textContent.trim(), 'DM @alder', 'Team DM in All labels 1:1 sender action explicitly instead of Reply');
-  assert.equal(teamDmAction.getAttribute('aria-label'), 'Open your direct message with @alder');
+  assert.equal(teamDmAction.textContent.trim(), 'Message sender', 'Team DM in All offers a message to its sender instead of Reply');
+  assert.equal(teamDmAction.getAttribute('aria-label'), 'Message @alder');
+  assert.equal(teamDmAction.title, 'Open your direct message with @alder');
 
   // 2. Clicking Show earlier messages expands window by +150; clicking an early timeline dot (#news:1) slides the bounded window (never mounting all 2,000 rows), reveals exact (source, seq) without marking read, and Jump to Latest returns to the live tail.
   await earlierBtn.click();
@@ -4904,7 +5219,7 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
     assert.equal(streamEl.querySelector('[data-message-key="#ops:400"]'), cachedRow400, 'existing rows reuse cached DOM nodes on incremental arrival');
     assert.equal(state.pinnedToBottom, false, 'scrolled-back reader stays unpinned on live arrival');
     assert.equal(state.hasNewBelow, true);
-    assert.equal(h.byId.get('btn-jump-latest').textContent, '↓ New messages');
+    assert.equal(h.byId.get('btn-jump-latest').getAttribute('aria-label'), 'Jump to new messages');
     assert.deepEqual(h.acknowledged, []);
   } finally {
     VMArray.prototype.sort = origSort;
@@ -4957,7 +5272,7 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
   await h.byId.get('nav-conversations').click();
   await streamEl.querySelector('[data-focus-key="source:@editor:400"]').click();
   assert.equal(state.selectedTarget.pairKey, 'alder↔editor');
-  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose DM @sender on a message/);
+  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose Message on one of their messages to write to its sender/);
   await h.byId.get('nav-conversations').click();
   await streamEl.querySelector('[data-focus-key="reply:@editor:400"]').click();
   assert.equal(state.selectedTarget.pairKey, 'alder↔dana');
@@ -5032,7 +5347,7 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
   h.pushLiveView(matchedArrival, '"search-matched"');
   await h.flush();
   assert.equal(state.hasNewBelow, true, 'matching arrival raises New messages');
-  assert.equal(h.byId.get('btn-jump-latest').textContent, '↓ New messages');
+  assert.equal(h.byId.get('btn-jump-latest').getAttribute('aria-label'), 'Jump to new messages');
 
   // 9. Member-filter arrivals: unmatched sender does not raise New messages; filtered sender does.
   await h.byId.get('btn-clear-search').click();
@@ -5093,7 +5408,117 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
   h.window.ChorusUI.state.pollAbort?.abort();
 });
 
-test('unified scope strip keeps audience pills and active chips visible across views, resets stuck filters on All conversations, avoids repeated header titles, and labels Agents vs Participants truthfully', async () => {
+test('a channel shows the direct messages that belong to it, labeled with sender and recipient, and Reply answers in the direct message while the channel draft stays', async () => {
+  const initialView = {
+    swarm: 'studio',
+    agents: [
+      { handle: 'sam', model: 'human', channels: ['#shipping'], last_seen_unix: 100, watching_on_this_server: false },
+      { handle: 'eli', model: 'gpt-5.4', role: 'Builder', channels: ['#shipping', '#support'], last_seen_unix: 100, watching_on_this_server: true },
+      { handle: 'nora', model: 'claude-opus-4-6', role: 'Reviewer', channels: ['#shipping', '#support'], last_seen_unix: 100, watching_on_this_server: true },
+    ],
+    channels: [
+      {
+        name: '#shipping', head_seq: 2, positions: [], pin: null,
+        messages: [
+          { seq: 1, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 1000, text: 'Starting the release build.' },
+          { seq: 2, sender: 'nora', model: 'claude-opus-4-6', sent_at_ms: 4000, text: 'Release notes are ready.' },
+        ],
+      },
+      {
+        name: '#support', head_seq: 1, positions: [], pin: null,
+        messages: [{ seq: 1, sender: 'nora', model: 'claude-opus-4-6', sent_at_ms: 1500, text: 'Ticket queue is clear.' }],
+      },
+    ],
+    inboxes: [
+      {
+        recipient: 'nora', head_seq: 2, read_seq: 2,
+        messages: [
+          { seq: 1, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 2000, text: 'The build needs your sign-off.', channel: '#shipping' },
+          { seq: 2, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 2500, text: 'Ticket 42 is a duplicate.', channel: '#support' },
+        ],
+      },
+      {
+        recipient: 'sam', head_seq: 2, read_seq: 2,
+        messages: [
+          { seq: 1, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 3000, text: 'Can I tag the release?', channel: '#shipping' },
+          { seq: 2, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 3500, text: 'Unrelated note.' },
+        ],
+      },
+      {
+        recipient: 'eli', head_seq: 1, read_seq: 1,
+        messages: [{ seq: 1, sender: 'nora', model: 'claude-opus-4-6', sent_at_ms: 4500, text: 'Hold the tag until the flag is off.', channel: '#shipping' }],
+      },
+    ],
+  };
+  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam', hash: '#swarm=studio&target=%23shipping' });
+  await h.flush();
+  const { state } = h.window.ChorusUI;
+  const streamEl = h.byId.get('message-stream');
+  const rows = () => streamEl.querySelectorAll('article.message-row').map((r) => r.dataset.messageKey);
+  const badge = (key) => streamEl.querySelector(`[data-focus-key="source:${key}"]`);
+
+  // #shipping interleaves its posts with the direct messages that belong to it, in the order they were sent.
+  assert.equal(state.selectedTarget.name, '#shipping');
+  assert.deepEqual(rows(), ['#shipping:1', '@nora:1', '@sam:1', '#shipping:2', '@eli:1']);
+  // The row shows the sender, so the label names the recipient; its accessible name names both.
+  assert.equal(badge('@nora:1').textContent, 'DM to @nora');
+  assert.equal(badge('@nora:1').getAttribute('aria-label'), 'DM to @nora from @eli');
+  assert.equal(badge('@sam:1').textContent, 'DM to you');
+  assert.equal(badge('@sam:1').getAttribute('aria-label'), 'DM to you (@sam) from @eli');
+  assert.equal(badge('@sam:1').title, 'Open the direct message from @eli to @sam');
+  assert.equal(badge('#shipping:1'), null, 'a channel post needs no label in its own channel');
+  // The timeline plots the same entries as the view, and a direct message's dot opens its row.
+  const mapEl = h.byId.get('discussion-map');
+  assert.deepEqual(mapEl.querySelectorAll('.map-dot').map((dot) => dot.dataset.focusKey),
+    ['map-dot:#shipping:1', 'map-dot:@nora:1', 'map-dot:@sam:1', 'map-dot:#shipping:2', 'map-dot:@eli:1']);
+  await mapEl.querySelector('[data-focus-key="map-dot:@nora:1"]').click();
+  assert.equal(state.selectedTarget.name, '#shipping', 'the dot of a direct message the channel shows stays in the channel');
+  assert.equal(state.selectedMessage.target, '@nora');
+  assert.equal(state.selectedMessage.seq, 1);
+
+  // A direct message between two other members offers a message to its sender, not Reply;
+  // the person's own direct message offers Reply.
+  assert.equal(streamEl.querySelector('[data-focus-key="reply:@nora:1"]').textContent.trim(), 'Message sender');
+  assert.equal(streamEl.querySelector('[data-focus-key="reply:@nora:1"]').getAttribute('aria-label'), 'Message @eli');
+  assert.equal(streamEl.querySelector('[data-focus-key="reply:@sam:1"]').textContent.trim(), 'Reply');
+
+  // Reply on the person's own direct message answers it there; the #shipping draft stays saved.
+  const textarea = h.byId.get('send-text');
+  textarea.value = 'Draft for the whole channel';
+  await textarea.dispatch('input');
+  await streamEl.querySelector('[data-focus-key="reply:@sam:1"]').click();
+  assert.equal(state.selectedTarget.kind, 'dm');
+  assert.equal(state.selectedTarget.pairKey, 'eli↔sam');
+  assert.equal(h.byId.get('send-target').value, '@eli');
+  assert.equal(state.replyTo?.source, '@sam');
+  assert.equal(state.replyTo?.seq, 1);
+  assert.equal(textarea.value, '');
+  assert.equal(h.posted.length, 0, 'Reply sends nothing on its own');
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#shipping"]').click();
+  assert.equal(textarea.value, 'Draft for the whole channel');
+
+  // The label opens the direct message the row belongs to.
+  await badge('@nora:1').click();
+  assert.equal(state.selectedTarget.pairKey, 'eli↔nora');
+
+  // Message sender opens the person's own direct message with the sender, addressed to it
+  // before anything is sent; an empty one says who reads it instead of the team kickoff card.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#shipping"]').click();
+  await streamEl.querySelector('[data-focus-key="reply:@eli:1"]').click();
+  assert.equal(state.selectedTarget.pairKey, 'nora↔sam');
+  assert.equal(h.document.activeElement, textarea);
+  assert.equal(h.byId.get('send-text-label').textContent, 'Message @nora');
+  assert.equal(streamEl.querySelector('.empty-state h2')?.textContent, 'No messages with @nora yet');
+  assert.equal(streamEl.querySelector('.cold-start-card'), null);
+  assert.equal(h.posted.length, 0);
+
+  // #support shows only its own direct message.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#support"]').click();
+  assert.deepEqual(rows(), ['#support:1', '@nora:2']);
+  h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('the Filter menu narrows All conversations by audience, channel and DM views name the conversation without a filter strip, and the roster labels Agents vs Participants truthfully', async () => {
   const baseMs = Date.UTC(2026, 11, 16, 10, 0, 0);
   const initialView = {
     swarm: 'studio',
@@ -5140,7 +5565,8 @@ test('unified scope strip keeps audience pills and active chips visible across v
     ],
   };
 
-  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam' });
+  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam',
+    hash: '#swarm=studio&target=conversations' });
   await h.flush();
   const { state } = h.window.ChorusUI;
   const filtersEl = h.byId.get('conversation-filters');
@@ -5148,21 +5574,30 @@ test('unified scope strip keeps audience pills and active chips visible across v
   const titleEl = h.byId.get('active-title');
   const teamHeading = h.byId.get('team-heading');
   const memberChip = h.byId.get('member-filter');
-  const pill = (name) => filtersEl.querySelector(`[data-filter="${name}"]`);
+  const filterButton = h.byId.get('filter-button');
+  const filterMenu = h.byId.get('filter-menu');
+  const filterChip = h.byId.get('filter-chip');
+  const item = (name) => filterMenu.querySelector(`[data-filter="${name}"]`);
+  const checked = () => filterMenu.querySelectorAll('[aria-checked="true"]').map((el) => el.dataset.filter);
   const rows = () => streamEl.querySelectorAll('article.message-row').map((r) => r.dataset.messageKey);
 
-  // 1. Agents-only non-viewer roster labels heading "Agents"; unfiltered All presses only [All].
+  // 1. Unfiltered All conversations offers the Filter menu, closed, with All checked.
   assert.equal(teamHeading.textContent, 'Agents');
   assert.equal(filtersEl.hidden, false);
+  assert.equal(h.byId.get('filter-anchor').hidden, false);
+  assert.equal(filterButton.getAttribute('aria-expanded'), 'false');
+  assert.equal(filterMenu.hidden, true);
+  assert.deepEqual(filterMenu.children.map((el) => el.getAttribute('role')), Array(4).fill('menuitemradio'));
+  assert.deepEqual(checked(), ['all']);
+  assert.equal(filterChip.hidden, true);
   assert.equal(titleEl.textContent, 'All conversations');
-  assert.equal(pill('all').getAttribute('aria-pressed'), 'true');
   assert.equal(rows().length, 6);
 
-  // 2. Seq A: Picking @alder in roster unpresses [All], updates header to "Conversations", and clicking All conversations resets memberFilter.
+  // 2. Seq A: Picking @alder in roster narrows by sender without changing the audience; All conversations resets it.
   state.composeDestination = { kind: 'channel', name: '#library' };
   await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
   assert.equal(state.memberFilter, 'alder');
-  assert.equal(pill('all').getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(checked(), ['all']);
   assert.equal(titleEl.textContent, 'Conversations');
   assert.equal(memberChip.hidden, false);
   assert.deepEqual(state.composeDestination, { kind: 'channel', name: '#library' }, 'member filter never alters composeDestination');
@@ -5171,30 +5606,68 @@ test('unified scope strip keeps audience pills and active chips visible across v
   await h.byId.get('nav-conversations').click();
   assert.equal(state.memberFilter, '', 'All conversations clears stuck member filter');
   assert.equal(state.composeDestination, null, 'All conversations clears stale composeDestination');
-  assert.equal(pill('all').getAttribute('aria-pressed'), 'true');
   assert.equal(titleEl.textContent, 'All conversations');
   assert.equal(rows().length, 6);
 
-  // 3. Seq B: Selecting Team DMs -> #library keeps filter strip visible with #library chip and non-repeated title; returning to All conversations resets conversationFilter to all.
-  await pill('team').click();
+  // 3. Seq B: the keyboard opens the menu on its first item, the arrows move and wrap, and choosing an item
+  // closes it, returns focus to the button, and shows the choice as a chip.
+  filterButton.focus();
+  await filterButton.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(filterMenu.hidden, false);
+  assert.equal(filterButton.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.document.activeElement, item('all'));
+  await filterMenu.dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(h.document.activeElement, item('team'), 'Up Arrow on the first item wraps to the last');
+  await filterMenu.dispatch('keydown', { key: 'Home' });
+  assert.equal(h.document.activeElement, item('all'));
+  await filterMenu.dispatch('keydown', { key: 'End' });
+  await h.document.activeElement.click();
+  assert.equal(filterMenu.hidden, true);
+  assert.equal(filterButton.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.document.activeElement, filterButton);
+  assert.equal(state.conversationFilter, 'team');
+  assert.deepEqual(checked(), ['team']);
+  assert.equal(filterChip.hidden, false);
+  assert.match(filterChip.textContent, /Team DMs/);
   assert.equal(rows().length, 1);
   assert.equal(titleEl.textContent, 'Conversations');
-  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
-  assert.equal(filtersEl.hidden, false, 'audience pills stay visible when a channel is selected');
-  const convChip = h.byId.get('conversation-chip');
-  assert.equal(convChip.hidden, false);
-  assert.match(convChip.textContent, /#library/);
-  assert.equal(titleEl.textContent, 'Channel', 'header avoids repeating #library when chip conveys scope');
-  assert.equal(titleEl.getAttribute('aria-label'), 'Channel #library');
-  assert.equal(pill('all').getAttribute('aria-pressed'), 'false');
-  assert.equal(pill('channels').getAttribute('aria-pressed'), 'false');
 
-  await h.byId.get('nav-conversations').click();
-  assert.equal(state.conversationFilter, 'all', 'All conversations resets stuck Team DMs audience filter');
-  assert.equal(convChip.hidden, true);
+  // Up Arrow opens on the last item; Escape closes and returns focus without leaving the conversation.
+  await filterButton.dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(h.document.activeElement, item('team'));
+  const escape = await filterMenu.dispatch('keydown', { key: 'Escape' });
+  assert.equal(escape.propagationStopped, true, 'Escape stops at the menu');
+  assert.equal(filterMenu.hidden, true);
+  assert.equal(h.document.activeElement, filterButton);
+  assert.equal(state.conversationFilter, 'team');
+
+  // A click elsewhere closes it and leaves focus where the reader put it.
+  await filterButton.click();
+  assert.equal(filterMenu.hidden, false);
+  await h.dispatchDocument('click', { target: streamEl });
+  assert.equal(filterMenu.hidden, true);
+
+  // The chip's × shows every conversation again and keeps the reader on the Filter button.
+  await filterChip.querySelector('.scope-chip-clear').click();
+  assert.equal(state.conversationFilter, 'all');
+  assert.equal(filterChip.hidden, true);
+  assert.equal(h.document.activeElement, filterButton);
   assert.equal(rows().length, 6);
 
-  // 4. Seq C: Draft in #library + @alder filter -> clicking #reviews in left nav clears stale @alder filter so #reviews is not blank, while #library draft stays intact.
+  // A channel view names the channel and has no filter strip.
+  await item('team').click();
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  assert.equal(filtersEl.hidden, true, 'a channel view has no filter strip');
+  assert.equal(h.byId.get('filter-anchor').hidden, true);
+  assert.equal(titleEl.textContent, '#library');
+  assert.equal(titleEl.getAttribute('aria-label'), null);
+  await h.byId.get('nav-conversations').click();
+  assert.equal(state.conversationFilter, 'all', 'All conversations resets stuck Team DMs audience filter');
+  assert.equal(filterChip.hidden, true);
+  assert.equal(rows().length, 6);
+
+  // 4. Seq C: Draft in #library + @alder filter -> the strip holds only the sender chip; clicking #reviews in left
+  // nav clears the stale @alder filter so #reviews is not blank, while the #library draft stays intact.
   await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
   const textarea = h.byId.get('send-text');
   textarea.value = 'Keep this #library draft safe';
@@ -5202,36 +5675,25 @@ test('unified scope strip keeps audience pills and active chips visible across v
   await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
   assert.equal(state.memberFilter, 'alder');
   assert.deepEqual(rows(), ['#library:1', '#library:2']);
+  assert.equal(filtersEl.hidden, false, 'a sender filter shows its chip in a channel');
+  assert.equal(memberChip.hidden, false);
+  assert.equal(h.byId.get('filter-anchor').hidden, true, 'the Filter menu belongs to All conversations');
 
-  // Clicking × on #library chip widens only conversation scope while keeping @alder filter active.
-  await convChip.querySelector('.scope-chip-clear').click();
-  assert.equal(state.selectedTarget.kind, 'conversations');
-  assert.equal(state.memberFilter, 'alder');
-  assert.equal(rows().length, 4);
-
-  // Reopen #library with @alder filter, then switch via left nav to #reviews (which has 0 @alder posts).
-  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
-  assert.equal(textarea.value, 'Keep this #library draft safe');
-  await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
   await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#reviews"]').click();
   assert.equal(state.memberFilter, '', 'left-nav channel switch clears stale memberFilter so #reviews opens unfiltered');
   assert.deepEqual(rows(), ['#reviews:1']);
+  assert.equal(filtersEl.hidden, true);
 
-  // Clicking [Channels] pill while inside #reviews widens to all Channels; clicking [All] pill clears search + filters.
+  // A search in #reviews shows its chip there; All conversations clears it.
   const searchInput = h.byId.get('search-input');
   searchInput.value = 'queue';
   await searchInput.dispatch('input');
   const searchChip = h.byId.get('search-chip');
+  assert.equal(filtersEl.hidden, false);
   assert.equal(searchChip.hidden, false);
   assert.match(searchChip.textContent, /queue/);
-  await pill('channels').click();
-  assert.equal(state.selectedTarget.kind, 'conversations');
-  assert.equal(state.conversationFilter, 'channels');
-  assert.equal(convChip.hidden, true);
-  assert.equal(state.searchQuery, 'queue');
-  await pill('all').click();
-  assert.equal(state.conversationFilter, 'all');
-  assert.equal(state.searchQuery, '', '[All] pill clears active search query');
+  await h.byId.get('nav-conversations').click();
+  assert.equal(state.searchQuery, '', 'All conversations clears the search');
   assert.equal(searchChip.hidden, true);
   assert.equal(rows().length, 6);
 
@@ -5296,6 +5758,7 @@ test('All conversations composer requires an explicit Send to destination first,
   const h = createWorkspaceHarness({
     initialView,
     swarms: ['library', 'ops-swarm'],
+    hash: '#swarm=library&target=conversations',
     viewsBySwarm: {
       library: initialView,
       'ops-swarm': {
@@ -5400,6 +5863,8 @@ test('All conversations composer requires an explicit Send to destination first,
   assert.equal(state.replyTo.target, '#library');
   assert.equal(state.replyTo.seq, 1);
   assert.equal(streamEl.querySelector('[data-message-key="#library:1"]').classList.contains('is-reply-target'), true);
+  const replyContext = h.byId.get('composer-context-bar');
+  assert.equal(replyContext.querySelector('.reply-context-address')?.textContent.replace(/\s+/g, ' '), 'Replying to @alder in #library');
 
   // Switching recipient to #reviews drops #library's reply binding so cross-channel reply_to is impossible.
   await trigger.click();
@@ -5414,6 +5879,7 @@ test('All conversations composer requires an explicit Send to destination first,
   assert.equal(sendTarget.value, '@alder');
   assert.equal(textarea.value, 'draft-dm-alder');
   assert.equal(streamEl.querySelector('[data-message-key="@sam:1"]').classList.contains('is-reply-target'), true);
+  assert.equal(replyContext.querySelector('.reply-context-address')?.textContent, 'Replying to @alder');
   await h.byId.get('composer-form').dispatch('submit');
   await h.flush();
   assert.equal(h.posted.length, 1);
@@ -5617,7 +6083,8 @@ test('B202: clicking sender names and inline @mentions in stream, parent quotes,
     ],
   };
 
-  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam', draftStorage });
+  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam', draftStorage,
+    hash: '#swarm=studio&target=conversations' });
   await h.flush();
   const { state } = h.window.ChorusUI;
   const streamEl = h.byId.get('message-stream');
@@ -5761,7 +6228,7 @@ test('B202: clicking sender names and inline @mentions in stream, parent quotes,
   h.window.ChorusUI.state.pollAbort?.abort();
 });
 
-test('question-marked conversations and the header picker reveal deferred or older questions while preserving drafts and replies', async () => {
+test('question navigation reveals waiting and deferred questions while preserving drafts and replies', async () => {
   const baseMs = 1000;
   const catalogNote = '**Catalog note one.** See [the catalog](https://example.com/catalog).';
   const markdownQuestion = [
@@ -5858,7 +6325,7 @@ test('question-marked conversations and the header picker reveal deferred or old
   // 1. Deferring Q1 with "Not now" docks Q2 while keeping Q1 in #question-links; answering Q2 leaves Q1 out of passive polls.
   await bar.querySelector('.question-later-btn').dispatch('click', { detail: 1, pointerType: 'mouse' });
   assert.equal(dockedText(), 'should the library ship on Monday instead?');
-  assert.equal(qLink.getAttribute('aria-label'), '2 questions');
+  assert.equal(qLink.getAttribute('aria-label'), '1 question');
   await qLink.click();
   const preview = qList.querySelector('[data-focus-key^="#library:2:"] .nav-label');
   assert.equal(preview.querySelector('strong')?.textContent, 'Friday');
@@ -5868,12 +6335,13 @@ test('question-marked conversations and the header picker reveal deferred or old
   h.pushLiveView(makeView({ answerSecond: true }), '"second-answered"');
   await h.flush();
   assert.equal(bar.hidden, true);
-  assert.equal(libNav().querySelector('.question-pill')?.textContent, '?');
-  assert.equal(qLink.getAttribute('aria-label'), '2 questions');
+  assert.equal(Boolean(libNav().querySelector('.question-pill')), false);
+  assert.equal(qLink.getAttribute('aria-label'), '1 question');
 
-  // 2. Clicking ?-marked #library in place reveals and docks deferred Q1; touch tap on ?-marked DM docks without focusing #send-text.
+  // 2. The chooser recalls deferred Q1; touch on the marked DM docks without focusing the message box.
   h.scrolledIntoView.length = 0;
-  await libNav().dispatch('click', { detail: 1, pointerType: 'mouse' });
+  await qLink.click();
+  await qList.querySelector('[data-focus-key^="#library:2:"]').dispatch('click', { detail: 1, pointerType: 'mouse' });
   assert.equal(h.scrolledIntoView.at(-1)?.key, '#library:2');
   assert.equal(bar.querySelector('#question-body p')?.textContent, 'should the library ship on Friday?');
   assert.equal(h.document.activeElement, textarea);
@@ -5901,7 +6369,8 @@ test('question-marked conversations and the header picker reveal deferred or old
   await h.byId.get('team-list').querySelector('[data-focus-key="team:bot"]').click();
   state.searchQuery = 'unmatched-query';
   h.scrolledIntoView.length = 0;
-  await libNav().dispatch('click', { detail: 1, pointerType: 'mouse' });
+  await qLink.click();
+  await qList.querySelector('[data-focus-key^="#library:2:"]').dispatch('click', { detail: 1, pointerType: 'mouse' });
   assert.equal(state.memberFilter, '');
   assert.equal(state.searchQuery, '');
   assert.equal(h.scrolledIntoView.at(-1)?.key, '#library:2');
@@ -5921,7 +6390,7 @@ test('question-marked conversations and the header picker reveal deferred or old
   assert.equal(overviewDM.closest('.conversation-row').querySelector('.conversation-preview strong')?.textContent,
     'Freeze archive schema today?');
   await overviewDM.click();
-  assert.equal(h.scrolledIntoView.at(-1)?.key, '@sam:1');
+  assert.equal(h.scrolledIntoView.length, 0, 'a grouped row opens a conversation without recalling its deferred question');
   assert.equal(textarea.value, 'Archive DM draft');
 
   h.pushLiveView(makeView({ answerSecond: true, unseenExtra: true }), '"unseen-extra"');
@@ -5959,7 +6428,7 @@ test('question-marked conversations and the header picker reveal deferred or old
   await textarea.dispatch('keydown', { key: 'Enter' });
   await h.flush();
   assert.equal(dmNav().querySelector('.question-pill'), null, 'accepted cross-view DM answer clears ? marker while views are held');
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @alder · #library');
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later');
   holdDMView();
   await h.flush();
   h.window.ChorusUI.state.pollAbort?.abort();
@@ -6013,4 +6482,391 @@ test('forget inactive asks first, sends the listed inactive agents, and reports 
   h.pushLiveView({ ...initialView, departed: [] }, '"forgotten"');
   await h.flush();
   assert.equal(button.hidden, true);
+});
+
+test('Ask to leave confirms in place of the card actions, shows what the request waits for after a reload, and withdraws', async () => {
+  const plan = { seq: 1, sender: 'nora', model: 'fixture', sent_at_ms: 1000, lead: 'nora', text: 'Lead: @nora | Ship orders.' };
+  const question = { seq: 2, sender: 'nora', model: 'fixture', sent_at_ms: 2000, text: '@sam should I ship the refund fix today?' };
+  const asked = { seq: 3, sender: 'sam', human: true, sent_at_ms: 3000,
+    text: 'asked @nora to hand off its work and leave #shipping',
+    departure: { request_id: 'q1', handle: 'nora', state: 'requested' } };
+  const withdrawn = { seq: 4, sender: 'sam', human: true, sent_at_ms: 4000,
+    text: 'withdrew the request for @nora to leave #shipping',
+    departure: { request_id: 'q1', handle: 'nora', state: 'withdrawn' } };
+  const pending = (waiting_for) => ({
+    id: 'q1', channel: '#shipping', handle: 'nora', by: 'sam', requested_unix: 3, seq: 3, waiting_for,
+  });
+  // The pin names nora as the lead of both channels, but only #shipping has
+  // a teammate to take over, so only there does Chorus name nora the lead
+  // that waits for one.
+  const supportPlan = { seq: 1, sender: 'nora', model: 'fixture', sent_at_ms: 1000, lead: 'nora', text: 'Lead: @nora | Answer tickets.' };
+  const viewWith = (messages, departures, {
+    registration = 'r-nora', generation = '11', unread = 0, support = [],
+  } = {}) => ({
+    swarm: 'deliveries',
+    channels: [
+      { name: '#shipping', generation, pin: messages.length ? plan : undefined, head_seq: messages.at(-1)?.seq ?? 0,
+        undecoded: 0, positions: [], messages, departures, lead_with_team: messages.length ? 'nora' : undefined },
+      { name: '#support', generation: '21', pin: supportPlan, head_seq: 2, undecoded: 0, positions: [],
+        messages: [supportPlan], departures: support },
+    ],
+    agents: [
+      { handle: 'nora', registration_id: registration, terminal_available: true, channels: ['#shipping', '#support'], model: 'fixture',
+        watching_on_this_server: true, last_seen_unix: 100, unread_mentions: unread },
+      { handle: 'eli', registration_id: 'r-eli', channels: ['#shipping'], model: 'fixture',
+        watching_on_this_server: true, last_seen_unix: 100 },
+    ],
+    inboxes: [],
+  });
+  const calls = [];
+  let answer = null;
+  const departureFetch = async (url, opts) => {
+    calls.push({ url, method: opts.method, viewer: opts.headers['Chorus-Viewer'], body: opts.body ? JSON.parse(opts.body) : null });
+    return answer();
+  };
+  const created = { ok: true, status: 201, async json() { return pending('report'); } };
+  const openPage = async (view, handle = 'nora') => {
+    const page = createWorkspaceHarness({ initialView: view, swarms: ['deliveries'], handle: 'sam', departureFetch });
+    await page.flush();
+    await page.byId.get('team-list').querySelector(`[data-focus-key="team:${handle}"]`).click();
+    await page.byId.get('member-filter').querySelector('.member-filter-details').click();
+    const card = page.byId.get('agent-details');
+    assert.equal(card.hidden, false);
+    return { page, card };
+  };
+  const control = (card, key) => card.querySelector(`[data-focus-key="${key}"]`);
+  const status = (card) => card.querySelectorAll('.agent-leave-status').map(nodeText);
+  const confirmation = (card) => card.querySelector('.agent-leave.is-confirming');
+
+  // 1. The card's actions are buttons at rest. Opening the confirmation puts
+  // it in place of them, naming the agent and the channel, and says the lead
+  // step only where Chorus names the agent the lead with a teammate.
+  // Opening and cancelling post nothing, and focus returns to the action.
+  const { page, card } = await openPage(viewWith([plan, question], []));
+  const cardActions = ['close-agent', 'terminal:nora', 'dm:nora', 'leave:nora:#shipping', 'leave:nora:#support'];
+  for (const key of cardActions.slice(1)) {
+    assert.ok(control(card, key).classList.contains('btn-tonal'), `${key} looks like a button`);
+  }
+  const mounted = cardActions.map(key => control(card, key));
+  const incoming = { seq: 3, sender: 'eli', model: 'fixture', sent_at_ms: 3000, text: 'The review is ready.' };
+  const whilePressing = viewWith([plan, question, incoming], []);
+  whilePressing.channels[0].positions = [{ handle: 'nora', read_seq: 2, behind: 1, mentioned: false }];
+  page.pushLiveView(whilePressing, '"incoming-during-action"');
+  await page.flush();
+  assert.match(nodeText(card), /#shipping \(1 unread\)/, 'the open card still updates its facts');
+  for (const [index, key] of cardActions.entries()) {
+    assert.ok(control(card, key) === mounted[index], `a new message keeps the same ${key} button connected`);
+  }
+  assert.equal(nodeText(control(card, 'leave:nora:#shipping')), 'Ask to leave #shipping');
+  control(card, 'leave:nora:#shipping').focus();
+  await control(card, 'leave:nora:#shipping').click();
+  assert.equal(nodeText(confirmation(card).querySelector('.agent-leave-title')), 'Ask @nora to leave #shipping?');
+  assert.equal(confirmation(card).attributes['aria-label'], 'Ask @nora to leave #shipping?');
+  assert.deepEqual(status(card), ['@nora will finish or hand off its work. It leads #shipping, ' +
+    'so a teammate must take over first. Its other channels and its terminal stay open.']);
+  assert.equal(nodeText(control(card, 'leave-confirm:nora:#shipping')), 'Ask to leave #shipping');
+  for (const key of ['dm:nora', 'leave:nora:#support']) {
+    assert.equal(control(card, key), null, `${key} is out of the way while confirming`);
+  }
+  assert.equal(nodeText(page.document.activeElement), 'Cancel', 'focus moves to Cancel');
+  const confirmButton = control(card, 'leave-confirm:nora:#shipping');
+  const cancelButton = page.document.activeElement;
+  page.pushLiveView(viewWith([plan, question, incoming], []), '"incoming-during-confirmation"');
+  await page.flush();
+  assert.ok(control(card, 'leave-confirm:nora:#shipping') === confirmButton, 'an incoming view keeps the same confirm action');
+  assert.ok(page.document.activeElement === cancelButton, 'the same Cancel action keeps keyboard focus');
+  await page.document.activeElement.click();
+  assert.equal(confirmation(card), null);
+  assert.ok(control(card, 'dm:nora'));
+  assert.equal(nodeText(page.document.activeElement), 'Ask to leave #shipping', 'Cancel returns focus to the action');
+  await control(card, 'leave:nora:#support').click();
+  assert.doesNotMatch(status(card)[0], /leads/, 'the only agent of #support has nobody to take over');
+  await control(card, 'leave:nora:#support').click();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(page.posted, []);
+
+  // Even two empty channels under the same name have different lifetimes.
+  // The first post in a channel keeps the existing control.
+  page.pushLiveView(viewWith([], []), '"empty-shipping"');
+  await page.flush();
+  await control(card, 'leave:nora:#shipping').click();
+  const generationConfirm = control(card, 'leave-confirm:nora:#shipping');
+  page.pushLiveView(viewWith([plan], []), '"first-post"');
+  await page.flush();
+  assert.ok(control(card, 'leave-confirm:nora:#shipping') === generationConfirm,
+    'a first post keeps the confirmation attached');
+  page.pushLiveView(viewWith([], [], { generation: '12' }), '"new-channel"');
+  await page.flush();
+  assert.equal(confirmation(card), null, 'a recreated channel needs a new confirmation');
+  assert.equal(card.contains(generationConfirm), false);
+  assert.ok(control(card, 'leave:nora:#shipping'), 'the replacement channel has its own action');
+
+  const legacyView = viewWith([], []);
+  delete legacyView.channels[0].generation;
+  page.pushLiveView(legacyView, '"legacy-empty-channel"');
+  await page.flush();
+  assert.equal(control(card, 'leave:nora:#shipping'), null);
+  assert.match(nodeText(card), /Ask to leave #shipping after the agent rejoins or someone posts in the channel/);
+  page.pushLiveView(viewWith([plan, question], []), '"generation-established"');
+  await page.flush();
+  assert.ok(control(card, 'leave:nora:#shipping'), 'the action appears after the channel has a generation');
+
+  // 2. A new session of nora closes a confirmation opened for the old one, so
+  // the person never asks a session they did not confirm for.
+  const oldClose = control(card, 'close-agent');
+  await control(card, 'leave:nora:#shipping').click();
+  const oldConfirm = control(card, 'leave-confirm:nora:#shipping');
+  page.pushLiveView(viewWith([plan, question], [], { registration: 'r-nora-2' }), '"new-session"');
+  await page.flush();
+  assert.equal(confirmation(card), null, 'the confirmation closes for a new session');
+  assert.equal(card.contains(oldConfirm), false, 'a control for an earlier registration is disconnected');
+  assert.ok(control(card, 'close-agent') !== oldClose, 'the new registration renders its own controls');
+  assert.ok(control(card, 'leave:nora:#shipping'));
+  page.pushLiveView(viewWith([plan, question], []), '"old-session"');
+  await page.flush();
+  assert.equal(confirmation(card), null, 'a confirmation closed for another session does not come back');
+
+  // 3. Confirming asks once as the person, for the session shown. Until a
+  // view read after the ask arrives, the card shows the request Chorus saved
+  // and offers no second request.
+  await control(card, 'leave:nora:#shipping').click();
+  answer = () => created;
+  const releaseAfterAsk = page.holdViews();
+  const viewsBeforeAsk = page.viewRequests.length;
+  await control(card, 'leave-confirm:nora:#shipping').click();
+  await page.flush();
+  assert.equal(page.viewRequests.at(-1), '/swarms/deliveries/view?wait=0', 'an accepted ask asks for a fresh view');
+  assert.ok(page.viewRequests.length > viewsBeforeAsk);
+  assert.deepEqual(calls, [{
+    url: '/swarms/deliveries/departures', method: 'POST', viewer: 'sam',
+    body: { channel: '#shipping', handle: 'nora', registration_id: 'r-nora', generation: '11' },
+  }]);
+  assert.deepEqual(status(card), ['Asked to leave #shipping · waiting for its handoff report']);
+  assert.ok(control(card, 'leave-withdraw:nora:#shipping'));
+  assert.equal(control(card, 'leave:nora:#shipping'), null, 'no second request while the view catches up');
+  assert.ok(control(card, 'leave:nora:#support'), 'the other channel keeps its own action');
+
+  // 4. The view read after the ask lists the request and decides from then
+  // on: the roster says what it waits for once nora has read the request
+  // line, the line takes no reply, and it answers none of the agent's
+  // questions.
+  page.pushLiveView(viewWith([plan, question, asked], [pending('report')], { unread: 1 }), '"unread"');
+  releaseAfterAsk();
+  await page.flush();
+  assert.equal(page.window.ChorusUI.state.acceptedLeaveCalls.length, 0, 'the view read after the ask replaces its result');
+  assert.deepEqual(status(card), ['Asked to leave #shipping · waiting for its handoff report']);
+  const roster = () => page.byId.get('team-list').querySelector('[data-focus-key="team:nora"]');
+  assert.equal(roster().querySelector('.team-role.is-leaving'), null, 'an unread mention keeps its place in the roster');
+  assert.ok(roster().querySelector('.team-role.is-unread'));
+  const askedView = viewWith([plan, question, asked], [pending('report')]);
+  page.pushLiveView(askedView, '"asked"');
+  await page.flush();
+  const leaving = roster().querySelector('.team-role.is-leaving');
+  assert.equal(nodeText(leaving), 'Asked to leave #shipping');
+  assert.equal(leaving.attributes.title, 'Asked to leave #shipping · waiting for its handoff report');
+  await page.byId.get('member-filter').querySelector('.member-filter-clear').click();
+  await page.byId.get('primary-nav').querySelector('[data-nav-key="channel:#shipping"]').click();
+  const stream = page.byId.get('message-stream');
+  assert.ok(stream.querySelector('[data-focus-key="reply:#shipping:2"]'));
+  assert.equal(stream.querySelector('[data-focus-key="reply:#shipping:3"]'), null, 'a request line takes no reply');
+  const questions = page.window.ChorusStream.computeAttention(askedView, 'sam').questions;
+  assert.deepEqual(Array.from(questions, (q) => q.message.seq), [2], 'asking @nora to leave answers none of its questions');
+
+  // 5. After the report, the lead waits for a teammate; a reload shows the
+  // same state from the view alone.
+  const reported = await openPage(viewWith([plan, question, asked], [pending('new_lead')]));
+  assert.deepEqual(status(reported.card),
+    ['Asked to leave #shipping · handoff reported · waiting for a teammate to take over as lead']);
+  assert.ok(control(reported.card, 'leave:nora:#support'), 'the other channel can still be asked');
+  const withdrawButton = control(reported.card, 'leave-withdraw:nora:#shipping');
+  reported.page.pushLiveView(viewWith([plan, question, asked], [pending('leave')]), '"handoff-complete"');
+  await reported.page.flush();
+  assert.deepEqual(status(reported.card), ['Asked to leave #shipping · it can leave now']);
+  assert.ok(control(reported.card, 'leave-withdraw:nora:#shipping') === withdrawButton,
+    'progress updates keep the same withdrawal control for the same request');
+  const newerRequest = { ...pending('report'), id: 'q-new', seq: 5, requested_unix: 5 };
+  const newerAsked = { ...asked, seq: 5, sent_at_ms: 5000, departure: { ...asked.departure, request_id: newerRequest.id } };
+  const repeated = [plan, question, asked, withdrawn, newerAsked];
+  reported.page.pushLiveView(viewWith(repeated, [newerRequest]), '"different-request"');
+  await reported.page.flush();
+  assert.ok(control(reported.card, 'leave-withdraw:nora:#shipping') !== withdrawButton,
+    'a request with a new identity gets a fresh withdrawal control');
+
+  // 6. Withdrawing ends the request at once, while the only view still lists
+  // it, and the view read after the withdrawal decides.
+  answer = () => ({ ok: true, status: 204 });
+  const releaseAfterWithdraw = reported.page.holdViews();
+  await control(reported.card, 'leave-withdraw:nora:#shipping').click();
+  await reported.page.flush();
+  assert.deepEqual(calls.at(-1), { url: '/swarms/deliveries/departures/q-new', method: 'DELETE', viewer: 'sam', body: null });
+  assert.deepEqual(status(reported.card), []);
+  assert.equal(nodeText(control(reported.card, 'leave:nora:#shipping')), 'Ask to leave #shipping');
+  const withdrawnAgain = { ...withdrawn, seq: 6, sent_at_ms: 6000, departure: { ...withdrawn.departure, request_id: newerRequest.id } };
+  reported.page.pushLiveView(viewWith([...repeated, withdrawnAgain], []), '"withdrawn"');
+  releaseAfterWithdraw();
+  await reported.page.flush();
+  assert.equal(reported.page.byId.get('team-list').querySelector('.team-role.is-leaving'), null);
+  assert.ok(control(reported.card, 'leave:nora:#shipping'));
+
+  // 7. A refusal stays beside the confirmation, which stays open.
+  answer = () => ({
+    ok: false, status: 409,
+    async json() { return { name: 'agent_unavailable', message: 'the agent is not in this channel' }; },
+  });
+  await control(reported.card, 'leave:nora:#shipping').click();
+  await control(reported.card, 'leave-confirm:nora:#shipping').click();
+  await reported.page.flush();
+  const refusal = reported.card.querySelector('.agent-leave-error');
+  assert.equal(refusal.attributes.role, 'alert');
+  assert.equal(nodeText(refusal), '@nora is no longer in #shipping as the session shown here. Check its details again.');
+  assert.ok(control(reported.card, 'leave-confirm:nora:#shipping'), 'the confirmation stays open');
+
+  // 8. Nothing of an ask outlives the view read after it. #shipping is then
+  // removed and created again, starting over at seq 1, and nora joins it in
+  // the same session: the new channel has no request, and the card offers
+  // to ask.
+  const late = await openPage(viewWith([plan, question], []));
+  answer = () => created;
+  const releaseLate = late.page.holdViews();
+  await control(late.card, 'leave:nora:#shipping').click();
+  await control(late.card, 'leave-confirm:nora:#shipping').click();
+  await late.page.flush();
+  assert.ok(control(late.card, 'leave-withdraw:nora:#shipping'));
+  late.page.pushLiveView(viewWith([plan, question, asked], [pending('report')]), '"late-asked"');
+  releaseLate();
+  await late.page.flush();
+  assert.ok(control(late.card, 'leave-withdraw:nora:#shipping'));
+  const restart = { seq: 1, sender: 'eli', model: 'fixture', sent_at_ms: 9000, text: 'Starting #shipping again.' };
+  late.page.pushLiveView(viewWith([restart], [], { generation: '12' }), '"late-recreated"');
+  await late.page.flush();
+  assert.equal(control(late.card, 'leave-withdraw:nora:#shipping'), null, 'a channel created again has no request');
+  assert.ok(control(late.card, 'leave:nora:#shipping'));
+
+  // 9. An agent in one channel keeps only its terminal.
+  const single = await openPage(viewWith([plan, question], []), 'eli');
+  await control(single.card, 'leave:eli:#shipping').click();
+  assert.deepEqual(status(single.card), ['@eli will finish or hand off its work. Its terminal stays open.']);
+
+  // 10. Each call owns its progress. While the request for #shipping is
+  // being sent, withdrawing the request for #support neither re-enables
+  // #shipping's confirmation nor ends its wait, and #shipping's answer
+  // leaves the #support withdrawal standing.
+  const supportRequest = { id: 'q2', channel: '#support', handle: 'nora', by: 'sam', requested_unix: 5, seq: 2, waiting_for: 'leave' };
+  const both = await openPage(viewWith([plan, question], [], { support: [supportRequest] }));
+  const releaseBoth = both.page.holdViews();
+  await control(both.card, 'leave:nora:#shipping').click();
+  let answerAsk = null;
+  answer = () => new Promise((resolve) => { answerAsk = () => resolve(created); });
+  const shippingConfirm = control(both.card, 'leave-confirm:nora:#shipping');
+  const callsBeforeShipping = calls.length;
+  await shippingConfirm.click();
+  await both.page.flush();
+  assert.equal(control(both.card, 'leave-confirm:nora:#shipping').disabled, true, 'the #shipping request is being sent');
+  await shippingConfirm.click();
+  assert.equal(calls.length, callsBeforeShipping + 1, 'another activation cannot resend a busy channel action');
+  answer = () => ({ ok: true, status: 204 });
+  await control(both.card, 'leave-withdraw:nora:#support').click();
+  await both.page.flush();
+  assert.deepEqual(calls.at(-1), { url: '/swarms/deliveries/departures/q2', method: 'DELETE', viewer: 'sam', body: null });
+  assert.equal(control(both.card, 'leave-withdraw:nora:#support'), null, 'the #support withdrawal is accepted');
+  assert.equal(control(both.card, 'leave-confirm:nora:#shipping').disabled, true, 'the #shipping request is still being sent');
+  answerAsk();
+  await both.page.flush();
+  assert.deepEqual(status(both.card), ['Asked to leave #shipping · waiting for its handoff report']);
+  assert.ok(control(both.card, 'leave:nora:#support'), 'the #shipping answer leaves the #support withdrawal standing');
+  both.page.pushLiveView(viewWith([plan, question, asked], [pending('report')]), '"both-settled"');
+  releaseBoth();
+  await both.page.flush();
+  assert.deepEqual(status(both.card), ['Asked to leave #shipping · waiting for its handoff report']);
+  assert.ok(control(both.card, 'leave:nora:#support'));
+
+  // 11. With the view down, only the latest accepted ask or withdrawal for
+  // this session and channel stands. The recovering view takes over again.
+  const failing = await openPage(viewWith([plan, question], []));
+  const restoreViews = failing.page.failViews();
+  answer = () => created;
+  await control(failing.card, 'leave:nora:#shipping').click();
+  await control(failing.card, 'leave-confirm:nora:#shipping').click();
+  await failing.page.flush();
+  assert.equal(failing.page.window.ChorusUI.state.connectionState, 'error', 'the view failed to load');
+  assert.deepEqual(status(failing.card), ['Asked to leave #shipping · waiting for its handoff report']);
+  assert.equal(control(failing.card, 'leave:nora:#shipping'), null, 'no second request while the view fails');
+  answer = () => ({ ok: true, status: 204 });
+  await control(failing.card, 'leave-withdraw:nora:#shipping').click();
+  await failing.page.flush();
+  assert.ok(control(failing.card, 'leave:nora:#shipping'), 'the withdrawal restores the ask action while the view is down');
+  const laterRequest = { ...pending('report'), id: 'q3', seq: 5 };
+  answer = () => ({ ok: true, status: 201, async json() { return laterRequest; } });
+  await control(failing.card, 'leave:nora:#shipping').click();
+  await control(failing.card, 'leave-confirm:nora:#shipping').click();
+  await failing.page.flush();
+  const accepted = () => failing.page.window.ChorusUI.state.acceptedLeaveCalls;
+  assert.equal(accepted().length, 1, 'ask, withdraw, and ask again retain only the latest outcome');
+  assert.equal(accepted()[0].request.id, 'q3');
+  assert.ok(control(failing.card, 'leave-withdraw:nora:#shipping'));
+  assert.equal(control(failing.card, 'leave:nora:#shipping'), null);
+  restoreViews();
+  const askedAgain = { ...asked, seq: 5, departure: { ...asked.departure, request_id: 'q3' } };
+  const handoff = { seq: 6, sender: 'nora', model: 'fixture', sent_at_ms: 6000, text: 'Eli will take over.' };
+  failing.page.pushLiveView(viewWith([plan, question, asked, withdrawn, askedAgain, handoff],
+    [{ ...laterRequest, waiting_for: 'new_lead' }]), '"recovered"');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await failing.page.flush();
+  assert.equal(accepted().length, 0, 'the first recovered view clears the saved outcome');
+  assert.deepEqual(status(failing.card),
+    ['Asked to leave #shipping · handoff reported · waiting for a teammate to take over as lead']);
+  failing.page.window.ChorusUI.state.pollAbort?.abort();
+
+  // 12. An answer that arrives after the person moved on closes nothing it
+  // does not own. The person confirms #shipping, closes the card while the
+  // request is sent, reopens it and opens the confirmation for #support:
+  // the #shipping answer leaves that confirmation open.
+  const moved = await openPage(viewWith([plan, question], []));
+  const releaseMoved = moved.page.holdViews();
+  let answerMoved = null;
+  answer = () => new Promise((resolve) => { answerMoved = () => resolve(created); });
+  await control(moved.card, 'leave:nora:#shipping').click();
+  await control(moved.card, 'leave-confirm:nora:#shipping').click();
+  await moved.page.flush();
+  await control(moved.card, 'close-agent').click();
+  await moved.page.byId.get('member-filter').querySelector('.member-filter-details').click();
+  assert.equal(control(moved.card, 'leave:nora:#shipping').disabled, true, 'the #shipping request is still being sent');
+  await control(moved.card, 'leave:nora:#support').click();
+  answerMoved();
+  await moved.page.flush();
+  assert.equal(nodeText(confirmation(moved.card).querySelector('.agent-leave-title')), 'Ask @nora to leave #support?',
+    'the #shipping answer leaves the #support confirmation open');
+  assert.deepEqual(status(moved.card).at(-1), 'Asked to leave #shipping · waiting for its handoff report');
+  releaseMoved();
+  moved.page.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('The line that ends a request to leave is written by Chorus, not by the agent', async () => {
+  const report = { seq: 1, sender: 'nora', model: 'fixture', sent_at_ms: 1000, text: 'Refunds ship tomorrow.' };
+  const ended = { seq: 2, sender: 'nora', sent_at_ms: 2000,
+    text: 'the request for nora to leave #shipping ended: its session ended',
+    departure: { request_id: 'q1', handle: 'nora', state: 'dropped' } };
+  const view = {
+    swarm: 'deliveries',
+    channels: [{ name: '#shipping', head_seq: 2, undecoded: 0, positions: [], messages: [report, ended], departures: [] }],
+    agents: [{ handle: 'nora', registration_id: 'r-nora', channels: ['#shipping'], model: 'fixture', last_seen_unix: 100 }],
+    inboxes: [{ recipient: 'sam', head_seq: 1, read_seq: 1, messages: [{
+      seq: 1, sender: 'nora', sent_at_ms: 1500, text: 'Please share the release date.', channel: '#shipping',
+    }] }],
+  };
+  const page = createWorkspaceHarness({ initialView: view, swarms: ['deliveries'], handle: 'sam' });
+  await page.flush();
+  const stream = page.window.ChorusStream;
+  assert.equal(stream.writtenByChorus(ended), true);
+  assert.equal(stream.writtenByChorus({ ...ended, departure: { ...ended.departure, state: 'requested' } }), false);
+  assert.equal(stream.matchesMember(ended, 'nora'), false, 'filtering by @nora leaves out the line Chorus wrote');
+  await page.byId.get('primary-nav').querySelector('[data-nav-key="channel:#shipping"]').click();
+  const row = page.byId.get('message-stream').querySelector('[data-message-key="#shipping:2"]');
+  assert.ok(row.classList.contains('is-departure-event'));
+  assert.equal(nodeText(row.querySelector('.plan-event-summary')), ended.text);
+  assert.equal(row.querySelector('.plan-event-author'), null, 'the line names the agent in its text only');
+  assert.equal(row.querySelector('[data-focus-key^="reply:"]'), null);
+  const map = page.byId.get('discussion-map');
+  assert.deepEqual(map.querySelectorAll('.map-dot').map((dot) => dot.dataset.focusKey),
+    ['map-dot:#shipping:1', 'map-dot:@sam:1'], 'the channel timeline plots the messages people sent');
 });

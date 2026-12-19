@@ -17,6 +17,152 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
+// BuildHerdrTeamsPayload builds the payload for the view herdr_teams endpoint
+// from CLI flags.
+func BuildHerdrTeamsPayload(viewHerdrTeamsSwarm *string, viewHerdrTeamsChannel *string, viewHerdrTeamsGeneration *string) (*view.HerdrTeamsPayload, error) {
+	var err error
+	var swarm string
+	{
+		if viewHerdrTeamsSwarm == nil {
+			return nil, fmt.Errorf("missing required flag --swarm")
+		}
+		swarm = *viewHerdrTeamsSwarm
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var channel string
+	{
+		if viewHerdrTeamsChannel == nil {
+			return nil, fmt.Errorf("missing required flag --channel")
+		}
+		channel = *viewHerdrTeamsChannel
+		err = goa.MergeErrors(err, goa.ValidatePattern("channel", channel, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var generation *string
+	{
+		if viewHerdrTeamsGeneration != nil {
+			generation = viewHerdrTeamsGeneration
+			err = goa.MergeErrors(err, goa.ValidatePattern("generation", *viewHerdrTeamsGeneration, "^[1-9][0-9]*$"))
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	v := &view.HerdrTeamsPayload{}
+	v.Swarm = swarm
+	v.Channel = channel
+	v.Generation = generation
+
+	return v, nil
+}
+
+// BuildOpenAgentChooserPayload builds the payload for the view
+// open_agent_chooser endpoint from CLI flags.
+func BuildOpenAgentChooserPayload(viewOpenAgentChooserBody *string, viewOpenAgentChooserSwarm *string, viewOpenAgentChooserChannel *string) (*view.OpenAgentChooserPayload, error) {
+	var err error
+	var body OpenAgentChooserRequestBody
+	{
+		if viewOpenAgentChooserBody == nil {
+			return nil, fmt.Errorf("missing required flag --body")
+		}
+		err = json.Unmarshal([]byte(*viewOpenAgentChooserBody), &body)
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"generation\": \"4\",\n      \"team\": \"14256b778a993b72dd85b66e55a6f0e51bb372b754bee1a27ca916542c7edb0f\"\n   }'")
+		}
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", body.Generation, "^[1-9][0-9]*$"))
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.team", body.Team, "^[a-f0-9]{64}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var swarm string
+	{
+		if viewOpenAgentChooserSwarm == nil {
+			return nil, fmt.Errorf("missing required flag --swarm")
+		}
+		swarm = *viewOpenAgentChooserSwarm
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var channel string
+	{
+		if viewOpenAgentChooserChannel == nil {
+			return nil, fmt.Errorf("missing required flag --channel")
+		}
+		channel = *viewOpenAgentChooserChannel
+		err = goa.MergeErrors(err, goa.ValidatePattern("channel", channel, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	v := &view.OpenAgentChooserPayload{
+		Generation: body.Generation,
+		Team:       body.Team,
+	}
+	v.Swarm = swarm
+	v.Channel = channel
+
+	return v, nil
+}
+
+// BuildPrepareAgentJoinPayload builds the payload for the view
+// prepare_agent_join endpoint from CLI flags.
+func BuildPrepareAgentJoinPayload(viewPrepareAgentJoinBody *string, viewPrepareAgentJoinSwarm *string, viewPrepareAgentJoinChannel *string) (*view.PrepareAgentJoinPayload, error) {
+	var err error
+	var body PrepareAgentJoinRequestBody
+	{
+		if viewPrepareAgentJoinBody == nil {
+			return nil, fmt.Errorf("missing required flag --body")
+		}
+		err = json.Unmarshal([]byte(*viewPrepareAgentJoinBody), &body)
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"agent\": \"2Sp\",\n      \"generation\": \"48\"\n   }'")
+		}
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", body.Generation, "^[1-9][0-9]*$"))
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.agent", body.Agent, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var swarm string
+	{
+		if viewPrepareAgentJoinSwarm == nil {
+			return nil, fmt.Errorf("missing required flag --swarm")
+		}
+		swarm = *viewPrepareAgentJoinSwarm
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var channel string
+	{
+		if viewPrepareAgentJoinChannel == nil {
+			return nil, fmt.Errorf("missing required flag --channel")
+		}
+		channel = *viewPrepareAgentJoinChannel
+		err = goa.MergeErrors(err, goa.ValidatePattern("channel", channel, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	v := &view.PrepareAgentJoinPayload{
+		Generation: body.Generation,
+		Agent:      body.Agent,
+	}
+	v.Swarm = swarm
+	v.Channel = channel
+
+	return v, nil
+}
+
 // BuildViewPayload builds the payload for the view view endpoint from CLI
 // flags.
 func BuildViewPayload(viewViewSwarm *string, viewViewWait string, viewViewIfNoneMatch *string, viewViewViewer *string) (*view.ViewPayload, error) {
@@ -86,7 +232,7 @@ func BuildPostMessagePayload(viewPostMessageBody *string, viewPostMessageSwarm *
 		}
 		err = json.Unmarshal([]byte(*viewPostMessageBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_position\": {\n         \"anchor\": \"9-0\",\n         \"generation\": \"1\"\n      },\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }'")
 		}
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.sender", body.Sender, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 		if !(body.Kind == "human" || body.Kind == "service") {
@@ -107,6 +253,11 @@ func BuildPostMessagePayload(viewPostMessageBody *string, viewPostMessageSwarm *
 		if body.ReplyTo != nil {
 			if *body.ReplyTo < 1 {
 				err = goa.MergeErrors(err, goa.InvalidRangeError("body.reply_to", *body.ReplyTo, 1, true))
+			}
+		}
+		if body.ReplyPosition != nil {
+			if err2 := validateMessagePositionRequestBody(body.ReplyPosition, "body.reply_position"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
 			}
 		}
 		if err != nil {
@@ -133,6 +284,9 @@ func BuildPostMessagePayload(viewPostMessageBody *string, viewPostMessageSwarm *
 		ReplyTo: body.ReplyTo,
 		Pin:     body.Pin,
 	}
+	if body.ReplyPosition != nil {
+		v.ReplyPosition = marshalMessagePositionRequestBodyToViewMessagePosition(body.ReplyPosition)
+	}
 	{
 		var zero bool
 		if v.Pin == zero {
@@ -140,6 +294,110 @@ func BuildPostMessagePayload(viewPostMessageBody *string, viewPostMessageSwarm *
 		}
 	}
 	v.Swarm = swarm
+
+	return v, nil
+}
+
+// BuildRequestDeparturePayload builds the payload for the view
+// request_departure endpoint from CLI flags.
+func BuildRequestDeparturePayload(viewRequestDepartureBody *string, viewRequestDepartureSwarm *string, viewRequestDepartureViewer *string) (*view.RequestDeparturePayload, error) {
+	var err error
+	var body RequestDepartureRequestBody
+	{
+		if viewRequestDepartureBody == nil {
+			return nil, fmt.Errorf("missing required flag --body")
+		}
+		err = json.Unmarshal([]byte(*viewRequestDepartureBody), &body)
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"channel\": \"#docs\",\n      \"generation\": \"4\",\n      \"handle\": \"api\",\n      \"registration_id\": \"8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01\"\n   }'")
+		}
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", body.Generation, "^[1-9][0-9]*$"))
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if utf8.RuneCountInString(body.RegistrationID) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.registration_id", body.RegistrationID, utf8.RuneCountInString(body.RegistrationID), 1, true))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var swarm string
+	{
+		if viewRequestDepartureSwarm == nil {
+			return nil, fmt.Errorf("missing required flag --swarm")
+		}
+		swarm = *viewRequestDepartureSwarm
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var viewer string
+	{
+		if viewRequestDepartureViewer == nil {
+			return nil, fmt.Errorf("missing required flag --viewer")
+		}
+		viewer = *viewRequestDepartureViewer
+		err = goa.MergeErrors(err, goa.ValidatePattern("viewer", viewer, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	v := &view.RequestDeparturePayload{
+		Channel:        body.Channel,
+		Generation:     body.Generation,
+		Handle:         body.Handle,
+		RegistrationID: body.RegistrationID,
+	}
+	v.Swarm = swarm
+	v.Viewer = viewer
+
+	return v, nil
+}
+
+// BuildWithdrawDeparturePayload builds the payload for the view
+// withdraw_departure endpoint from CLI flags.
+func BuildWithdrawDeparturePayload(viewWithdrawDepartureSwarm *string, viewWithdrawDepartureID *string, viewWithdrawDepartureViewer *string) (*view.WithdrawDeparturePayload, error) {
+	var err error
+	var swarm string
+	{
+		if viewWithdrawDepartureSwarm == nil {
+			return nil, fmt.Errorf("missing required flag --swarm")
+		}
+		swarm = *viewWithdrawDepartureSwarm
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var id string
+	{
+		if viewWithdrawDepartureID == nil {
+			return nil, fmt.Errorf("missing required flag --id")
+		}
+		id = *viewWithdrawDepartureID
+		if utf8.RuneCountInString(id) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("id", id, utf8.RuneCountInString(id), 1, true))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var viewer string
+	{
+		if viewWithdrawDepartureViewer == nil {
+			return nil, fmt.Errorf("missing required flag --viewer")
+		}
+		viewer = *viewWithdrawDepartureViewer
+		err = goa.MergeErrors(err, goa.ValidatePattern("viewer", viewer, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	v := &view.WithdrawDeparturePayload{}
+	v.Swarm = swarm
+	v.ID = id
+	v.Viewer = viewer
 
 	return v, nil
 }

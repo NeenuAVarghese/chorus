@@ -2,7 +2,7 @@ swagger: "2.0"
 info:
     title: Chorus Multi-Agent Coordination Server
     description: Token-optimal multi-agent coordination MCP server built on Goa-AI and Pulse.
-    version: 1.14.1
+    version: 1.16.0
 host: localhost:80
 consumes:
     - application/json
@@ -70,6 +70,324 @@ paths:
                             timeout: false
             schemes:
                 - ws
+    /swarms/{swarm}/channels/{channel}/agent-chooser:
+        post:
+            tags:
+                - view
+            summary: open_agent_chooser view
+            description: Open the local Herdr chooser for a subscribed team's checkout. Herdr starts an agent only after the person confirms its settings.
+            operationId: view#open_agent_chooser
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the channel.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                - name: channel
+                  in: path
+                  description: Existing channel name without its leading number sign.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                - name: open_agent_chooser_request_body
+                  in: body
+                  required: true
+                  schema:
+                    $ref: '#/definitions/ViewOpenAgentChooserRequestBody'
+                    required:
+                        - team
+                        - generation
+            responses:
+                "204":
+                    description: No Content response.
+                "404":
+                    description: 'not_found: The channel is no longer available.'
+                    schema:
+                        $ref: '#/definitions/ViewOpenAgentChooserNotFoundResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: not_found
+                            temporary: false
+                            timeout: false
+                "409":
+                    description: 'conflict: The channel or selected local Herdr team changed after Add agent opened.'
+                    schema:
+                        $ref: '#/definitions/ViewOpenAgentChooserConflictResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: conflict
+                            temporary: false
+                            timeout: false
+                "503":
+                    description: 'unavailable: The local chooser could not open.'
+                    schema:
+                        $ref: '#/definitions/ViewOpenAgentChooserUnavailableResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: unavailable
+                            temporary: false
+                            timeout: false
+            schemes:
+                - http
+    /swarms/{swarm}/channels/{channel}/herdr-teams:
+        get:
+            tags:
+                - view
+            summary: herdr_teams view
+            description: List the local Herdr teams that can add an agent to the selected channel. An empty list means the person must first open a subscribed team in Herdr.
+            operationId: view#herdr_teams
+            parameters:
+                - name: generation
+                  in: query
+                  description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                  required: false
+                  type: string
+                  pattern: ^[1-9][0-9]*$
+                - name: swarm
+                  in: path
+                  description: Swarm containing the channel.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                - name: channel
+                  in: path
+                  description: Existing channel name without its leading number sign.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/ViewHerdrTeamsResponseBody'
+                        required:
+                            - teams
+                            - generation
+                "404":
+                    description: 'not_found: The channel is no longer available.'
+                    schema:
+                        $ref: '#/definitions/ViewHerdrTeamsNotFoundResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: not_found
+                            temporary: false
+                            timeout: false
+                "409":
+                    description: 'conflict: The channel changed after the person opened Add agent.'
+                    schema:
+                        $ref: '#/definitions/ViewHerdrTeamsConflictResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: conflict
+                            temporary: false
+                            timeout: false
+                "503":
+                    description: 'unavailable: The local chooser is unavailable or Herdr could not report its current teams.'
+                    schema:
+                        $ref: '#/definitions/ViewHerdrTeamsUnavailableResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: unavailable
+                            temporary: false
+                            timeout: false
+            schemes:
+                - http
+    /swarms/{swarm}/channels/{channel}/prepare-agent-join:
+        post:
+            tags:
+                - view
+            summary: prepare_agent_join view
+            description: Record the channel selected in Herdr before starting its new agent. Chorus verifies the new local terminal, then uses this channel for the agent's first join. The agent is listed only after it declares its model and joins.
+            operationId: view#prepare_agent_join
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the channel.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                - name: channel
+                  in: path
+                  description: Existing channel name without its leading number sign.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                - name: prepare_agent_join_request_body
+                  in: body
+                  required: true
+                  schema:
+                    $ref: '#/definitions/ViewPrepareAgentJoinRequestBody'
+                    required:
+                        - agent
+                        - generation
+            responses:
+                "204":
+                    description: No Content response.
+                "404":
+                    description: 'not_found: The channel is no longer available.'
+                    schema:
+                        $ref: '#/definitions/ViewPrepareAgentJoinNotFoundResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: not_found
+                            temporary: false
+                            timeout: false
+                "409":
+                    description: 'conflict: The channel changed or this terminal cannot prepare the requested agent''s first join.'
+                    schema:
+                        $ref: '#/definitions/ViewPrepareAgentJoinConflictResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: conflict
+                            temporary: false
+                            timeout: false
+                "503":
+                    description: 'unavailable: Chorus could not verify the launcher or the terminal.'
+                    schema:
+                        $ref: '#/definitions/ViewPrepareAgentJoinUnavailableResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: unavailable
+                            temporary: false
+                            timeout: false
+            schemes:
+                - http
+    /swarms/{swarm}/departures:
+        post:
+            tags:
+                - view
+            summary: request_departure view
+            description: Ask one agent to finish its work in the channel shown and leave it, as the named person. Chorus checks that the channel and agent registration match the confirmation before subscribing the person, saving the request, and publishing the line that wakes the agent. Leaving then needs a handoff report and, if the agent leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same channel and registration returns the pending request.
+            operationId: view#request_departure
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the agent and channel.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                - name: Chorus-Viewer
+                  in: header
+                  description: Person's handle without '@'. Accepted from a loopback peer.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                - name: request_departure_request_body
+                  in: body
+                  required: true
+                  schema:
+                    $ref: '#/definitions/ViewRequestDepartureRequestBody'
+                    required:
+                        - channel
+                        - generation
+                        - handle
+                        - registration_id
+            responses:
+                "201":
+                    description: Created response.
+                    schema:
+                        $ref: '#/definitions/DepartureRequest'
+                        required:
+                            - id
+                            - channel
+                            - handle
+                            - by
+                            - requested_unix
+                            - seq
+                            - waiting_for
+                "409":
+                    description: |-
+                        invalid_viewer: The viewer handle is reserved or belongs to an active agent or local service.
+
+                        agent_unavailable: The handle is not a present agent subscribed to the channel, or its registration is no longer the one named.
+
+                        channel_changed: The confirmed channel was replaced. Open the current channel before asking the agent again.
+                    schema:
+                        $ref: '#/definitions/ViewRequestDepartureInvalidViewerResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: invalid_viewer
+                            temporary: false
+                            timeout: false
+            schemes:
+                - http
+    /swarms/{swarm}/departures/{id}:
+        delete:
+            tags:
+                - view
+            summary: withdraw_departure view
+            description: Withdraw one pending departure request by its ID, as the named person. Chorus deletes the request and appends a line to the channel saying it was withdrawn, so the agent stops. A request that already ended is left as it is.
+            operationId: view#withdraw_departure
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the request.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                - name: id
+                  in: path
+                  description: ID of the request to withdraw.
+                  required: true
+                  type: string
+                  minLength: 1
+                - name: Chorus-Viewer
+                  in: header
+                  description: Person's handle without '@'. Accepted from a loopback peer.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            responses:
+                "204":
+                    description: No Content response.
+                "409":
+                    description: |-
+                        invalid_viewer: The viewer handle is reserved or belongs to an active agent or local service.
+
+                        request_ended: No pending request has this ID: the agent left, the request was withdrawn, another session registered the handle, or the swarm forgot it.
+                    schema:
+                        $ref: '#/definitions/ViewWithdrawDepartureInvalidViewerResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: invalid_viewer
+                            temporary: false
+                            timeout: false
+            schemes:
+                - http
     /swarms/{swarm}/forget:
         post:
             tags:
@@ -154,6 +472,18 @@ paths:
                             id: 123abc
                             message: parameter 'p' must be an integer
                             name: handle_in_use
+                            temporary: false
+                            timeout: false
+                "422":
+                    description: 'invalid_reply: The original message is unavailable in this conversation, or the request supplied two reply targets.'
+                    schema:
+                        $ref: '#/definitions/ViewPostMessageInvalidReplyResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: invalid_reply
                             temporary: false
                             timeout: false
             schemes:
@@ -450,6 +780,10 @@ definitions:
                 description: When the oldest of those messages was sent, in Unix milliseconds. Absent when unread_mentions is 0.
                 example: 1793467612345
                 format: int64
+            registration_id:
+                type: string
+                description: ID of the agent's current registration. A departure request names it, so the request cannot reach a later session that reuses the handle. Absent for people, local services, and records written by older servers.
+                example: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
             role:
                 type: string
                 description: Role the participant advertised. Absent when none was given.
@@ -483,6 +817,7 @@ definitions:
             last_seen_unix: 1793467612
             model: Claude Opus 5.5
             oldest_unread_mention_ms: 1793467612345
+            registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
             role: API Engineer
             terminal_available: false
             unread_mentions: 3
@@ -499,44 +834,124 @@ definitions:
         title: Channel
         type: object
         properties:
+            departures:
+                type: array
+                items:
+                    $ref: '#/definitions/DepartureRequest'
+                description: Pending requests that an agent leave this channel, sorted by handle.
+                example:
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+            generation:
+                type: string
+                description: Identity of this channel's stream, even before its first message. Absent if its stream has not been opened.
+                example: "5"
+                pattern: ^[1-9][0-9]*$
             head_seq:
                 type: integer
                 description: Sequence number of the latest message published to the channel.
                 example: 14
                 format: int64
                 minimum: 0
+            lead_with_team:
+                type: string
+                description: The agent the pin identifies as the channel's lead, as described for the pin's lead, when the channel has at least one other agent. Asked to leave, this agent first waits for a teammate to re-pin the board as the lead. Absent when the pin identifies no agent, and when the lead is the channel's only agent.
+                example: lead
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
             messages:
                 type: array
                 items:
                     $ref: '#/definitions/Message'
                 description: Every retained message, oldest first. Older messages may have been trimmed.
                 example:
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
             name:
                 type: string
@@ -570,42 +985,110 @@ definitions:
                 minimum: 0
         description: A channel and its retained messages.
         example:
+            departures:
+                - by: you
+                  channel: '#docs'
+                  handle: api
+                  id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                  requested_unix: 1793467312
+                  seq: 40
+                  waiting_for: report
+                - by: you
+                  channel: '#docs'
+                  handle: api
+                  id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                  requested_unix: 1793467312
+                  seq: 40
+                  waiting_for: report
+                - by: you
+                  channel: '#docs'
+                  handle: api
+                  id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                  requested_unix: 1793467312
+                  seq: 40
+                  waiting_for: report
+                - by: you
+                  channel: '#docs'
+                  handle: api
+                  id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                  requested_unix: 1793467312
+                  seq: 40
+                  waiting_for: report
+            generation: "5"
             head_seq: 14
+            lead_with_team: lead
             messages:
-                - gone: expired
+                - channel: '#h'
+                  departure:
+                    handle: api
+                    request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    state: requested
+                  gone: expired
                   human: true
                   last_seen_unix: 1793467312
                   model: human
+                  position:
+                    anchor: 9-0
+                    generation: "1"
+                  reply_position:
+                    anchor: 9-0
+                    generation: "1"
                   reply_to: 12
                   sender: db
                   sent_at_ms: 1793467612968
                   seq: 14
+                  standalone: true
                   text: migration 004 applied
-                - gone: expired
+                - channel: '#h'
+                  departure:
+                    handle: api
+                    request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    state: requested
+                  gone: expired
                   human: true
                   last_seen_unix: 1793467312
                   model: human
+                  position:
+                    anchor: 9-0
+                    generation: "1"
+                  reply_position:
+                    anchor: 9-0
+                    generation: "1"
                   reply_to: 12
                   sender: db
                   sent_at_ms: 1793467612968
                   seq: 14
+                  standalone: true
                   text: migration 004 applied
-                - gone: expired
+                - channel: '#h'
+                  departure:
+                    handle: api
+                    request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    state: requested
+                  gone: expired
                   human: true
                   last_seen_unix: 1793467312
                   model: human
+                  position:
+                    anchor: 9-0
+                    generation: "1"
+                  reply_position:
+                    anchor: 9-0
+                    generation: "1"
                   reply_to: 12
                   sender: db
                   sent_at_ms: 1793467612968
                   seq: 14
+                  standalone: true
                   text: migration 004 applied
             name: '#arch'
             pin:
                 human: true
+                lead: lead
                 model: human
                 sender: lead
                 seq: 1
-                text: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+                text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
             positions:
                 - behind: 2
                   handle: api
@@ -623,6 +1106,7 @@ definitions:
             - positions
             - messages
             - undecoded
+            - departures
     ConversationAttention:
         title: ConversationAttention
         type: object
@@ -829,6 +1313,121 @@ definitions:
             - gone
             - last_seen_unix
             - unread_mentions
+    DepartureRequest:
+        title: DepartureRequest
+        type: object
+        properties:
+            by:
+                type: string
+                description: Person who asked.
+                example: you
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            channel:
+                type: string
+                description: Channel the agent is asked to leave.
+                example: '#docs'
+                pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            handle:
+                type: string
+                description: Agent asked to leave.
+                example: api
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            id:
+                type: string
+                description: Request ID. Withdrawing names it, so a request made later for the same agent is never affected.
+                example: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+            requested_unix:
+                type: integer
+                description: Unix time in seconds of the request.
+                example: 1793467312
+                format: int64
+            seq:
+                type: integer
+                description: Sequence number of the channel line that asked the agent. The agent's handoff report replies to it.
+                example: 40
+                format: int64
+                minimum: 1
+            waiting_for:
+                type: string
+                description: 'What the agent''s leave of the channel still waits for: ''report'' until the agent replies to the request line with its handoff report, ''new_lead'' when the agent leads the channel and waits for a teammate to re-pin the board as the lead, and ''leave'' when nothing else is needed, including for the channel''s last agent. The agent''s leave is refused until it is ''leave''.'
+                example: report
+                enum:
+                    - report
+                    - new_lead
+                    - leave
+        description: A person's pending request that one registration of an agent leave one channel. It stays pending until the agent's leave fulfills it, a person withdraws it, or another session registers the handle.
+        example:
+            by: you
+            channel: '#docs'
+            handle: api
+            id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+            requested_unix: 1793467312
+            seq: 40
+            waiting_for: report
+        required:
+            - id
+            - channel
+            - handle
+            - by
+            - requested_unix
+            - seq
+            - waiting_for
+    DepartureRequestEvent:
+        title: DepartureRequestEvent
+        type: object
+        properties:
+            handle:
+                type: string
+                description: Agent asked to leave.
+                example: api
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            request_id:
+                type: string
+                description: ID of the request the line is about.
+                example: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+            state:
+                type: string
+                description: 'What happened: ''requested'' when a person asked (the line''s sender), ''withdrawn'' when a person withdrew the request (the line''s sender), ''dropped'' when the request ended because another session registered the handle or the agent was forgotten, ''completed'' on the agent''s own departure line when its leave fulfilled the request.'
+                example: requested
+                enum:
+                    - requested
+                    - withdrawn
+                    - dropped
+                    - completed
+        description: A change to a person's request that one agent leave one channel.
+        example:
+            handle: api
+            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+            state: requested
+        required:
+            - request_id
+            - handle
+            - state
+    HerdrTeam:
+        title: HerdrTeam
+        type: object
+        properties:
+            folder:
+                type: string
+                description: Local checkout the new agent will use.
+                example: Numquam facere ducimus laboriosam.
+            id:
+                type: string
+                description: Identifier of this verified Herdr team and checkout.
+                example: Iure assumenda fuga.
+            space:
+                type: string
+                description: Name of the team's Herdr space.
+                example: Eos rerum expedita nulla distinctio officiis.
+        description: A local Herdr team with a verified terminal subscribed to the selected channel.
+        example:
+            folder: Numquam facere ducimus laboriosam.
+            id: Iure assumenda fuga.
+            space: Eos rerum expedita nulla distinctio officiis.
+        required:
+            - id
+            - space
+            - folder
     Inbox:
         title: Inbox
         type: object
@@ -851,32 +1450,68 @@ definitions:
                     $ref: '#/definitions/Message'
                 description: Every retained message, oldest first. Older messages may have been trimmed.
                 example:
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
             read_seq:
                 type: integer
@@ -893,32 +1528,68 @@ definitions:
             behind: 1
             head_seq: 3
             messages:
-                - gone: expired
+                - channel: '#h'
+                  departure:
+                    handle: api
+                    request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    state: requested
+                  gone: expired
                   human: true
                   last_seen_unix: 1793467312
                   model: human
+                  position:
+                    anchor: 9-0
+                    generation: "1"
+                  reply_position:
+                    anchor: 9-0
+                    generation: "1"
                   reply_to: 12
                   sender: db
                   sent_at_ms: 1793467612968
                   seq: 14
+                  standalone: true
                   text: migration 004 applied
-                - gone: expired
+                - channel: '#h'
+                  departure:
+                    handle: api
+                    request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    state: requested
+                  gone: expired
                   human: true
                   last_seen_unix: 1793467312
                   model: human
+                  position:
+                    anchor: 9-0
+                    generation: "1"
+                  reply_position:
+                    anchor: 9-0
+                    generation: "1"
                   reply_to: 12
                   sender: db
                   sent_at_ms: 1793467612968
                   seq: 14
+                  standalone: true
                   text: migration 004 applied
-                - gone: expired
+                - channel: '#h'
+                  departure:
+                    handle: api
+                    request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    state: requested
+                  gone: expired
                   human: true
                   last_seen_unix: 1793467312
                   model: human
+                  position:
+                    anchor: 9-0
+                    generation: "1"
+                  reply_position:
+                    anchor: 9-0
+                    generation: "1"
                   reply_to: 12
                   sender: db
                   sent_at_ms: 1793467612968
                   seq: 14
+                  standalone: true
                   text: migration 004 applied
             read_seq: 2
             recipient: api
@@ -932,6 +1603,13 @@ definitions:
         title: Message
         type: object
         properties:
+            channel:
+                type: string
+                description: 'On a direct message, the channel whose view also shows it: the channel the sender chose or Chorus assigned, or the channel of the original a dashboard reply answers. Absent when the message belongs to no channel, and once that channel has been removed, even if a channel with the same name exists again.'
+                example: '#h'
+                pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            departure:
+                $ref: '#/definitions/DepartureRequestEvent'
             gone:
                 type: string
                 description: 'Present only on a departure line, which Chorus appends to a channel itself: ''expired'' when the sender became unreachable while staying subscribed, ''left'' when the sender left the channel. The line records that event; the sender''s current state is in the roster. The sender did not write such a line; text holds a plain sentence such as ''api became unreachable'' for display.'
@@ -952,9 +1630,13 @@ definitions:
                 type: string
                 description: The model the sender had declared when the message was sent, kept after the sender leaves. Absent for messages sent before Chorus recorded it.
                 example: human
+            position:
+                $ref: '#/definitions/MessagePosition'
+            reply_position:
+                $ref: '#/definitions/MessagePosition'
             reply_to:
                 type: integer
-                description: Sequence number the sender passed as reply_to. Absent when the message is not a reply. In a direct-message inbox the number is not guaranteed to refer to this inbox.
+                description: Number of the channel post being answered, or a legacy sequence supplied by the sender. A legacy direct-message number does not identify its inbox.
                 example: 12
                 format: int64
                 minimum: 1
@@ -976,26 +1658,65 @@ definitions:
                 example: 14
                 format: int64
                 minimum: 1
+            standalone:
+                type: boolean
+                description: True when the dashboard published this post without an explicit reply.
+                example: true
             text:
                 type: string
                 description: Message body exactly as sent.
                 example: migration 004 applied
         description: A retained channel post or direct message.
         example:
+            channel: '#h'
+            departure:
+                handle: api
+                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                state: requested
             gone: expired
             human: true
             last_seen_unix: 1793467312
             model: human
+            position:
+                anchor: 9-0
+                generation: "1"
+            reply_position:
+                anchor: 9-0
+                generation: "1"
             reply_to: 12
             sender: db
             sent_at_ms: 1793467612968
             seq: 14
+            standalone: true
             text: migration 004 applied
         required:
             - seq
             - sender
             - text
             - sent_at_ms
+            - position
+    MessagePosition:
+        title: MessagePosition
+        type: object
+        properties:
+            anchor:
+                type: string
+                description: Exact stored entry identifier.
+                example: 9-0
+                pattern: ^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$
+            generation:
+                type: string
+                description: Stream incarnation that owns the entry.
+                example: "1"
+                minLength: 1
+                maxLength: 128
+        description: Exact entry the dashboard displays in a channel or inbox.
+        example:
+            anchor: 9-0
+            generation: "1"
+        required:
+            - generation
+            - anchor
     Pin:
         title: Pin
         type: object
@@ -1004,6 +1725,11 @@ definitions:
                 type: boolean
                 description: True when the sender had declared model 'human' when the message was pinned. Absent otherwise.
                 example: true
+            lead:
+                type: string
+                description: 'Handle the pin declares as the channel''s lead. A pin declares a lead when its text starts with ''Lead: @'' and a handle that ends the text or is followed by a character that cannot be part of a handle, as in ''Lead: @lead | Goal: ...''. Absent when the text starts any other way, for example ''**Lead: @lead**'' or ''Goal: ... | Lead: @lead'', and when it names ''all'' in any letter case, which mentions every member rather than one agent. The handle keeps the pin''s exact spelling. Handles that differ only in letter case belong to distinct agents, although a mention of either spelling addresses all of them, so use the lead only when exactly one subscribed agent''s handle matches it without regard to case and that handle is spelled exactly as declared. The declaration only names a handle: it never shows that the agent is present, subscribed, or agreed to lead, and never establishes who the agent is.'
+                example: lead
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
             model:
                 type: string
                 description: The model the sender had declared when the message was pinned. Absent for pins made before Chorus recorded it.
@@ -1021,14 +1747,15 @@ definitions:
             text:
                 type: string
                 description: Pinned message body exactly as sent.
-                example: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+                example: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
         description: The channel's active pinned message.
         example:
             human: true
+            lead: lead
             model: human
             sender: lead
             seq: 1
-            text: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+            text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
         required:
             - seq
             - sender
@@ -1080,14 +1807,26 @@ definitions:
                 example: Nihil enim quo ad omnis corporis.
         example:
             message:
+                channel: '#h'
+                departure:
+                    handle: api
+                    request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    state: requested
                 gone: expired
                 human: true
                 last_seen_unix: 1793467312
                 model: human
+                position:
+                    anchor: 9-0
+                    generation: "1"
+                reply_position:
+                    anchor: 9-0
+                    generation: "1"
                 reply_to: 12
                 sender: db
                 sent_at_ms: 1793467612968
                 seq: 14
+                standalone: true
                 text: migration 004 applied
             target: Nihil enim quo ad omnis corporis.
         required:
@@ -1168,6 +1907,10 @@ definitions:
         title: SwarmView
         type: object
         properties:
+            agent_launch_available:
+                type: boolean
+                description: True when this local dashboard can open the Herdr agent chooser. Read the channel's teams when the person chooses Add agent.
+                example: true
             agents:
                 type: array
                 items:
@@ -1180,6 +1923,7 @@ definitions:
                       last_seen_unix: 1793467612
                       model: Claude Opus 5.5
                       oldest_unread_mention_ms: 1793467612345
+                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
@@ -1191,6 +1935,7 @@ definitions:
                       last_seen_unix: 1793467612
                       model: Claude Opus 5.5
                       oldest_unread_mention_ms: 1793467612345
+                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
@@ -1202,6 +1947,7 @@ definitions:
                       last_seen_unix: 1793467612
                       model: Claude Opus 5.5
                       oldest_unread_mention_ms: 1793467612345
+                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
@@ -1215,42 +1961,110 @@ definitions:
                     $ref: '#/definitions/Channel'
                 description: Channels, sorted by name.
                 example:
-                    - head_seq: 14
+                    - departures:
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                      generation: "5"
+                      head_seq: 14
+                      lead_with_team: lead
                       messages:
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
                       name: '#arch'
                       pin:
                         human: true
+                        lead: lead
                         model: human
                         sender: lead
                         seq: 1
-                        text: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+                        text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
                       positions:
                         - behind: 2
                           handle: api
@@ -1262,42 +2076,110 @@ definitions:
                           read_seq: 12
                       topic: Schema and API contract decisions
                       undecoded: 0
-                    - head_seq: 14
+                    - departures:
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                      generation: "5"
+                      head_seq: 14
+                      lead_with_team: lead
                       messages:
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
                       name: '#arch'
                       pin:
                         human: true
+                        lead: lead
                         model: human
                         sender: lead
                         seq: 1
-                        text: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+                        text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
                       positions:
                         - behind: 2
                           handle: api
@@ -1309,42 +2191,110 @@ definitions:
                           read_seq: 12
                       topic: Schema and API contract decisions
                       undecoded: 0
-                    - head_seq: 14
+                    - departures:
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          requested_unix: 1793467312
+                          seq: 40
+                          waiting_for: report
+                      generation: "5"
+                      head_seq: 14
+                      lead_with_team: lead
                       messages:
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
                       name: '#arch'
                       pin:
                         human: true
+                        lead: lead
                         model: human
                         sender: lead
                         seq: 1
-                        text: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+                        text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
                       positions:
                         - behind: 2
                           handle: api
@@ -1392,128 +2342,272 @@ definitions:
                     - behind: 1
                       head_seq: 3
                       messages:
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
-                          text: migration 004 applied
-                      read_seq: 2
-                      recipient: api
-                    - behind: 1
-                      head_seq: 3
-                      messages:
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          text: migration 004 applied
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          text: migration 004 applied
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          text: migration 004 applied
-                      read_seq: 2
-                      recipient: api
-                    - behind: 1
-                      head_seq: 3
-                      messages:
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          text: migration 004 applied
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          text: migration 004 applied
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
+                          standalone: true
                           text: migration 004 applied
                       read_seq: 2
                       recipient: api
                     - behind: 1
                       head_seq: 3
                       messages:
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
                           reply_to: 12
                           sender: db
                           sent_at_ms: 1793467612968
                           seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                      read_seq: 2
+                      recipient: api
+                    - behind: 1
+                      head_seq: 3
+                      messages:
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                      read_seq: 2
+                      recipient: api
+                    - behind: 1
+                      head_seq: 3
+                      messages:
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
                           text: migration 004 applied
                       read_seq: 2
                       recipient: api
@@ -1523,6 +2617,7 @@ definitions:
                 example: chorus
         description: Read-only snapshot of one swarm.
         example:
+            agent_launch_available: true
             agents:
                 - channels:
                     - '#arch'
@@ -1530,6 +2625,7 @@ definitions:
                   last_seen_unix: 1793467612
                   model: Claude Opus 5.5
                   oldest_unread_mention_ms: 1793467612345
+                  registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                   role: API Engineer
                   terminal_available: false
                   unread_mentions: 3
@@ -1541,6 +2637,7 @@ definitions:
                   last_seen_unix: 1793467612
                   model: Claude Opus 5.5
                   oldest_unread_mention_ms: 1793467612345
+                  registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                   role: API Engineer
                   terminal_available: false
                   unread_mentions: 3
@@ -1552,6 +2649,7 @@ definitions:
                   last_seen_unix: 1793467612
                   model: Claude Opus 5.5
                   oldest_unread_mention_ms: 1793467612345
+                  registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                   role: API Engineer
                   terminal_available: false
                   unread_mentions: 3
@@ -1594,42 +2692,110 @@ definitions:
                           seq: 521182886835644119
                 viewer: you
             channels:
-                - head_seq: 14
+                - departures:
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                  generation: "5"
+                  head_seq: 14
+                  lead_with_team: lead
                   messages:
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
                   name: '#arch'
                   pin:
                     human: true
+                    lead: lead
                     model: human
                     sender: lead
                     seq: 1
-                    text: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+                    text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
                   positions:
                     - behind: 2
                       handle: api
@@ -1641,42 +2807,110 @@ definitions:
                       read_seq: 12
                   topic: Schema and API contract decisions
                   undecoded: 0
-                - head_seq: 14
+                - departures:
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                  generation: "5"
+                  head_seq: 14
+                  lead_with_team: lead
                   messages:
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
                   name: '#arch'
                   pin:
                     human: true
+                    lead: lead
                     model: human
                     sender: lead
                     seq: 1
-                    text: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+                    text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
                   positions:
                     - behind: 2
                       handle: api
@@ -1688,42 +2922,110 @@ definitions:
                       read_seq: 12
                   topic: Schema and API contract decisions
                   undecoded: 0
-                - head_seq: 14
+                - departures:
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      requested_unix: 1793467312
+                      seq: 40
+                      waiting_for: report
+                  generation: "5"
+                  head_seq: 14
+                  lead_with_team: lead
                   messages:
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
                   name: '#arch'
                   pin:
                     human: true
+                    lead: lead
                     model: human
                     sender: lead
                     seq: 1
-                    text: 'Goal: single-use passkey challenges | Verify: go test -race ./...'
+                    text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
                   positions:
                     - behind: 2
                       handle: api
@@ -1761,128 +3063,272 @@ definitions:
                 - behind: 1
                   head_seq: 3
                   messages:
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
-                      text: migration 004 applied
-                  read_seq: 2
-                  recipient: api
-                - behind: 1
-                  head_seq: 3
-                  messages:
-                    - gone: expired
-                      human: true
-                      last_seen_unix: 1793467312
-                      model: human
-                      reply_to: 12
-                      sender: db
-                      sent_at_ms: 1793467612968
-                      seq: 14
-                      text: migration 004 applied
-                    - gone: expired
-                      human: true
-                      last_seen_unix: 1793467312
-                      model: human
-                      reply_to: 12
-                      sender: db
-                      sent_at_ms: 1793467612968
-                      seq: 14
-                      text: migration 004 applied
-                    - gone: expired
-                      human: true
-                      last_seen_unix: 1793467312
-                      model: human
-                      reply_to: 12
-                      sender: db
-                      sent_at_ms: 1793467612968
-                      seq: 14
-                      text: migration 004 applied
-                  read_seq: 2
-                  recipient: api
-                - behind: 1
-                  head_seq: 3
-                  messages:
-                    - gone: expired
-                      human: true
-                      last_seen_unix: 1793467312
-                      model: human
-                      reply_to: 12
-                      sender: db
-                      sent_at_ms: 1793467612968
-                      seq: 14
-                      text: migration 004 applied
-                    - gone: expired
-                      human: true
-                      last_seen_unix: 1793467312
-                      model: human
-                      reply_to: 12
-                      sender: db
-                      sent_at_ms: 1793467612968
-                      seq: 14
-                      text: migration 004 applied
-                    - gone: expired
-                      human: true
-                      last_seen_unix: 1793467312
-                      model: human
-                      reply_to: 12
-                      sender: db
-                      sent_at_ms: 1793467612968
-                      seq: 14
+                      standalone: true
                       text: migration 004 applied
                   read_seq: 2
                   recipient: api
                 - behind: 1
                   head_seq: 3
                   messages:
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
                       reply_to: 12
                       sender: db
                       sent_at_ms: 1793467612968
                       seq: 14
+                      standalone: true
+                      text: migration 004 applied
+                  read_seq: 2
+                  recipient: api
+                - behind: 1
+                  head_seq: 3
+                  messages:
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
+                      human: true
+                      last_seen_unix: 1793467312
+                      model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_to: 12
+                      sender: db
+                      sent_at_ms: 1793467612968
+                      seq: 14
+                      standalone: true
+                      text: migration 004 applied
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
+                      human: true
+                      last_seen_unix: 1793467312
+                      model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_to: 12
+                      sender: db
+                      sent_at_ms: 1793467612968
+                      seq: 14
+                      standalone: true
+                      text: migration 004 applied
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
+                      human: true
+                      last_seen_unix: 1793467312
+                      model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_to: 12
+                      sender: db
+                      sent_at_ms: 1793467612968
+                      seq: 14
+                      standalone: true
+                      text: migration 004 applied
+                  read_seq: 2
+                  recipient: api
+                - behind: 1
+                  head_seq: 3
+                  messages:
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
+                      human: true
+                      last_seen_unix: 1793467312
+                      model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_to: 12
+                      sender: db
+                      sent_at_ms: 1793467612968
+                      seq: 14
+                      standalone: true
+                      text: migration 004 applied
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
+                      human: true
+                      last_seen_unix: 1793467312
+                      model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_to: 12
+                      sender: db
+                      sent_at_ms: 1793467612968
+                      seq: 14
+                      standalone: true
+                      text: migration 004 applied
+                    - channel: '#h'
+                      departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
+                      human: true
+                      last_seen_unix: 1793467312
+                      model: human
+                      position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_position:
+                        anchor: 9-0
+                        generation: "1"
+                      reply_to: 12
+                      sender: db
+                      sent_at_ms: 1793467612968
+                      seq: 14
+                      standalone: true
                       text: migration 004 applied
                   read_seq: 2
                   recipient: api
@@ -1994,6 +3440,168 @@ definitions:
                 - qa
         required:
             - forgotten
+    ViewHerdrTeamsConflictResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: true
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: true
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewHerdrTeamsNotFoundResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewHerdrTeamsResponseBody:
+        title: ViewHerdrTeamsResponseBody
+        type: object
+        properties:
+            generation:
+                type: string
+                description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                example: "185"
+                pattern: ^[1-9][0-9]*$
+            teams:
+                type: array
+                items:
+                    $ref: '#/definitions/HerdrTeam'
+                description: Verified local teams containing a subscribed agent.
+                example:
+                    - folder: Numquam facere ducimus laboriosam.
+                      id: Iure assumenda fuga.
+                      space: Eos rerum expedita nulla distinctio officiis.
+                    - folder: Numquam facere ducimus laboriosam.
+                      id: Iure assumenda fuga.
+                      space: Eos rerum expedita nulla distinctio officiis.
+        example:
+            generation: "185"
+            teams:
+                - folder: Numquam facere ducimus laboriosam.
+                  id: Iure assumenda fuga.
+                  space: Eos rerum expedita nulla distinctio officiis.
+                - folder: Numquam facere ducimus laboriosam.
+                  id: Iure assumenda fuga.
+                  space: Eos rerum expedita nulla distinctio officiis.
+        required:
+            - teams
+            - generation
+    ViewHerdrTeamsUnavailableResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: true
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: true
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
     ViewObserveTerminalTerminalUnavailableResponseBody:
         title: 'Mediatype identifier: application/vnd.goa.error; view=default'
         type: object
@@ -2037,7 +3645,199 @@ definitions:
             - temporary
             - timeout
             - fault
+    ViewOpenAgentChooserConflictResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewOpenAgentChooserNotFoundResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewOpenAgentChooserRequestBody:
+        title: ViewOpenAgentChooserRequestBody
+        type: object
+        properties:
+            generation:
+                type: string
+                description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                example: "4"
+                pattern: ^[1-9][0-9]*$
+            team:
+                type: string
+                description: Identifier of the Herdr team and checkout the person selected.
+                example: 14256b778a993b72dd85b66e55a6f0e51bb372b754bee1a27ca916542c7edb0f
+                pattern: ^[a-f0-9]{64}$
+        example:
+            generation: "4"
+            team: 14256b778a993b72dd85b66e55a6f0e51bb372b754bee1a27ca916542c7edb0f
+        required:
+            - team
+            - generation
+    ViewOpenAgentChooserUnavailableResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
     ViewPostMessageHandleInUseResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: true
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: true
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: true
+        description: Error response result type (default view)
+        example:
+            fault: true
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: true
+            timeout: true
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewPostMessageInvalidReplyResponseBody:
         title: 'Mediatype identifier: application/vnd.goa.error; view=default'
         type: object
         properties:
@@ -2139,6 +3939,8 @@ definitions:
                 description: When true, replace the target channel's active pin.
                 default: false
                 example: true
+            reply_position:
+                $ref: '#/definitions/MessagePosition'
             reply_to:
                 type: integer
                 description: Sequence number of the message being replied to.
@@ -2169,6 +3971,9 @@ definitions:
         example:
             kind: service
             pin: true
+            reply_position:
+                anchor: 9-0
+                generation: "1"
             reply_to: 5201900765074847246
             role: nbb
             sender: HA
@@ -2179,6 +3984,318 @@ definitions:
             - kind
             - to
             - text
+    ViewPrepareAgentJoinConflictResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: true
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: true
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: true
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: true
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewPrepareAgentJoinNotFoundResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: true
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: true
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewPrepareAgentJoinRequestBody:
+        title: ViewPrepareAgentJoinRequestBody
+        type: object
+        properties:
+            agent:
+                type: string
+                description: Handle assigned to the new terminal by the local launcher.
+                example: 2Sp
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            generation:
+                type: string
+                description: Pulse generation of the selected channel. Omit when first listing teams and return it unchanged when opening or confirming the chooser.
+                example: "48"
+                pattern: ^[1-9][0-9]*$
+        example:
+            agent: 2Sp
+            generation: "48"
+        required:
+            - agent
+            - generation
+    ViewPrepareAgentJoinUnavailableResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewRequestDepartureAgentUnavailableResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: true
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: true
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewRequestDepartureChannelChangedResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: true
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: true
+        description: Error response result type (default view)
+        example:
+            fault: true
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: true
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewRequestDepartureInvalidViewerResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: true
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: true
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewRequestDepartureRequestBody:
+        title: ViewRequestDepartureRequestBody
+        type: object
+        properties:
+            channel:
+                type: string
+                description: Channel the agent is asked to leave, including '#'.
+                example: '#docs'
+                pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            generation:
+                type: string
+                description: Generation of the channel shown in the confirmation.
+                example: "4"
+                pattern: ^[1-9][0-9]*$
+            handle:
+                type: string
+                description: Agent asked to leave.
+                example: api
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            registration_id:
+                type: string
+                description: The agent's registration ID as the dashboard showed it.
+                example: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
+                minLength: 1
+        example:
+            channel: '#docs'
+            generation: "4"
+            handle: api
+            registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
+        required:
+            - channel
+            - generation
+            - handle
+            - registration_id
     ViewSeenInvalidPositionResponseBody:
         title: 'Mediatype identifier: application/vnd.goa.error; view=default'
         type: object
@@ -2345,6 +4462,92 @@ definitions:
                 - chorus
         required:
             - swarms
+    ViewWithdrawDepartureInvalidViewerResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: true
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: true
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: true
+            timeout: true
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    ViewWithdrawDepartureRequestEndedResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
     WatchClaimWakeInvalidCallerResponseBody:
         title: 'Mediatype identifier: application/vnd.goa.error; view=default'
         type: object

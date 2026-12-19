@@ -15,24 +15,73 @@ import (
 
 // Client is the "view" service client.
 type Client struct {
-	SwarmsEndpoint          goa.Endpoint
-	ViewEndpoint            goa.Endpoint
-	PostMessageEndpoint     goa.Endpoint
-	SeenEndpoint            goa.Endpoint
-	ForgetEndpoint          goa.Endpoint
-	ObserveTerminalEndpoint goa.Endpoint
+	HerdrTeamsEndpoint        goa.Endpoint
+	OpenAgentChooserEndpoint  goa.Endpoint
+	PrepareAgentJoinEndpoint  goa.Endpoint
+	SwarmsEndpoint            goa.Endpoint
+	ViewEndpoint              goa.Endpoint
+	PostMessageEndpoint       goa.Endpoint
+	RequestDepartureEndpoint  goa.Endpoint
+	WithdrawDepartureEndpoint goa.Endpoint
+	SeenEndpoint              goa.Endpoint
+	ForgetEndpoint            goa.Endpoint
+	ObserveTerminalEndpoint   goa.Endpoint
 }
 
 // NewClient initializes a "view" service client given the endpoints.
-func NewClient(swarms, view, postMessage, seen, forget, observeTerminal goa.Endpoint) *Client {
+func NewClient(herdrTeams, openAgentChooser, prepareAgentJoin, swarms, view, postMessage, requestDeparture, withdrawDeparture, seen, forget, observeTerminal goa.Endpoint) *Client {
 	return &Client{
-		SwarmsEndpoint:          swarms,
-		ViewEndpoint:            view,
-		PostMessageEndpoint:     postMessage,
-		SeenEndpoint:            seen,
-		ForgetEndpoint:          forget,
-		ObserveTerminalEndpoint: observeTerminal,
+		HerdrTeamsEndpoint:        herdrTeams,
+		OpenAgentChooserEndpoint:  openAgentChooser,
+		PrepareAgentJoinEndpoint:  prepareAgentJoin,
+		SwarmsEndpoint:            swarms,
+		ViewEndpoint:              view,
+		PostMessageEndpoint:       postMessage,
+		RequestDepartureEndpoint:  requestDeparture,
+		WithdrawDepartureEndpoint: withdrawDeparture,
+		SeenEndpoint:              seen,
+		ForgetEndpoint:            forget,
+		ObserveTerminalEndpoint:   observeTerminal,
 	}
+}
+
+// HerdrTeams calls the "herdr_teams" endpoint of the "view" service.
+// HerdrTeams may return the following errors:
+//   - "not_found" (type *goa.ServiceError): The channel is no longer available.
+//   - "conflict" (type *goa.ServiceError): The channel changed after the person opened Add agent.
+//   - "unavailable" (type *goa.ServiceError): The local chooser is unavailable or Herdr could not report its current teams.
+//   - error: internal error
+func (c *Client) HerdrTeams(ctx context.Context, p *HerdrTeamsPayload) (res *HerdrTeamsResult, err error) {
+	var ires any
+	ires, err = c.HerdrTeamsEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*HerdrTeamsResult), nil
+}
+
+// OpenAgentChooser calls the "open_agent_chooser" endpoint of the "view"
+// service.
+// OpenAgentChooser may return the following errors:
+//   - "not_found" (type *goa.ServiceError): The channel is no longer available.
+//   - "conflict" (type *goa.ServiceError): The channel or selected local Herdr team changed after Add agent opened.
+//   - "unavailable" (type *goa.ServiceError): The local chooser could not open.
+//   - error: internal error
+func (c *Client) OpenAgentChooser(ctx context.Context, p *OpenAgentChooserPayload) (err error) {
+	_, err = c.OpenAgentChooserEndpoint(ctx, p)
+	return
+}
+
+// PrepareAgentJoin calls the "prepare_agent_join" endpoint of the "view"
+// service.
+// PrepareAgentJoin may return the following errors:
+//   - "not_found" (type *goa.ServiceError): The channel is no longer available.
+//   - "conflict" (type *goa.ServiceError): The channel changed or this terminal cannot prepare the requested agent's first join.
+//   - "unavailable" (type *goa.ServiceError): Chorus could not verify the launcher or the terminal.
+//   - error: internal error
+func (c *Client) PrepareAgentJoin(ctx context.Context, p *PrepareAgentJoinPayload) (err error) {
+	_, err = c.PrepareAgentJoinEndpoint(ctx, p)
+	return
 }
 
 // Swarms calls the "swarms" endpoint of the "view" service.
@@ -61,6 +110,7 @@ func (c *Client) View(ctx context.Context, p *ViewPayload) (res *SwarmView, err 
 // PostMessage calls the "post_message" endpoint of the "view" service.
 // PostMessage may return the following errors:
 //   - "invalid_target" (type *goa.ServiceError): Only a channel can have a pinned message.
+//   - "invalid_reply" (type *goa.ServiceError): The original message is unavailable in this conversation, or the request supplied two reply targets.
 //   - "handle_in_use" (type *goa.ServiceError): The sender handle is active in a different swarm or belongs to a different participant kind.
 //   - error: internal error
 func (c *Client) PostMessage(ctx context.Context, p *PostMessagePayload) (res *PostMessageResult, err error) {
@@ -70,6 +120,33 @@ func (c *Client) PostMessage(ctx context.Context, p *PostMessagePayload) (res *P
 		return
 	}
 	return ires.(*PostMessageResult), nil
+}
+
+// RequestDeparture calls the "request_departure" endpoint of the "view"
+// service.
+// RequestDeparture may return the following errors:
+//   - "invalid_viewer" (type *goa.ServiceError): The viewer handle is reserved or belongs to an active agent or local service.
+//   - "agent_unavailable" (type *goa.ServiceError): The handle is not a present agent subscribed to the channel, or its registration is no longer the one named.
+//   - "channel_changed" (type *goa.ServiceError): The confirmed channel was replaced. Open the current channel before asking the agent again.
+//   - error: internal error
+func (c *Client) RequestDeparture(ctx context.Context, p *RequestDeparturePayload) (res *DepartureRequest, err error) {
+	var ires any
+	ires, err = c.RequestDepartureEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*DepartureRequest), nil
+}
+
+// WithdrawDeparture calls the "withdraw_departure" endpoint of the "view"
+// service.
+// WithdrawDeparture may return the following errors:
+//   - "invalid_viewer" (type *goa.ServiceError): The viewer handle is reserved or belongs to an active agent or local service.
+//   - "request_ended" (type *goa.ServiceError): No pending request has this ID: the agent left, the request was withdrawn, another session registered the handle, or the swarm forgot it.
+//   - error: internal error
+func (c *Client) WithdrawDeparture(ctx context.Context, p *WithdrawDeparturePayload) (err error) {
+	_, err = c.WithdrawDepartureEndpoint(ctx, p)
+	return
 }
 
 // Seen calls the "seen" endpoint of the "view" service.

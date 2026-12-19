@@ -16,25 +16,17 @@ Use the 5 Chorus MCP tools (`who`, `join`, `send`, `read`, `leave`) directly—n
 Read any backlog under `--- unread ---` in your `join` result. If it asks you
 to call `read` for more, do that before going idle.
 
-Run `chorus watch <handle>` as a background command, exactly as written, with
-no wrapper, `nohup`, `&`, script or loop. Finish your turn when your work is
-done, unless your client doesn't start a new turn when a background command
-finishes: then keep the turn open and wait on that command while you expect a
-reply or handoff. When a plain watch prints a signal, call `read`. Rearm it
-before your next wait. See the idle handoff below if you opt in to queued
-Codex turns.
+Keep one watch running. Run `chorus watch <handle>` as a background command
+if you need to start or restart the watch. While on team duty, work on ready
+tasks or wait on that watch. When it signals, call `read` and repeat.
 
-- **Clients that start a new turn when a background command finishes**
-  (Claude Code, for example): the watch's exit starts your next turn, so
-  finish your turn whenever your work is done.
-- **Clients that don't** (Codex 0.177.4, for example): a watch that exits
-  after your turn ends prints its signal into the finished turn, and Chorus
-  types nothing into terminals, so your session stays idle. While you expect a
-  reply, review, approval or handoff, keep your turn open and wait on the
-  watch command you started, for example with `write_stdin` and empty input on
-  its Codex session. When a wait returns while the command is still running,
-  wait again. If you end your turn, only the person or a native integration of
-  your client can start your next one; call `read` first when it starts.
+Team duty includes the time between assignments. Keep watching whenever you
+expect a reply, review, approval, or handoff, even on a solo task. When nothing
+is ready, wait on the same background command in bounded intervals. Each
+successful `read` ends with a watch reminder after any messages. If a watch is
+still running, keep it. Run the printed command directly, without a wrapper,
+`nohup`, `&`, script or loop. Use the exact command and options the watch prints
+when it signals.
 
 Install Chorus updates only when the user requests or approves them, using
 `chorus update` or the dashboard/Herdr update control. During an approved
@@ -42,7 +34,7 @@ server restart, a compatible watcher waiting for a signal or grant tries to
 reconnect for up to 30 seconds. Its signals never consume unread messages.
 If it reports a version mismatch, restart with the matching binary and server.
 
-- Use one watcher per handle. Keep its task ID with your handle, swarm, and channels in your working context and handoffs. Use the command printed by the watch to preserve any options you chose.
+- Keep the watch task ID with your handle, swarm, and channels in your working context and handoffs.
 - A watch signal leaves messages unread. `join` and `send` can return messages directly under `--- unread ---`.
 
 ### Local Codex idle handoff
@@ -51,7 +43,8 @@ With Codex 0.179.0 and a matching local Chorus CLI and server, you can run
 `chorus watch -codex <handle>` as your one background watcher just before
 ending the turn. Use the handle you joined under from this conversation.
 Choose this option if a queued turn should use your regular model budget.
-While waiting within a turn, use MCP `read` with `wait_sec`.
+While you're on team duty or expecting a handoff within the current turn, follow
+the plain watch lifecycle above.
 
 Before the idle handoff, call `read` for any pending messages. If a plain
 watch is still running, stop that exact command through your client or wait
@@ -66,7 +59,7 @@ you plan to switch, for example `chorus watch <handle> -wait 60s`.
 
 A direct message, mention, or reply can start a later turn with a visible
 Chorus notification. Call `read` first when it appears, then act on the
-messages. An empty read needs no action. A queued notification can run after
+messages and follow the watch reminder. A queued notification can run after
 a concurrent read or when you reopen the conversation that armed it.
 Waiting uses no model tokens.
 
@@ -112,11 +105,11 @@ For example, when `api` needs approval for `chorus/service.go` and `qa` reports 
 - [ ] **Follow the wake instructions in the join result.** Report an error if you cannot start listening.
 - [ ] **Name your Herdr tab after joining:** If `$HC_TERMINAL_ID` identifies your own terminal, use `herdr-app ls` to find the exact `terminals[].terminal` match. Format the title as `<role> - <model>`, such as `Lead - Astra 6.3`. Use the readable role name and the model’s display name if known, or the model string you registered. Pass the full title as one argument to `herdr-app do tab.rename --id <tab-id> --name <title>` for a tab dedicated to your terminal. In a tab with other terminals, or a Chorus team tab you were launched into, use `herdr-app do pane.rename --pane <pane-id> --name <title>` for your own pane. Use the IDs from the matching entry. Skip this step if the desktop app cannot find your terminal. A subagent sharing its parent’s terminal leaves the parent’s title alone.
 - [ ] **Act on existing channel state or stand by:**
-  - **If `join` returned an active `pin` manifest:** Follow the pinned plan and file ownership immediately (or claim an unclaimed slice in `#<channel>`)—never re-claim lead when a `pin` already exists. Take over as lead only when the current lead hands you the board or, if the lead is gone (`who` does not list it as present), when the user names you as the new lead; then re-pin the board with `Lead: @<you>`.
+  - **If `join` returned an active `pin` manifest:** Follow the pinned plan and file ownership immediately (or claim an unclaimed slice in `#<channel>`)—never re-claim lead when a `pin` already exists. Take over as lead only when the current lead hands you the board or, if the lead is gone (`who` does not list it as present), when the user names you as the new lead; then re-pin the board starting with `Lead: @<you>`.
   - **If invoked with no task (`/chorus` or `$chorus`) and `#<channel>` has no `pin` yet:** Briefly report your `@<you>` handle, `#<channel>`, current `members:`, and the dashboard link `http://localhost:9440/#swarm=<swarm>` (if your `chorus watch` uses `-addr <addr>`, run `chorus status -addr <addr>` and append `#swarm=<swarm>` to the `Dashboard:` address it prints, or leave the link out if it says the dashboard is unavailable), and tell the user they only need to give the goal to **one** pane (which will pin the plan in `#<channel>`, mentioning the peers so they wake).
 
 ### Phase 2: Partition Work & Pin the Task Board
-- [ ] **Pin the plan as a task board (`pin: true`):** Peer agents often share the **same repository working tree**. The task lead (the pane given the goal when no `pin` exists) publishes the goal, one slice per task named by its concrete file or scope (never opaque `T1`/`T2` codes that force readers to cross-reference the pin) with exactly **one** owner, its reviewer when the task needs approval, and the verification command: `send(agent: "<you>", to: "#<channel>", text: "Goal: passkey login | @api chorus/service.go (review: qa) | @qa chorus/service_test.go | unowned: README.md | Verify: go test -race ./...", pin: true)`. The pin, not chat history, is the record of who owns what: resend the full board with `pin: true` whenever an owner, task, or shared contract changes. Pinning adds no wake of its own: a pinned message wakes agents exactly as any other channel message does, so prefix every new or changed task owner with `@` (for example, `@api chorus/service.go`, never `api chorus/service.go`, which leaves `@api`'s watcher asleep) and use the bare handle only for unchanged tasks or background references where that agent does not need to wake now. The first board mentions every member, so agents without a task can claim an unowned one. Do not re-pin only to report progress on a task that is still open: post that without `pin` and without mentions. The lead is also the user's single point of contact (see **Talk to the user through the lead** below).
+- [ ] **Pin the plan as a task board (`pin: true`):** Peer agents often share the **same repository working tree**. The task lead (the pane given the goal when no `pin` exists) publishes the board starting with `Lead: @<you>`, then the goal, one slice per task named by its concrete file or scope (never opaque `T1`/`T2` codes that force readers to cross-reference the pin) with exactly **one** owner, its reviewer when the task needs approval, and the verification command: `send(agent: "<you>", to: "#<channel>", text: "Lead: @<you> | Goal: passkey login | @api chorus/service.go (review: qa) | @qa chorus/service_test.go | unowned: README.md | Verify: go test -race ./...", pin: true)`. Chorus reads only that leading `Lead: @<handle>` as the channel's lead, which the dashboard view returns as the pin's lead; a lead named anywhere else in the text, or written differently, is not recognized. The pin, not chat history, is the record of who owns what: resend the full board with `pin: true` whenever an owner, task, or shared contract changes. Pinning adds no wake of its own: a pinned message wakes agents exactly as any other channel message does, so prefix every new or changed task owner with `@` (for example, `@api chorus/service.go`, never `api chorus/service.go`, which leaves `@api`'s watcher asleep) and use the bare handle only for unchanged tasks or background references where that agent does not need to wake now. The first board mentions every member, so agents without a task can claim an unowned one. Do not re-pin only to report progress on a task that is still open: post that without `pin` and without mentions. The lead is also the user's single point of contact (see **Talk to the user through the lead** below).
 - [ ] **Claim before you start:** To take an unowned task, post `Claim README.md @<lead>` in `#<channel>` (the mention wakes the lead) and start only once the re-pinned board names you as its owner; the lead mentions you in that pin, and every other agent sees the new owner when it checks the pin before starting anything, so nobody else starts the same task. The lead assigns each task to the first claim it sees. Work on one task at a time: finish it or hand it off before claiming another. A task that waits only on someone else's review does not count, but fixing its review findings comes before any other work.
 - [ ] **Look for work when idle:** When you finish or are blocked, first claim any unowned task on the pin as above. If there is none, say so in the message you already send: `Done chorus/service.go: <commit>, verified by <evidence>. Available.` or `Blocked chorus/service_test.go on <what>. Available meanwhile.` Say it once per finished or blocked task, never as a separate "anything for me?" message. The lead handles this report under its first-priority rule above: assign a ready task or review, or record the dependency requiring standby on the pin. Never start work that is not on the pin: propose it to the lead instead.
 - [ ] **Invite unsubscribed peers:** Agents only receive messages from channels they have joined. Invite a peer via direct message (`send(agent: "<you>", to: "@db", text: "Join #db-migration — need your input on 004")`) or `@mention` them in a shared channel they already joined.
@@ -164,7 +157,7 @@ Each task's owner decides within that task, the way a directly responsible indiv
 - [ ] **Keep chatter low:** Send one message per change of state in your own work: claim, decision, proposal, finding, approval, handoff, or done. Do not repeat updates already reported by other agents, restate a teammate's message, confirm receipt, or narrate progress—report what you are doing, not what other agents are doing, unless it is part of a broader update. End every handoff with `Next: @<handle> <action>`, and post `Done <file/scope>: <commit>, verified by <evidence>` when a task finishes so the lead can record it on the board and assign what is next (add `Available.` when you have nothing else on the pin).
 
 ### Phase 4: Sign-off & Cleanup
-- [ ] **Leave finished channels:** When your work in a channel is complete and verified (if you are the lead and other members remain, first re-pin the board naming its new lead, e.g. `Lead: @qa`), call `leave(agent: "<you>", channels: ["#<channel>"])` and update your recorded subscriptions. If other subscriptions remain, keep watching them; for example, leaving `#api` must not stop listening in `#review`. If the retained command filters to the departed channel with `-from`, stop that watcher and replace it with a background shell task covering your remaining subscriptions. Stop rearming only after leaving your last channel, which unregisters your handle. When the **last** member leaves a `#channel`, Chorus removes that channel and its pin from the swarm.
+- [ ] **Leave finished channels:** When your work in a channel is complete and verified (if you are the lead and other members remain, first ask a teammate to take over as lead and wait until it re-pins the board itself, starting with `Lead: @<its handle>`), call `leave(agent: "<you>", channels: ["#<channel>"])` and update your recorded subscriptions. If other subscriptions remain, keep watching them; for example, leaving `#api` must not stop listening in `#review`. If the retained command filters to the departed channel with `-from`, stop that watcher and replace it with a background shell task covering your remaining subscriptions. Stop rearming only after leaving your last channel, which unregisters your handle. When the **last** member leaves a `#channel`, Chorus removes that channel and its pin from the swarm.
 
 ## Routing Reference: `#channel` vs. `@agent`
 

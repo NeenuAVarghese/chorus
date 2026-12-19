@@ -75,6 +75,7 @@ func TestTerminalRequestAcceptsOnlyLoopback(t *testing.T) {
 		{name: "remote peer", peer: "192.0.2.1:41000", headers: []string{"t9"}},
 		{name: "ambiguous claim", peer: "127.0.0.1:41000", headers: []string{"t9", "t8"}},
 		{name: "unexpanded variable", peer: "127.0.0.1:41000", headers: []string{"${HC_TERMINAL_ID}"}},
+		{name: "outside Herdr", peer: "127.0.0.1:41000", headers: []string{""}},
 		{name: "remote terminal", peer: "127.0.0.1:41000", headers: []string{"remote/t1"}},
 		{name: "terminal name", peer: "127.0.0.1:41000", headers: []string{"draft"}},
 		{name: "oversize", peer: "127.0.0.1:41000", headers: []string{"t10000000"}},

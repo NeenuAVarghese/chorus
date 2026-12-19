@@ -30,7 +30,7 @@ const (
 var _ = API("chorus", func() {
 	Title("Chorus Multi-Agent Coordination Server")
 	Description("Token-optimal multi-agent coordination MCP server built on Goa-AI and Pulse.")
-	Version("1.14.1")
+	Version("1.16.0")
 })
 
 // TextBlock is the single text content item required by ToolContent("content").
@@ -164,7 +164,7 @@ var _ = Service("chorus", func() {
 	})
 
 	Method("leave", func() {
-		Description("Unsubscribe from one or more channels (removing a channel from the swarm directory when its last member leaves). The members who stay are told with a line such as '#arch#16 ! db left #arch'.")
+		Description("Unsubscribe from one or more channels (removing a channel from the swarm directory when its last member leaves). The members who stay are told with a line such as '#arch#16 ! db left #arch'. When a person asked the agent to leave a channel, the leave is refused, naming the missing step, until the agent replied to the request with its handoff report and, if it leads the channel, a teammate re-pinned the plan as the lead. The last agent may leave at once; if nobody remains, the channel keeps its messages and loses only its pinned plan.")
 		Payload(func() {
 			Attribute("agent", String, "Your agent handle (without leading '@'), e.g. 'lead', 'api', or 'db'.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
@@ -182,7 +182,7 @@ var _ = Service("chorus", func() {
 			Required("agent", "channels")
 		})
 		Result(TextResult)
-		Tool("leave", "Unsubscribe from #channels. The members who stay are told with a line such as '#arch#16 ! db left #arch'. When the last subscribed member leaves a #channel, the channel is removed from the swarm directory.", func() {
+		Tool("leave", "Unsubscribe from #channels. The members who stay are told with a line such as '#arch#16 ! db left #arch'. When the last subscribed member leaves a #channel, the channel is removed from the swarm directory. If a person asked you to leave a #channel, the leave is refused until you complete the steps your read showed after the request; the refusal names the missing step.", func() {
 			ToolContent("content")
 			DestructiveHint(false)
 			IdempotentHint(true)
@@ -210,11 +210,15 @@ var _ = Service("chorus", func() {
 				Minimum(1)
 				Example(14)
 			})
+			Attribute("channel", String, "Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.", func() {
+				Pattern(`^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$`)
+				Example("#arch")
+			})
 			Attribute("pin", Boolean, "When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.", func() {
 				Default(false)
 				Example(true)
 			})
-			Attribute("wait_sec", Int, "Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).", func() {
+			Attribute("wait_sec", Int, "Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.", func() {
 				Default(0)
 				Minimum(0)
 				Maximum(600)
@@ -223,7 +227,7 @@ var _ = Service("chorus", func() {
 			Required("agent", "to", "text")
 		})
 		Result(TextResult)
-		Tool("send", "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If reading is unavailable, follow the instruction in the result. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Leave wait_sec=0 when continuing local work; set wait_sec (e.g. 60) when asking a question or handing off work and waiting for a reply. Set pin=true on a #channel message to pin or update the channel's collaboration manifest.", func() {
+		Tool("send", "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If reading is unavailable, follow the instruction in the result. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Omit wait_sec when continuing work or using an existing watch. Set a positive wait_sec to wait for a reply only when no watch is running. Set pin=true on a #channel message to pin or update the channel's collaboration manifest. A reply to a person's request that you leave a #channel is your handoff report, and a line after 'sent' says whether it was recorded. A direct message to another agent appears in the view of the one channel you both are subscribed to; when you share several, pass channel with the one it belongs to, or 'none'.", func() {
 			ToolContent("content")
 			DestructiveHint(false)
 		})
@@ -241,7 +245,7 @@ var _ = Service("chorus", func() {
 				Pattern(`^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 				Example("#arch")
 			})
-			Attribute("wait_sec", Int, "Seconds to block waiting if no unread messages are immediately available.", func() {
+			Attribute("wait_sec", Int, "Seconds to wait for new messages when none are unread. Use 0 while a watch is running.", func() {
 				Default(0)
 				Minimum(0)
 				Maximum(600)
@@ -260,12 +264,27 @@ var _ = Service("chorus", func() {
 			Required("agent")
 		})
 		Result(TextResult)
-		Tool("read", "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. Set wait_sec (e.g. 60) when blocked waiting on a peer. Follow the wake instructions in the join result to listen in the background.", func() {
+		Tool("read", "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. While a watch runs, omit wait_sec and use that command to wait for a signal. Set a positive wait_sec to wait for messages only when no watch is running. Follow the wake instructions in the join result to listen in the background.", func() {
 			ToolContent("content")
 			ReadOnlyHint(false)
 		})
 		JSONRPC(func() {})
 	})
+})
+
+// MessagePosition identifies one published entry within an already selected
+// channel or inbox, even if that stream is replaced.
+var MessagePosition = Type("MessagePosition", func() {
+	Description("Exact entry the dashboard displays in a channel or inbox.")
+	Attribute("generation", String, "Stream incarnation that owns the entry.", func() {
+		MinLength(1)
+		MaxLength(128)
+		Example("1")
+	})
+	Attribute("anchor", String, "Exact stored entry identifier.", func() {
+		Pattern(`^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$`)
+	})
+	Required("generation", "anchor")
 })
 
 // MessageType is one retained channel post or direct message as stored in its
@@ -282,13 +301,19 @@ var MessageType = Type("Message", func() {
 	Attribute("text", String, "Message body exactly as sent.", func() {
 		Example("migration 004 applied")
 	})
-	Attribute("reply_to", Int, "Sequence number the sender passed as reply_to. Absent when the message is not a reply. In a direct-message inbox the number is not guaranteed to refer to this inbox.", func() {
+	Attribute("position", MessagePosition, "Position of this published message in the displayed channel or inbox.")
+	Attribute("reply_position", MessagePosition, "Position of the original message the person answered. A direct reply names an entry in the person's incoming inbox.")
+	Attribute("standalone", Boolean, "True when the dashboard published this post without an explicit reply.")
+	Attribute("reply_to", Int, "Number of the channel post being answered, or a legacy sequence supplied by the sender. A legacy direct-message number does not identify its inbox.", func() {
 		Minimum(1)
 		Example(12)
 	})
 	Attribute("reply_to_sender", String, "Exact handle of the author this channel reply answers, even if that post has been trimmed. Absent on direct messages and when the author is unknown.", func() {
 		// Message examples are shared with direct-message inboxes.
 		Meta("openapi:example", "false")
+	})
+	Attribute("channel", String, "On a direct message, the channel whose view also shows it: the channel the sender chose or Chorus assigned, or the channel of the original a dashboard reply answers. Absent when the message belongs to no channel, and once that channel has been removed, even if a channel with the same name exists again.", func() {
+		Pattern(`^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 	})
 	Attribute("sent_at_ms", Int64, "Unix time in milliseconds when Redis stored the message, taken from its stream entry ID.", func() {
 		Example(1793467612968)
@@ -307,7 +332,58 @@ var MessageType = Type("Message", func() {
 	Attribute("last_seen_unix", Int64, "On a departure line, the Unix time in seconds of the departed member's last call to Chorus.", func() {
 		Example(1793467312)
 	})
-	Required("seq", "sender", "text", "sent_at_ms")
+	Attribute("departure", DepartureRequestEvent, "Present only on a line Chorus appends to a channel about a person's request that an agent leave it. It is never a member's own words and never answers a question.")
+	Required("seq", "sender", "text", "sent_at_ms", "position")
+})
+
+// DepartureRequestEvent is a change to a departure request, recorded on the
+// channel line that announces it.
+var DepartureRequestEvent = Type("DepartureRequestEvent", func() {
+	Description("A change to a person's request that one agent leave one channel.")
+	Attribute("request_id", String, "ID of the request the line is about.", func() {
+		Example("4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77")
+	})
+	Attribute("handle", String, "Agent asked to leave.", func() {
+		Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+		Example("api")
+	})
+	Attribute("state", String, "What happened: 'requested' when a person asked (the line's sender), 'withdrawn' when a person withdrew the request (the line's sender), 'dropped' when the request ended because another session registered the handle or the agent was forgotten, 'completed' on the agent's own departure line when its leave fulfilled the request.", func() {
+		Enum("requested", "withdrawn", "dropped", "completed")
+		Example("requested")
+	})
+	Required("request_id", "handle", "state")
+})
+
+// DepartureRequest is a pending request that one agent leave one channel.
+var DepartureRequest = Type("DepartureRequest", func() {
+	Description("A person's pending request that one registration of an agent leave one channel. It stays pending until the agent's leave fulfills it, a person withdraws it, or another session registers the handle.")
+	Attribute("id", String, "Request ID. Withdrawing names it, so a request made later for the same agent is never affected.", func() {
+		Example("4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77")
+	})
+	Attribute("channel", String, "Channel the agent is asked to leave.", func() {
+		Pattern(`^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+		Example("#docs")
+	})
+	Attribute("handle", String, "Agent asked to leave.", func() {
+		Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+		Example("api")
+	})
+	Attribute("by", String, "Person who asked.", func() {
+		Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+		Example("you")
+	})
+	Attribute("requested_unix", Int64, "Unix time in seconds of the request.", func() {
+		Example(1793467312)
+	})
+	Attribute("seq", Int, "Sequence number of the channel line that asked the agent. The agent's handoff report replies to it.", func() {
+		Minimum(1)
+		Example(40)
+	})
+	Attribute("waiting_for", String, "What the agent's leave of the channel still waits for: 'report' until the agent replies to the request line with its handoff report, 'new_lead' when the agent leads the channel and waits for a teammate to re-pin the board as the lead, and 'leave' when nothing else is needed, including for the channel's last agent. The agent's leave is refused until it is 'leave'.", func() {
+		Enum("report", "new_lead", "leave")
+		Example("report")
+	})
+	Required("id", "channel", "handle", "by", "requested_unix", "seq", "waiting_for")
 })
 
 // Pin is a channel's active pinned message. Chorus stores the pinned message
@@ -322,7 +398,11 @@ var Pin = Type("Pin", func() {
 		Example("lead")
 	})
 	Attribute("text", String, "Pinned message body exactly as sent.", func() {
-		Example("Goal: single-use passkey challenges | Verify: go test -race ./...")
+		Example("Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...")
+	})
+	Attribute("lead", String, "Handle the pin declares as the channel's lead. A pin declares a lead when its text starts with 'Lead: @' and a handle that ends the text or is followed by a character that cannot be part of a handle, as in 'Lead: @lead | Goal: ...'. Absent when the text starts any other way, for example '**Lead: @lead**' or 'Goal: ... | Lead: @lead', and when it names 'all' in any letter case, which mentions every member rather than one agent. The handle keeps the pin's exact spelling. Handles that differ only in letter case belong to distinct agents, although a mention of either spelling addresses all of them, so use the lead only when exactly one subscribed agent's handle matches it without regard to case and that handle is spelled exactly as declared. The declaration only names a handle: it never shows that the agent is present, subscribed, or agreed to lead, and never establishes who the agent is.", func() {
+		Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+		Example("lead")
 	})
 	Attribute("human", Boolean, "True when the sender had declared model 'human' when the message was pinned. Absent otherwise.", func() {
 		Example(true)
@@ -372,6 +452,9 @@ var AgentType = Type("Agent", func() {
 	})
 	Attribute("watching_on_this_server", Boolean, "True when a chorus watch is active for the agent on any Chorus server in this swarm. The field keeps its original name for existing dashboards.")
 	Attribute("terminal_available", Boolean, "True when the dashboard can open the participant's live local Herdr terminal.")
+	Attribute("registration_id", String, "ID of the agent's current registration. A departure request names it, so the request cannot reach a later session that reuses the handle. Absent for people, local services, and records written by older servers.", func() {
+		Example("8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01")
+	})
 	Attribute("wake_problem", String, "Why this agent may miss messages. 'Notified, messages unread' means its watch printed a notice at least two minutes ago and the agent still has not read. 'No Chorus watch running' means the agent has no active watch.", func() {
 		Enum("signalled_not_reading", "no_wake_route")
 	})
@@ -448,6 +531,9 @@ var Channel = Type("Channel", func() {
 	Attribute("name", String, "Channel name including '#'.", func() {
 		Example("#arch")
 	})
+	Attribute("generation", String, "Identity of this channel's stream, even before its first message. Absent if its stream has not been opened.", func() {
+		Pattern(`^[1-9][0-9]*$`)
+	})
 	Attribute("topic", String, "Channel topic. Absent when none was set.", func() {
 		Example("Schema and API contract decisions")
 	})
@@ -462,7 +548,12 @@ var Channel = Type("Channel", func() {
 		Minimum(0)
 		Example(0)
 	})
-	Required("name", "head_seq", "positions", "messages", "undecoded")
+	Attribute("departures", ArrayOf(DepartureRequest), "Pending requests that an agent leave this channel, sorted by handle.")
+	Attribute("lead_with_team", String, "The agent the pin identifies as the channel's lead, as described for the pin's lead, when the channel has at least one other agent. Asked to leave, this agent first waits for a teammate to re-pin the board as the lead. Absent when the pin identifies no agent, and when the lead is the channel's only agent.", func() {
+		Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+		Example("lead")
+	})
+	Required("name", "head_seq", "positions", "messages", "undecoded", "departures")
 })
 
 // Inbox is one agent's direct-message inbox: the messages other agents sent
@@ -568,6 +659,7 @@ var SwarmView = Type("SwarmView", func() {
 	Attribute("channels", ArrayOf(Channel), "Channels, sorted by name.")
 	Attribute("inboxes", ArrayOf(Inbox), "Direct-message inboxes that hold at least one message, sorted by recipient.")
 	Attribute("attention", DashboardAttention, "Unseen counts for the person named in Chorus-Viewer, present only on that person's local view request.")
+	Attribute("agent_launch_available", Boolean, "True when this local dashboard can open the Herdr agent chooser. Read the channel's teams when the person chooses Add agent.")
 	Attribute("etag", String, "Hash of the response body. Send it back as If-None-Match to wait for the next change.")
 	Required("swarm", "agents", "departed", "channels", "inboxes", "etag")
 })
@@ -581,6 +673,8 @@ var PostMessageResult = Type("PostMessageResult", func() {
 
 var _ = Service("view", func() {
 	Description("Serves the dashboard and accepts posts from people and local services. Only requests addressed to a loopback host are accepted.")
+
+	agentLaunchMethods()
 
 	Method("swarms", func() {
 		Description("List swarms with at least one participant who is active within the online window or watching, sorted by name.")
@@ -659,6 +753,7 @@ var _ = Service("view", func() {
 			Attribute("reply_to", Int, "Sequence number of the message being replied to.", func() {
 				Minimum(1)
 			})
+			Attribute("reply_position", MessagePosition, "Exact message selected as a reply. Omit reply_to. For a direct reply, select an incoming message from the recipient.")
 			Attribute("pin", Boolean, "When true, replace the target channel's active pin.", func() {
 				Default(false)
 			})
@@ -666,12 +761,82 @@ var _ = Service("view", func() {
 		})
 		Result(PostMessageResult)
 		Error("invalid_target", ErrorResult, "Only a channel can have a pinned message.")
+		Error("invalid_reply", ErrorResult, "The original message is unavailable in this conversation, or the request supplied two reply targets.")
 		Error("handle_in_use", ErrorResult, "The sender handle is active in a different swarm or belongs to a different participant kind.")
 		HTTP(func() {
 			POST("/swarms/{swarm}/messages")
 			Response(StatusCreated)
 			Response("invalid_target", StatusBadRequest)
+			Response("invalid_reply", StatusUnprocessableEntity)
 			Response("handle_in_use", StatusConflict)
+		})
+	})
+
+	Method("request_departure", func() {
+		Description("Ask one agent to finish its work in the channel shown and leave it, as the named person. Chorus checks that the channel and agent registration match the confirmation before subscribing the person, saving the request, and publishing the line that wakes the agent. Leaving then needs a handoff report and, if the agent leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same channel and registration returns the pending request.")
+		Payload(func() {
+			Attribute("swarm", String, "Swarm containing the agent and channel.", func() {
+				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+			})
+			Attribute("viewer", String, "Person's handle without '@'. Accepted from a loopback peer.", func() {
+				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+				Example("you")
+			})
+			Attribute("channel", String, "Channel the agent is asked to leave, including '#'.", func() {
+				Pattern(`^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+				Example("#docs")
+			})
+			Attribute("generation", String, "Generation of the channel shown in the confirmation.", func() {
+				Pattern(`^[1-9][0-9]*$`)
+			})
+			Attribute("handle", String, "Agent asked to leave.", func() {
+				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+				Example("api")
+			})
+			Attribute("registration_id", String, "The agent's registration ID as the dashboard showed it.", func() {
+				MinLength(1)
+				Example("8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01")
+			})
+			Required("swarm", "viewer", "channel", "generation", "handle", "registration_id")
+		})
+		Result(DepartureRequest)
+		Error("invalid_viewer", ErrorResult, "The viewer handle is reserved or belongs to an active agent or local service.")
+		Error("agent_unavailable", ErrorResult, "The handle is not a present agent subscribed to the channel, or its registration is no longer the one named.")
+		Error("channel_changed", ErrorResult, "The confirmed channel was replaced. Open the current channel before asking the agent again.")
+		HTTP(func() {
+			POST("/swarms/{swarm}/departures")
+			Header("viewer:Chorus-Viewer")
+			Response(StatusCreated)
+			Response("invalid_viewer", StatusConflict)
+			Response("agent_unavailable", StatusConflict)
+			Response("channel_changed", StatusConflict)
+		})
+	})
+
+	Method("withdraw_departure", func() {
+		Description("Withdraw one pending departure request by its ID, as the named person. Chorus deletes the request and appends a line to the channel saying it was withdrawn, so the agent stops. A request that already ended is left as it is.")
+		Payload(func() {
+			Attribute("swarm", String, "Swarm containing the request.", func() {
+				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+			})
+			Attribute("viewer", String, "Person's handle without '@'. Accepted from a loopback peer.", func() {
+				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+				Example("you")
+			})
+			Attribute("id", String, "ID of the request to withdraw.", func() {
+				MinLength(1)
+				Example("4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77")
+			})
+			Required("swarm", "viewer", "id")
+		})
+		Error("invalid_viewer", ErrorResult, "The viewer handle is reserved or belongs to an active agent or local service.")
+		Error("request_ended", ErrorResult, "No pending request has this ID: the agent left, the request was withdrawn, another session registered the handle, or the swarm forgot it.")
+		HTTP(func() {
+			DELETE("/swarms/{swarm}/departures/{id}")
+			Header("viewer:Chorus-Viewer")
+			Response(StatusNoContent)
+			Response("invalid_viewer", StatusConflict)
+			Response("request_ended", StatusConflict)
 		})
 	})
 

@@ -115,7 +115,9 @@ func seedDemoSwarm(ctx context.Context, baseURL *url.URL, swarm string) error {
 	transport := genviewclient.NewClient(baseURL.Scheme, baseURL.Host,
 		&http.Client{Timeout: demoToolTimeout}, goahttp.RequestEncoder, goahttp.ResponseDecoder, false, nil, nil)
 	client := genview.NewClient(
-		transport.Swarms(), transport.View(), transport.PostMessage(), transport.Seen(), transport.Forget(),
+		transport.HerdrTeams(), transport.OpenAgentChooser(), transport.PrepareAgentJoin(),
+		transport.Swarms(), transport.View(), transport.PostMessage(), transport.RequestDeparture(),
+		transport.WithdrawDeparture(), transport.Seen(), transport.Forget(),
 		transport.ObserveTerminal(),
 	)
 	existing, err := client.View(ctx, &genview.ViewPayload{Swarm: swarm})
@@ -346,7 +348,9 @@ func publishDemoMessage(
 		return 0, err
 	}
 	line, _, _ := strings.Cut(ack, "\n")
-	seq, err := strconv.Atoi(strings.TrimPrefix(line, "sent "+post.target+"#"))
+	// A direct message that belongs to a channel adds " (#channel)".
+	number, _, _ := strings.Cut(strings.TrimPrefix(line, "sent "+post.target+"#"), " ")
+	seq, err := strconv.Atoi(number)
 	if err != nil {
 		return 0, fmt.Errorf("read sequence for demo post to %s: %w", post.target, err)
 	}

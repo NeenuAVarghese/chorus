@@ -25,6 +25,7 @@ import (
 	genmcpchorus "github.com/goadesign/chorus/gen/mcp_chorus"
 	genview "github.com/goadesign/chorus/gen/view"
 	genwatch "github.com/goadesign/chorus/gen/watch"
+	"github.com/goadesign/chorus/internal/watchhint"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -54,6 +55,8 @@ type (
 		terminalBindings *hcdriver.Bindings
 		// terminalObservation opens a dedicated connection for each browser pane.
 		terminalObservation func(context.Context) (io.ReadWriteCloser, error)
+		// agentLauncher opens an explicit local chooser for a verified channel team.
+		agentLauncher AgentLauncher
 		// mu guards swarms and closed.
 		mu sync.Mutex
 		// swarms holds active per-swarm replicated map handles keyed by swarm name.
@@ -91,6 +94,9 @@ var (
 	// errPinRequiresChannel is returned when a caller sets pin=true on a direct
 	// message target ("@agent") instead of a channel ("#channel").
 	errPinRequiresChannel = errors.New("invalid arguments: pin is only valid for #channel targets")
+	// errChannelRequiresDirectMessage refuses channel on a channel post,
+	// which already belongs to its channel.
+	errChannelRequiresDirectMessage = errors.New("invalid arguments: channel is only valid for @agent targets")
 	// errInvalidCallerState marks caller precondition errors (unregistered agent
 	// handle, unjoined channel target, or duplicate concurrent watch) so spans
 	// are not marked with codes.Error.
@@ -214,6 +220,9 @@ func NewHTTPHandler(svc *Service, origins ...string) http.Handler {
 	viewSrv.Use(LocalOnly(origins...))
 	viewSrv.Use(uiBuildStamp)
 	viewSrv.View = localDashboardView(viewSrv.View)
+	viewSrv.HerdrTeams = localAgentLauncher(viewSrv.HerdrTeams)
+	viewSrv.OpenAgentChooser = localAgentLauncher(viewSrv.OpenAgentChooser)
+	viewSrv.PrepareAgentJoin = localAgentLauncher(terminalRequest(viewSrv.PrepareAgentJoin))
 	viewSrv.PostMessage = localDashboardPeer(viewSrv.PostMessage)
 	viewSrv.Seen = localDashboardPeer(viewSrv.Seen)
 	viewSrv.Forget = localDashboardPeer(viewSrv.Forget)
@@ -311,10 +320,10 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	var out string
 	var guard commitGuard
 	subscribe := func(ctx context.Context, sw *swarmHandle, claim terminalClaim) (err error) {
-		guard = s.verifiedClaimGuard(ctx, sw, p.Agent, claim)
-		if out, err = sw.joinChannels(ctx, p.Agent, p.Channels, topic, p.Tail); err != nil {
+		if out, err = sw.joinChannels(ctx, p.Agent, p.Channels, topic, p.Tail, claim.initialChannel); err != nil {
 			return err
 		}
+		guard = s.verifiedClaimGuard(ctx, sw, p.Agent, claim)
 		return nil
 	}
 	sw, err := s.registerMCPAgent(ctx, p.Agent, p.Swarm, p.Model, p.Role, subscribe)
@@ -329,7 +338,7 @@ func (s *Service) Join(ctx context.Context, p *genchorus.JoinPayload) (res *genc
 	if err != nil {
 		out += "\n" + readingUnavailableLine(ctx, err)
 	}
-	return sw.withWatchHint(ctx, p.Agent, formatJoinOutput(out, backlog)), nil
+	return sw.withWatchHint(ctx, p.Agent, formatJoinOutput(out, backlog), ""), nil
 }
 
 // Leave unsubscribes the calling agent from one or more channels and removes
@@ -383,6 +392,13 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 	if p.Pin && !strings.HasPrefix(p.To, "#") {
 		return nil, errPinRequiresChannel
 	}
+	channel := ""
+	if p.Channel != nil {
+		if strings.HasPrefix(p.To, "#") {
+			return nil, errChannelRequiresDirectMessage
+		}
+		channel = *p.Channel
+	}
 
 	caller, err := s.resolveTerminalReader(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
@@ -395,17 +411,18 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 		replyTo = *p.ReplyTo
 	}
 	out, err := sw.publish(
-		ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch, caller.commit, caller.advanceOwnSend,
+		ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, channel, p.WaitSec, caller.watch, caller.commit, caller.advanceOwnSend,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return sw.withWatchHint(ctx, p.Agent, out), nil
+	return sw.withWatchHint(ctx, p.Agent, out, ""), nil
 }
 
 // Read drains unread messages across the caller's direct messages and
 // subscribed channels, optionally blocking up to WaitSec seconds when no
-// matching unread messages are immediately available.
+// matching unread messages are immediately available. The result ends with
+// one watch reminder even when no messages are unread.
 func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genchorus.TextResult, err error) {
 	ctx, span := startToolSpan(ctx, s.tracer, "read", "", p.Agent)
 	defer func() {
@@ -426,7 +443,7 @@ func (s *Service) Read(ctx context.Context, p *genchorus.ReadPayload) (res *genc
 	if err != nil {
 		return nil, err
 	}
-	return sw.withWatchHint(ctx, p.Agent, out), nil
+	return sw.withWatchHint(ctx, p.Agent, out, watchhint.KeepWatching), nil
 }
 
 // CheckDepartures runs one departure check in every swarm this server has
@@ -522,7 +539,7 @@ func (s *Service) swarm(ctx context.Context, name string) (*swarmHandle, error) 
 
 	created, err := openSwarm(
 		ctx, s.rdb, name, s.swarmTTL, s.streamMaxLen, s.onlineWindow, s.clock, s.releaseTerminal,
-		s.verifyBoundProcess,
+		s.verifyBoundProcess, s.ownerIdentity,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("open swarm %q: %w", name, err)
@@ -605,7 +622,9 @@ func (s *Service) checkAgentSwarmAvailable(
 		if err := other.state.Sync(ctx); err != nil {
 			return nil, fmt.Errorf("sync swarm %q for %q: %w", boundSwarm, agent, err)
 		}
-		if other.isRegistered(agent) {
+		raw, _ := other.state.Get(agentMapKey(agent))
+		record, _ := parseAgentRecord(raw)
+		if record.InitialChannel != nil || other.isRegistered(agent) {
 			return nil, fmt.Errorf(
 				"%w: agent %q is already registered in swarm %q; choose a distinct handle or leave %q first",
 				errHandleInUse, agent, other.name, other.name,

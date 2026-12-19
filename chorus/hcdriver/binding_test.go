@@ -2,8 +2,11 @@ package hcdriver
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,8 +19,30 @@ import (
 type bindingTerminals map[string]Terminal
 
 // stalledBindingReads simulates Herdr returning no terminal facts until the
-// context ends. A stalled read must never make it to a label write.
-type stalledBindingReads struct{ bindingTerminals }
+// context ends and counts the reads that reach it. A stalled read must never
+// make it to a label write.
+type stalledBindingReads struct {
+	bindingTerminals
+	reads *atomic.Int32
+}
+
+// heldTerminalReads reports each terminal read as it reaches Herdr and
+// answers only after the test releases it. It ignores the caller's deadline,
+// so a held read keeps its place in the label guard.
+type heldTerminalReads struct {
+	bindingTerminals
+	reached chan string
+	release chan struct{}
+}
+
+// relabeledBindingReads applies change after the first terminal list a claim
+// reads, as a competing decision would between the claim's check and its
+// label write.
+type relabeledBindingReads struct {
+	bindingTerminals
+	lists  *atomic.Int32
+	change func(bindingTerminals)
+}
 
 // unverifiedProcessIdentity models a caller that can only check PIDs.
 func unverifiedProcessIdentity(int) string { return "" }
@@ -224,30 +249,168 @@ func TestVerifyPresenceRequiresTheBoundProcess(t *testing.T) {
 }
 
 // TestTerminalBindingDeadlines verifies the operation's shorter deadline
-// bounds both waiting for Herdr and waiting for another label change.
+// bounds waiting for Herdr, for a label decision in progress, and, for a
+// cleanup that takes the decision guard first, for a check in progress.
 func TestTerminalBindingDeadlines(t *testing.T) {
 	for _, operation := range []struct {
-		name string
-		call func(*Bindings, context.Context) error
+		name      string
+		exclusive bool
+		call      func(*Bindings, context.Context) error
 	}{
-		{"bind", func(b *Bindings, ctx context.Context) error { return b.Bind(ctx, "t1", "work", "api") }},
-		{"check_leave", func(b *Bindings, ctx context.Context) error { return b.CheckLeave(ctx, "t1", "work", "api") }},
-		{"release", func(b *Bindings, ctx context.Context) error { return b.Release(ctx, "work", "api") }},
+		{"bind", false, func(b *Bindings, ctx context.Context) error { return b.Bind(ctx, "t1", "work", "api") }},
+		{"check_leave", false, func(b *Bindings, ctx context.Context) error { return b.CheckLeave(ctx, "t1", "work", "api") }},
+		{"release", true, func(b *Bindings, ctx context.Context) error { return b.Release(ctx, "work", "api") }},
+		{"owner_identity", false, func(b *Bindings, ctx context.Context) error {
+			_, _, err := b.OwnerIdentity(ctx, "t1", "work", "api")
+			return err
+		}},
+		{"verify_presence", false, func(b *Bindings, ctx context.Context) error {
+			_, err := b.VerifyPresence(ctx, "work", "api", Terminal{Address: "t1"})
+			return err
+		}},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
-			for _, stall := range []string{"herdr", "guard"} {
+			stalls := []string{"herdr", "decision"}
+			if operation.exclusive {
+				stalls = append(stalls, "check")
+			}
+			for _, stall := range stalls {
 				t.Run(stall, func(t *testing.T) {
-					bind := NewBindings(stalledBindingReads{}, "zsh", func(int) bool { return true }, unverifiedProcessIdentity)
+					herdr := stalledBindingReads{reads: new(atomic.Int32)}
+					bind := NewBindings(herdr, "zsh", func(int) bool { return true }, unverifiedProcessIdentity)
 					bind.changeTimeout = 10 * time.Millisecond
-					if stall == "guard" {
-						bind.changing <- struct{}{}
+					begin := map[string]func(context.Context) (func(), error){
+						"decision": bind.beginChange,
+						"check":    bind.beginCheck,
+					}[stall]
+					if begin != nil {
+						release, err := begin(t.Context())
+						require.NoError(t, err)
+						defer release()
 					}
 					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 					defer cancel()
 					assert.ErrorIs(t, operation.call(bind, ctx), context.DeadlineExceeded)
 					assert.NoError(t, ctx.Err(), "the operation must stop before the caller's deadline")
+					if begin != nil {
+						assert.Zero(t, herdr.reads.Load(), "the operation must not reach Herdr while the guard excludes it")
+					}
 				})
 			}
+		})
+	}
+}
+
+// TestTerminalChecksRunTogether verifies that a check of one terminal, or the
+// claim of a terminal that already holds its labels, does not wait for Herdr
+// to answer a check of another terminal.
+func TestTerminalChecksRunTogether(t *testing.T) {
+	for _, second := range []struct {
+		name string
+		call func(*Bindings, Terminal) (bool, error)
+	}{
+		{"verify_presence", func(b *Bindings, term Terminal) (bool, error) {
+			return b.VerifyPresence(t.Context(), "work", "db", term)
+		}},
+		{"claim_call", func(b *Bindings, term Terminal) (bool, error) {
+			_, labeled, err := b.ClaimCall(t.Context(), term.Address, "work", "db")
+			return labeled, err
+		}},
+	} {
+		t.Run(second.name, func(t *testing.T) {
+			terminals := bindingTerminals{}
+			for i, handle := range []string{"api", "db"} {
+				address, pid := fmt.Sprintf("t%d", i+1), 11*(i+1)
+				term := runningBindingTerminal(address, pid, "agent")
+				term.Labels = map[string]string{
+					swarmLabel:           "work",
+					handleLabel:          handle,
+					boundLabel:           strconv.Itoa(pid),
+					processIdentityLabel: fmt.Sprintf("%d:start", pid),
+				}
+				terminals[address] = term
+			}
+			reads := heldTerminalReads{bindingTerminals: terminals, reached: make(chan string), release: make(chan struct{})}
+			bind := NewBindings(reads, "zsh", func(int) bool { return true }, func(int) string { return "start" })
+
+			first := make(chan error, 1)
+			go func() {
+				owner, matched, err := bind.OwnerIdentity(t.Context(), "t1", "work", "api")
+				assert.Equal(t, "11:start", owner)
+				assert.True(t, matched)
+				first <- err
+			}()
+			require.Equal(t, "t1", <-reads.reached)
+			done := make(chan error, 1)
+			go func() {
+				ok, err := second.call(bind, terminals["t2"])
+				assert.True(t, ok)
+				done <- err
+			}()
+			select {
+			case address := <-reads.reached:
+				assert.Equal(t, "t2", address)
+				close(reads.release)
+				assert.NoError(t, <-done)
+			case err := <-done:
+				close(reads.release)
+				assert.Fail(t, "the second call waited for the first check instead of reaching Herdr", "error: %v", err)
+			}
+			assert.NoError(t, <-first)
+			assert.Equal(t, "22", terminals["t2"].Labels[boundLabel], "a terminal that holds its labels keeps them")
+		})
+	}
+}
+
+// TestClaimWritesWaitForChecks verifies that a claim that must write labels
+// waits for checks in progress and writes nothing when its deadline passes.
+func TestClaimWritesWaitForChecks(t *testing.T) {
+	terminals := bindingTerminals{"t1": runningBindingTerminal("t1", 11, "agent")}
+	bind := NewBindings(terminals, "zsh", func(int) bool { return true }, unverifiedProcessIdentity)
+	bind.changeTimeout = 10 * time.Millisecond
+	release, err := bind.beginCheck(t.Context())
+	require.NoError(t, err)
+	assert.ErrorIs(t, bind.Bind(t.Context(), "t1", "work", "api"), context.DeadlineExceeded)
+	assert.Empty(t, terminals["t1"].Labels, "no label may be written while a check holds the guard")
+	release()
+	require.NoError(t, bind.Bind(t.Context(), "t1", "work", "api"))
+	assert.Equal(t, "11", terminals["t1"].Labels[boundLabel])
+}
+
+// TestClaimDecidesAgainBeforeWriting verifies that a claim writes labels
+// only from what it reads under the decision guard, not from what it saw
+// beside other checks before a competing decision changed the terminals.
+func TestClaimDecidesAgainBeforeWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		change  func(bindingTerminals)
+		refusal error
+		bound   string
+	}{
+		{"another terminal took the handle", func(f bindingTerminals) {
+			peer := f["t2"]
+			peer.Labels = map[string]string{swarmLabel: "work", handleLabel: "api", boundLabel: "22"}
+			f["t2"] = peer
+		}, ErrHandleBound, ""},
+		{"the program restarted", func(f bindingTerminals) {
+			f["t1"] = runningBindingTerminal("t1", 12, "agent")
+		}, nil, "12"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			terminals := bindingTerminals{
+				"t1": runningBindingTerminal("t1", 11, "agent"),
+				"t2": runningBindingTerminal("t2", 22, "agent"),
+			}
+			reads := relabeledBindingReads{bindingTerminals: terminals, lists: new(atomic.Int32), change: tc.change}
+			bind := NewBindings(reads, "zsh", func(int) bool { return true }, unverifiedProcessIdentity)
+			err := bind.Bind(t.Context(), "t1", "work", "api")
+			assert.Equal(t, int32(2), reads.lists.Load(), "the claim must list the terminals again before writing")
+			if tc.refusal != nil {
+				assert.ErrorIs(t, err, tc.refusal)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, tc.bound, terminals["t1"].Labels[boundLabel])
 		})
 	}
 }
@@ -292,13 +455,31 @@ func (f bindingTerminals) SetLabels(_ context.Context, address string, labels ma
 }
 
 // Terminal never answers before the label operation's deadline.
-func (stalledBindingReads) Terminal(ctx context.Context, _ string) (Terminal, bool, error) {
+func (f stalledBindingReads) Terminal(ctx context.Context, _ string) (Terminal, bool, error) {
+	f.reads.Add(1)
 	<-ctx.Done()
 	return Terminal{}, false, ctx.Err()
 }
 
 // Terminals never answers before the label operation's deadline.
-func (stalledBindingReads) Terminals(ctx context.Context, _ bool) ([]Terminal, error) {
+func (f stalledBindingReads) Terminals(ctx context.Context, _ bool) ([]Terminal, error) {
+	f.reads.Add(1)
 	<-ctx.Done()
 	return nil, ctx.Err()
+}
+
+// Terminal reports the read and answers once the test releases it.
+func (f heldTerminalReads) Terminal(ctx context.Context, address string) (Terminal, bool, error) {
+	f.reached <- address
+	<-f.release
+	return f.bindingTerminals.Terminal(ctx, address)
+}
+
+// Terminals returns the fixture, then applies the change once.
+func (f relabeledBindingReads) Terminals(ctx context.Context, includeFinished bool) ([]Terminal, error) {
+	terminals, err := f.bindingTerminals.Terminals(ctx, includeFinished)
+	if f.lists.Add(1) == 1 {
+		f.change(f.bindingTerminals)
+	}
+	return terminals, err
 }

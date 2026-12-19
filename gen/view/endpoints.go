@@ -15,12 +15,17 @@ import (
 
 // Endpoints wraps the "view" service endpoints.
 type Endpoints struct {
-	Swarms          goa.Endpoint
-	View            goa.Endpoint
-	PostMessage     goa.Endpoint
-	Seen            goa.Endpoint
-	Forget          goa.Endpoint
-	ObserveTerminal goa.Endpoint
+	HerdrTeams        goa.Endpoint
+	OpenAgentChooser  goa.Endpoint
+	PrepareAgentJoin  goa.Endpoint
+	Swarms            goa.Endpoint
+	View              goa.Endpoint
+	PostMessage       goa.Endpoint
+	RequestDeparture  goa.Endpoint
+	WithdrawDeparture goa.Endpoint
+	Seen              goa.Endpoint
+	Forget            goa.Endpoint
+	ObserveTerminal   goa.Endpoint
 }
 
 // ObserveTerminalEndpointInput holds both the payload and the server stream of
@@ -36,23 +41,60 @@ type ObserveTerminalEndpointInput struct {
 // NewEndpoints wraps the methods of the "view" service with endpoints.
 func NewEndpoints(s Service) *Endpoints {
 	return &Endpoints{
-		Swarms:          NewSwarmsEndpoint(s),
-		View:            NewViewEndpoint(s),
-		PostMessage:     NewPostMessageEndpoint(s),
-		Seen:            NewSeenEndpoint(s),
-		Forget:          NewForgetEndpoint(s),
-		ObserveTerminal: NewObserveTerminalEndpoint(s),
+		HerdrTeams:        NewHerdrTeamsEndpoint(s),
+		OpenAgentChooser:  NewOpenAgentChooserEndpoint(s),
+		PrepareAgentJoin:  NewPrepareAgentJoinEndpoint(s),
+		Swarms:            NewSwarmsEndpoint(s),
+		View:              NewViewEndpoint(s),
+		PostMessage:       NewPostMessageEndpoint(s),
+		RequestDeparture:  NewRequestDepartureEndpoint(s),
+		WithdrawDeparture: NewWithdrawDepartureEndpoint(s),
+		Seen:              NewSeenEndpoint(s),
+		Forget:            NewForgetEndpoint(s),
+		ObserveTerminal:   NewObserveTerminalEndpoint(s),
 	}
 }
 
 // Use applies the given middleware to all the "view" service endpoints.
 func (e *Endpoints) Use(m func(goa.Endpoint) goa.Endpoint) {
+	e.HerdrTeams = m(e.HerdrTeams)
+	e.OpenAgentChooser = m(e.OpenAgentChooser)
+	e.PrepareAgentJoin = m(e.PrepareAgentJoin)
 	e.Swarms = m(e.Swarms)
 	e.View = m(e.View)
 	e.PostMessage = m(e.PostMessage)
+	e.RequestDeparture = m(e.RequestDeparture)
+	e.WithdrawDeparture = m(e.WithdrawDeparture)
 	e.Seen = m(e.Seen)
 	e.Forget = m(e.Forget)
 	e.ObserveTerminal = m(e.ObserveTerminal)
+}
+
+// NewHerdrTeamsEndpoint returns an endpoint function that calls the method
+// "herdr_teams" of service "view".
+func NewHerdrTeamsEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*HerdrTeamsPayload)
+		return s.HerdrTeams(ctx, p)
+	}
+}
+
+// NewOpenAgentChooserEndpoint returns an endpoint function that calls the
+// method "open_agent_chooser" of service "view".
+func NewOpenAgentChooserEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*OpenAgentChooserPayload)
+		return nil, s.OpenAgentChooser(ctx, p)
+	}
+}
+
+// NewPrepareAgentJoinEndpoint returns an endpoint function that calls the
+// method "prepare_agent_join" of service "view".
+func NewPrepareAgentJoinEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*PrepareAgentJoinPayload)
+		return nil, s.PrepareAgentJoin(ctx, p)
+	}
 }
 
 // NewSwarmsEndpoint returns an endpoint function that calls the method
@@ -78,6 +120,24 @@ func NewPostMessageEndpoint(s Service) goa.Endpoint {
 	return func(ctx context.Context, req any) (any, error) {
 		p := req.(*PostMessagePayload)
 		return s.PostMessage(ctx, p)
+	}
+}
+
+// NewRequestDepartureEndpoint returns an endpoint function that calls the
+// method "request_departure" of service "view".
+func NewRequestDepartureEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*RequestDeparturePayload)
+		return s.RequestDeparture(ctx, p)
+	}
+}
+
+// NewWithdrawDepartureEndpoint returns an endpoint function that calls the
+// method "withdraw_departure" of service "view".
+func NewWithdrawDepartureEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*WithdrawDeparturePayload)
+		return nil, s.WithdrawDeparture(ctx, p)
 	}
 }
 

@@ -17,6 +17,18 @@ import (
 
 // Client lists the view service endpoint HTTP clients.
 type Client struct {
+	// HerdrTeams Doer is the HTTP client used to make requests to the herdr_teams
+	// endpoint.
+	HerdrTeamsDoer goahttp.Doer
+
+	// OpenAgentChooser Doer is the HTTP client used to make requests to the
+	// open_agent_chooser endpoint.
+	OpenAgentChooserDoer goahttp.Doer
+
+	// PrepareAgentJoin Doer is the HTTP client used to make requests to the
+	// prepare_agent_join endpoint.
+	PrepareAgentJoinDoer goahttp.Doer
+
 	// Swarms Doer is the HTTP client used to make requests to the swarms endpoint.
 	SwarmsDoer goahttp.Doer
 
@@ -26,6 +38,14 @@ type Client struct {
 	// PostMessage Doer is the HTTP client used to make requests to the
 	// post_message endpoint.
 	PostMessageDoer goahttp.Doer
+
+	// RequestDeparture Doer is the HTTP client used to make requests to the
+	// request_departure endpoint.
+	RequestDepartureDoer goahttp.Doer
+
+	// WithdrawDeparture Doer is the HTTP client used to make requests to the
+	// withdraw_departure endpoint.
+	WithdrawDepartureDoer goahttp.Doer
 
 	// Seen Doer is the HTTP client used to make requests to the seen endpoint.
 	SeenDoer goahttp.Doer
@@ -71,19 +91,96 @@ func NewClient(
 		cfn = &ConnConfigurer{}
 	}
 	return &Client{
-		SwarmsDoer:          doer,
-		ViewDoer:            doer,
-		PostMessageDoer:     doer,
-		SeenDoer:            doer,
-		ForgetDoer:          doer,
-		ObserveTerminalDoer: doer,
-		RestoreResponseBody: restoreBody,
-		scheme:              scheme,
-		host:                host,
-		decoder:             dec,
-		encoder:             enc,
-		dialer:              dialer,
-		configurer:          cfn,
+		HerdrTeamsDoer:        doer,
+		OpenAgentChooserDoer:  doer,
+		PrepareAgentJoinDoer:  doer,
+		SwarmsDoer:            doer,
+		ViewDoer:              doer,
+		PostMessageDoer:       doer,
+		RequestDepartureDoer:  doer,
+		WithdrawDepartureDoer: doer,
+		SeenDoer:              doer,
+		ForgetDoer:            doer,
+		ObserveTerminalDoer:   doer,
+		RestoreResponseBody:   restoreBody,
+		scheme:                scheme,
+		host:                  host,
+		decoder:               dec,
+		encoder:               enc,
+		dialer:                dialer,
+		configurer:            cfn,
+	}
+}
+
+// HerdrTeams returns an endpoint that makes HTTP requests to the view service
+// herdr_teams server.
+func (c *Client) HerdrTeams() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeHerdrTeamsRequest(c.encoder)
+		decodeResponse = DecodeHerdrTeamsResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildHerdrTeamsRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.HerdrTeamsDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("view", "herdr_teams", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// OpenAgentChooser returns an endpoint that makes HTTP requests to the view
+// service open_agent_chooser server.
+func (c *Client) OpenAgentChooser() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeOpenAgentChooserRequest(c.encoder)
+		decodeResponse = DecodeOpenAgentChooserResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildOpenAgentChooserRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.OpenAgentChooserDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("view", "open_agent_chooser", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// PrepareAgentJoin returns an endpoint that makes HTTP requests to the view
+// service prepare_agent_join server.
+func (c *Client) PrepareAgentJoin() goa.Endpoint {
+	var (
+		encodeRequest  = EncodePrepareAgentJoinRequest(c.encoder)
+		decodeResponse = DecodePrepareAgentJoinResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildPrepareAgentJoinRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.PrepareAgentJoinDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("view", "prepare_agent_join", err)
+		}
+		return decodeResponse(resp)
 	}
 }
 
@@ -149,6 +246,54 @@ func (c *Client) PostMessage() goa.Endpoint {
 		resp, err := c.PostMessageDoer.Do(req)
 		if err != nil {
 			return nil, goahttp.ErrRequestError("view", "post_message", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// RequestDeparture returns an endpoint that makes HTTP requests to the view
+// service request_departure server.
+func (c *Client) RequestDeparture() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeRequestDepartureRequest(c.encoder)
+		decodeResponse = DecodeRequestDepartureResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildRequestDepartureRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.RequestDepartureDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("view", "request_departure", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// WithdrawDeparture returns an endpoint that makes HTTP requests to the view
+// service withdraw_departure server.
+func (c *Client) WithdrawDeparture() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeWithdrawDepartureRequest(c.encoder)
+		decodeResponse = DecodeWithdrawDepartureResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildWithdrawDepartureRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.WithdrawDepartureDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("view", "withdraw_departure", err)
 		}
 		return decodeResponse(resp)
 	}

@@ -58,6 +58,15 @@ type (
 		// departure line or to a message that was already trimmed, and on
 		// replies published before this field was recorded.
 		ReplyToSender string `json:"reply_to_sender,omitempty"`
+		// Reply keeps the verified original for the recipient of a dashboard
+		// reply, including after the original is trimmed from its stream.
+		Reply *messageReply `json:"reply,omitempty"`
+		// Standalone records a deliberate dashboard post without a reply.
+		Standalone bool `json:"standalone,omitempty"`
+		// Channel is, on a direct message, the channel whose view also shows
+		// it. Nil on channel posts and on a direct message that belongs to no
+		// channel, including every one stored before Chorus recorded this.
+		Channel *channelAssociation `json:"channel,omitempty"`
 		// Gone is goneExpired or goneLeft on a departure line: the message
 		// Chorus itself appends to a channel when Sender became unreachable
 		// while staying subscribed, or left the channel. The line records
@@ -69,6 +78,45 @@ type (
 		// LastSeenUnix is, on a departure line, the Unix time in seconds of
 		// the departed handle's last call. Readers render it as an age.
 		LastSeenUnix int64 `json:"last_seen_unix,omitempty"`
+		// Departure is set only on a line about a person's request that an
+		// agent leave the channel (see departure_request.go): the request,
+		// its withdrawal, its end, or the agent's leave that completed it.
+		// Such a line never answers a question.
+		Departure *departureLine `json:"departure,omitempty"`
+	}
+
+	// messagePosition identifies an entry in the selected stream generation.
+	messagePosition struct {
+		// Generation distinguishes a stream from any later stream at its address.
+		Generation string `json:"generation"`
+		// Anchor identifies one of that stream's entries.
+		Anchor string `json:"anchor"`
+	}
+
+	// channelAssociation names the channel a direct message belongs to as it
+	// existed when the message was stored. Generation is that channel
+	// stream's Pulse generation: removing the channel destroys the stream,
+	// and a channel created again under the same name gets a new generation,
+	// so the message never appears in the new channel.
+	channelAssociation struct {
+		// Name is the channel, including '#'.
+		Name string `json:"name"`
+		// Generation is the channel stream's generation when the message was
+		// stored.
+		Generation string `json:"generation"`
+	}
+
+	// messageReply carries only the verified identity and words of the
+	// original. The answer's destination and sender identify its source.
+	messageReply struct {
+		// Position identifies the original entry for the dashboard.
+		Position messagePosition `json:"position"`
+		// Seq is its display number in the original stream.
+		Seq int `json:"seq"`
+		// Sender authored the original and is the only agent shown its quote.
+		Sender string `json:"sender"`
+		// Text holds the original words exactly as published.
+		Text string `json:"text"`
 	}
 
 	// agentRecord is the presence record stored under "agent:<handle>" in a
@@ -85,6 +133,9 @@ type (
 		// Origin distinguishes registrations written by older servers from
 		// an ordinary caller or a particular local Codex thread.
 		Origin *registrationOrigin `json:"origin,omitempty"`
+		// InitialChannel holds the exact channel a person chose until Join
+		// saves the new terminal's first subscription.
+		InitialChannel *ChannelLifetime `json:"initial_channel,omitempty"`
 		// Gone is empty while the handle is reachable. The departure check
 		// sets it to goneExpired once it has found the handle unreachable
 		// and told its channels, and leave sets it to goneLeft when the
@@ -108,6 +159,15 @@ type (
 		Untold bool `json:"untold,omitempty"`
 	}
 
+	// ChannelLifetime identifies one channel using its Pulse stream generation.
+	// A new channel of the same name has a different generation.
+	ChannelLifetime struct {
+		// Name is the channel's name within its swarm.
+		Name string `json:"name"`
+		// Generation identifies the current Pulse stream lifetime for Name.
+		Generation string `json:"generation"`
+	}
+
 	// leaveRecord is the value stored under leavingMapKey while a member's
 	// leave of one channel is in progress.
 	leaveRecord struct {
@@ -121,6 +181,10 @@ type (
 		// one; the record then only waits for the member's own departure to
 		// be finished.
 		ChannelRemoved bool `json:"channel_removed,omitempty"`
+		// RequestID is the pending departure request this leave completes, if
+		// any. Its departure line names the request, and a channel that the
+		// leave would empty keeps its messages and only loses its pin.
+		RequestID string `json:"request_id,omitempty"`
 	}
 
 	// storedMessage is one retained message of a channel or inbox stream
@@ -129,6 +193,8 @@ type (
 		messageEvent
 		// entryID distinguishes messages even when a swarm expires and reuses a sequence number.
 		entryID string
+		// generation identifies the stream that supplied entryID.
+		generation string
 		// sentAtMs is when the message was stored, in Unix milliseconds.
 		sentAtMs int64
 	}
@@ -370,6 +436,7 @@ func formatChannelMembers(
 //   - Channel reply:   "#arch#16↩#15 @api: regenerating models"
 //   - Direct message:  "@lead->me#3: check the auth test"
 //   - Direct reply:    "@lead->me#3↩#2: sounds good"
+//   - In a channel:    "@lead->me#4 (#arch): the auth test passes"
 //   - Unreachable:     "#arch#17 ! api became unreachable"
 //   - Leave:           "#arch#18 ! db left #arch"
 //
@@ -378,14 +445,21 @@ func formatChannelMembers(
 // member said. Each records an event in the channel's history; who and the
 // send result report a member's current state. An unreachable line is worded
 // from its handle, so a line stored by an older server, whose text says "api
-// expired", reads the same way.
-func formatMessageLine(now time.Time, target string, msg messageEvent) string {
+// expired", reads the same way. channel is the channel a direct message
+// still belongs to (see currentChannels), or "" for none.
+func formatMessageLine(target, reader, channel string, msg messageEvent) string {
 	var b strings.Builder
 	if msg.Gone != "" {
 		if msg.Gone == goneExpired {
 			fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, formatDepartureText(msg.Sender, msg.Gone, target))
 			return b.String()
 		}
+		fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, msg.Text)
+		return b.String()
+	}
+	// Chorus writes the line that ends a departure request; its sender only
+	// names the agent the request was for.
+	if msg.Departure != nil && msg.Departure.State == departureDropped {
 		fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, msg.Text)
 		return b.String()
 	}
@@ -403,7 +477,7 @@ func formatMessageLine(now time.Time, target string, msg messageEvent) string {
 			b.WriteString(" (human)")
 		}
 		b.WriteString(": ")
-		b.WriteString(msg.Text)
+		writeReplyBody(&b, target, reader, msg)
 		return b.String()
 	}
 	b.WriteByte('@')
@@ -417,9 +491,34 @@ func formatMessageLine(now time.Time, target string, msg messageEvent) string {
 		b.WriteString("↩#")
 		b.WriteString(strconv.Itoa(msg.ReplyTo))
 	}
+	if channel != "" {
+		b.WriteString(" (")
+		b.WriteString(channel)
+		b.WriteByte(')')
+	}
 	b.WriteString(": ")
-	b.WriteString(msg.Text)
+	writeReplyBody(&b, target, reader, msg)
 	return b.String()
+}
+
+// writeReplyBody quotes the verified original only for its exact author. The
+// escaped quote cannot add delivery lines, trigger mentions or join the answer.
+func writeReplyBody(b *strings.Builder, target, reader string, msg messageEvent) {
+	if reply := msg.Reply; reply.complete() && reply.Sender == reader {
+		source := target
+		if strings.HasPrefix(target, "@") {
+			source = "@" + msg.Sender
+		}
+		fmt.Fprintf(b, "Original message %s#%d from @%s (quoted): %s\n  Answer: ",
+			source, reply.Seq, reply.Sender, strconv.Quote(reply.Text))
+	}
+	b.WriteString(msg.Text)
+}
+
+// complete reports whether a stored reply contains its verified original.
+func (r *messageReply) complete() bool {
+	return r != nil && r.Seq > 0 && r.Sender != "" && r.Text != "" &&
+		r.Position.Generation != "" && r.Position.Anchor != ""
 }
 
 // formatDepartureText returns the plain sentence stored as the text of a
@@ -445,9 +544,14 @@ func formatDepartureText(handle, gone, channel string) string {
 //	! unknown handle: @alice (no record in this swarm)
 //	--- unread ---
 //	#arch#13 @qa: tests pass
-func formatSendOutput(target string, seq int, absent, unread []string) string {
+//
+// A direct message that belongs to a channel names it: "sent @api#4 (#arch)".
+func formatSendOutput(target string, seq int, channel *channelAssociation, absent, unread []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "sent %s#%d", target, seq)
+	if channel != nil {
+		fmt.Fprintf(&b, " (%s)", channel.Name)
+	}
 	for _, line := range absent {
 		b.WriteByte('\n')
 		b.WriteString(line)
@@ -725,6 +829,35 @@ func extractMentionedHandles(text string) []string {
 	return handles
 }
 
+// declaredLead returns the handle a pinned message's text declares as its
+// channel's lead, and whether it declares one. The text declares a lead only
+// when it starts with "Lead: @" and a valid handle that ends the text or is
+// followed by a byte that cannot continue a handle, as in "Lead: @api | Goal:
+// ...". Anything else declares none: a declaration later in the text, one in
+// Markdown emphasis, a lowercase "lead:", a name longer than a handle, or "all"
+// in any letter case, which mentions every member rather than one agent. The
+// handle keeps the text's exact spelling. Handles that differ only in letter
+// case are distinct agents, although a mention of either spelling addresses all
+// of them, so a caller uses the lead only when exactly one subscribed agent's
+// handle matches it without regard to case and is spelled exactly as declared.
+// This is the only reader of the declaration. A declaration only names a
+// handle: it never shows that the agent is present or accepted the role, and
+// never establishes who the agent is.
+func declaredLead(text string) (string, bool) {
+	rest, ok := strings.CutPrefix(text, "Lead: @")
+	if !ok || rest == "" || !isAlnumByte(rest[0]) {
+		return "", false
+	}
+	end := 1
+	for end < len(rest) && isHandleChar(rest[end]) {
+		end++
+	}
+	if end > 32 || strings.EqualFold(rest[:end], "all") {
+		return "", false
+	}
+	return rest[:end], true
+}
+
 // isAlnumByte reports whether b is an ASCII letter or digit ([a-zA-Z0-9]).
 func isAlnumByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') ||
@@ -791,18 +924,23 @@ func formatJoinOutput(channels string, backlog unreadBatch) string {
 	return strings.Join(out, "\n")
 }
 
-// withWatchHint tells a caller without an active watch how to resume listening.
-// The idle command is available only to the local thread that opted in.
-func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *genchorus.TextResult {
+// withWatchHint appends the supplied reminder when the caller has a watch.
+// If the lease is absent it gives the start command, including the idle
+// command for an opted-in local thread. A failed lease check leaves the
+// result intact and adds a warning before any reminder.
+func (s *swarmHandle) withWatchHint(
+	ctx context.Context, agent, output, reminder string,
+) *genchorus.TextResult {
 	leases, err := s.watchLeases(ctx, []string{agent})
 	if err != nil {
 		warning := watchStatusUnavailable(ctx, err)
 		if !strings.Contains(output, warning) {
 			output += "\n" + warning
 		}
-		return textResult(output)
-	}
-	if leases[agent] == 0 {
+		if reminder != "" {
+			reminder = "Check for an existing watch. " + reminder
+		}
+	} else if leases[agent] == 0 {
 		if thread := requestCodexThread(ctx); thread != "" {
 			raw, _ := s.state.Get(agentMapKey(agent))
 			record, valid := parseAgentRecord(raw)
@@ -811,7 +949,10 @@ func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *
 				return textResult(output + "\n! watch: " + watchhint.CodexIdle(agent))
 			}
 		}
-		output += "\n! watch: " + watchhint.Instruction("chorus watch "+agent)
+		reminder = watchhint.Instruction("chorus watch " + agent)
+	}
+	if reminder != "" {
+		output += "\n! watch: " + reminder
 	}
 	return textResult(output)
 }
@@ -981,7 +1122,9 @@ func storedMessages(
 		if err != nil {
 			return nil, 0, err
 		}
-		msgs = append(msgs, storedMessage{messageEvent: msg, entryID: ev.ID(), sentAtMs: sent})
+		msgs = append(msgs, storedMessage{
+			messageEvent: msg, entryID: ev.ID(), generation: ev.StreamGeneration(), sentAtMs: sent,
+		})
 	}
 	return msgs, undecoded, nil
 }
@@ -1022,7 +1165,7 @@ func channelMessages(
 		if incomplete(msgs[i]) {
 			msgs[i].ReplyToSender = senders[msgs[i].ReplyTo]
 		}
-		if msgs[i].Gone == "" {
+		if !msgs[i].writtenByChorus() {
 			senders[msgs[i].Seq] = msgs[i].Sender
 		}
 	}
@@ -1075,23 +1218,6 @@ func deltaMessages(
 	return msgs, lastSeq, false
 }
 
-// formatDeltaLines renders the messages deltaMessages selects for agent as
-// delivery lines, with the new read position and whether there are more.
-func formatDeltaLines(
-	ctx context.Context,
-	now time.Time,
-	agent, target string,
-	afterSeq, headSeq, maxMessages int,
-	events []streaming.SnapshotEvent,
-) ([]string, int, bool) {
-	msgs, lastSeq, more := deltaMessages(ctx, agent, target, afterSeq, headSeq, 0, maxMessages, events)
-	lines := make([]string, len(msgs))
-	for i, msg := range msgs {
-		lines[i] = formatMessageLine(now, target, msg)
-	}
-	return lines, lastSeq, more
-}
-
 // countAddressed returns how many of msgs address handle: every direct
 // message addresses its recipient, and a channel message addresses the
 // handles it mentions or the sender of the message it replies to.
@@ -1118,8 +1244,7 @@ func messageAddresses(msg messageEvent, target, handle string) bool {
 // does not keep an agent from joining the channel.
 func formatTailLines(
 	ctx context.Context,
-	now time.Time,
-	target string,
+	target, agent string,
 	tail int,
 	rawHead string,
 	rawPin string,
@@ -1150,7 +1275,7 @@ func formatTailLines(
 	}
 
 	if hasPin {
-		lines = append(lines, "pin "+formatMessageLine(now, target, pinMsg))
+		lines = append(lines, "pin "+formatMessageLine(target, agent, "", pinMsg))
 	}
 	if tail <= 0 || len(decoded) == 0 {
 		return lines, headSeq, undecoded
@@ -1162,14 +1287,23 @@ func formatTailLines(
 		if hasPin && msg.Seq == pinMsg.Seq {
 			continue
 		}
-		lines = append(lines, formatMessageLine(now, target, msg))
+		lines = append(lines, formatMessageLine(target, agent, "", msg))
 	}
 	return lines, headSeq, undecoded
 }
 
 // sentBy reports whether handle wrote the message. Handles are compared
-// without regard to letter case, as they are for mentions. Chorus writes a
-// departure line about its Sender, so nobody sent it.
+// without regard to letter case, as they are for mentions. A line Chorus
+// writes about its Sender was sent by nobody.
 func (m messageEvent) sentBy(handle string) bool {
-	return m.Gone == "" && strings.EqualFold(m.Sender, handle)
+	return !m.writtenByChorus() && strings.EqualFold(m.Sender, handle)
+}
+
+// writtenByChorus reports a line Chorus writes about its Sender rather than a
+// message a participant sent: a departure line, or the line that ends a
+// departure request because the handle got a new registration or was
+// forgotten. Nobody reads such a line as their own, and a reply to it
+// addresses nobody.
+func (m messageEvent) writtenByChorus() bool {
+	return m.Gone != "" || m.Departure != nil && m.Departure.State == departureDropped
 }

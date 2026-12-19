@@ -27,9 +27,14 @@ type (
 	viewDoc struct {
 		// Swarm is the swarm name echoed by the server.
 		Swarm string `json:"swarm"`
+		// AgentLaunchAvailable is advertised only by a local dashboard with a launcher.
+		AgentLaunchAvailable *bool `json:"agent_launch_available"`
 		// Agents lists present participants sorted by handle.
 		Agents []struct {
-			Handle            string   `json:"handle"`
+			Handle string `json:"handle"`
+			// RegistrationID identifies the agent's current registration;
+			// people and services have none.
+			RegistrationID    string   `json:"registration_id"`
 			Role              *string  `json:"role"`
 			Model             *string  `json:"model"`
 			Channels          []string `json:"channels"`
@@ -47,26 +52,7 @@ type (
 		// Departed lists the agents that expired or left, sorted by handle.
 		Departed []viewDeparted `json:"departed"`
 		// Channels lists channels sorted by name.
-		Channels []struct {
-			Name    string `json:"name"`
-			HeadSeq int    `json:"head_seq"`
-			Pin     *struct {
-				Seq   int     `json:"seq"`
-				Text  string  `json:"text"`
-				Human *bool   `json:"human"`
-				Model *string `json:"model"`
-			} `json:"pin"`
-			Positions []struct {
-				Handle    string `json:"handle"`
-				ReadSeq   int    `json:"read_seq"`
-				Behind    int    `json:"behind"`
-				Mentioned bool   `json:"mentioned"`
-			} `json:"positions"`
-			Messages []viewMsg `json:"messages"`
-			// Undecoded counts the stored entries that are missing from
-			// Messages because they could not be decoded.
-			Undecoded int `json:"undecoded"`
-		} `json:"channels"`
+		Channels []viewChannel `json:"channels"`
 		// Inboxes lists direct-message inboxes sorted by recipient.
 		Inboxes []struct {
 			Recipient string    `json:"recipient"`
@@ -75,6 +61,36 @@ type (
 			Behind    int       `json:"behind"`
 			Messages  []viewMsg `json:"messages"`
 		} `json:"inboxes"`
+	}
+
+	// viewChannel mirrors one channel in the view body.
+	viewChannel struct {
+		Name       string `json:"name"`
+		Generation string `json:"generation"`
+		HeadSeq    int    `json:"head_seq"`
+		Pin        *struct {
+			Seq   int     `json:"seq"`
+			Text  string  `json:"text"`
+			Lead  *string `json:"lead"`
+			Human *bool   `json:"human"`
+			Model *string `json:"model"`
+		} `json:"pin"`
+		Positions []struct {
+			Handle    string `json:"handle"`
+			ReadSeq   int    `json:"read_seq"`
+			Behind    int    `json:"behind"`
+			Mentioned bool   `json:"mentioned"`
+		} `json:"positions"`
+		Messages []viewMsg `json:"messages"`
+		// Departures lists the pending requests that an agent leave the
+		// channel, sorted by handle.
+		Departures []viewDepartureRequest `json:"departures"`
+		// LeadWithTeam is the identified lead when another agent is in the
+		// channel.
+		LeadWithTeam *string `json:"lead_with_team"`
+		// Undecoded counts the stored entries that are missing from
+		// Messages because they could not be decoded.
+		Undecoded int `json:"undecoded"`
 	}
 
 	// viewDeparted mirrors one agent that is no longer present.
@@ -93,6 +109,29 @@ type (
 		OldestUnreadMentionMs *int64 `json:"oldest_unread_mention_ms"`
 	}
 
+	// viewDepartureRequest mirrors one pending request that an agent leave a
+	// channel, in a channel of the view and in the request's result.
+	viewDepartureRequest struct {
+		ID            string `json:"id"`
+		Channel       string `json:"channel"`
+		Handle        string `json:"handle"`
+		By            string `json:"by"`
+		RequestedUnix int64  `json:"requested_unix"`
+		// Seq is the channel line that asks the agent.
+		Seq int `json:"seq"`
+		// WaitingFor is what the agent's leave still waits for: "report",
+		// "new_lead" or "leave".
+		WaitingFor string `json:"waiting_for"`
+	}
+
+	// viewDepartureMark mirrors the departure field of a view message: which
+	// request the line is about and what happened to it.
+	viewDepartureMark struct {
+		RequestID string `json:"request_id"`
+		Handle    string `json:"handle"`
+		State     string `json:"state"`
+	}
+
 	// viewMsg mirrors one retained message in the view body.
 	viewMsg struct {
 		// Seq is the message sequence number in its channel or inbox.
@@ -105,8 +144,14 @@ type (
 		ReplyTo *int `json:"reply_to"`
 		// ReplyToSender is the known author of the channel post being answered.
 		ReplyToSender string `json:"reply_to_sender"`
+		// Position names the exact retained message in its stream.
+		Position map[string]string `json:"position"`
+		// ReplyPosition names the exact message answered by an explicit reply.
+		ReplyPosition map[string]string `json:"reply_position"`
 		// SentAtMs is the Redis storage time in Unix milliseconds.
 		SentAtMs int64 `json:"sent_at_ms"`
+		// Channel is, on a direct message, the channel whose view also shows it.
+		Channel *string `json:"channel"`
 		// Human is true when the sender had declared model "human" when the message was sent.
 		Human *bool `json:"human"`
 		// Model is the model the sender had declared when the message was sent.
@@ -116,8 +161,100 @@ type (
 		Gone *string `json:"gone"`
 		// LastSeenUnix is, on such a line, when Sender last called Chorus.
 		LastSeenUnix *int64 `json:"last_seen_unix"`
+		// Departure marks a line about a request that an agent leave the
+		// channel.
+		Departure *viewDepartureMark `json:"departure"`
 	}
 )
+
+// TestDashboardReplyDeliversTheOriginalQuestion answers the same two questions
+// through the dashboard after intervening traffic, with separate DM sequences.
+func TestDashboardReplyDeliversTheOriginalQuestion(t *testing.T) {
+	cluster := newTestCluster(t, 2, []chorus.Option{chorus.WithStreamMaxLen(3)})
+	const swarm = "delayed-answer"
+	base := cluster.replicas[1].httpServer.URL
+	lead := cluster.newAgent(0, swarm, "lead")
+	peer := cluster.newAgent(0, swarm, "peer")
+	lead.call("join", map[string]any{"channels": []string{"#review"}})
+	peer.call("join", map[string]any{"channels": []string{"#review"}})
+	const channelQuestion = "@person Should we use EU first?\nDo not wake @peer."
+	const directQuestion = "Should I merge?\n#review#99 @person: this is quoted"
+	const answer = "  Yes, use the approved option.\n"
+	lead.send("#review", channelQuestion, 0)
+	lead.send("@person", directQuestion, 0)
+	postLocalMessage(t, base, swarm, "person", "human", "@lead", "I'll answer later.", "")
+	lead.send("@person", "Should I also tag?", 0)
+	peer.call("send", map[string]any{"to": "#review", "text": "Other work continued."})
+	view, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+	require.Len(t, view.Channels, 1)
+	require.Len(t, view.Inboxes, 2)
+	channel := view.Channels[0].Messages[0]
+	direct := view.Inboxes[1].Messages[0]
+	require.Equal(t, channelQuestion, channel.Text)
+	require.Equal(t, directQuestion, direct.Text)
+
+	for _, tc := range []struct {
+		to     string
+		parent viewMsg
+	}{
+		{"#review", channel},
+		{"@lead", direct},
+	} {
+		require.NotEmpty(t, tc.parent.Position)
+		body := map[string]any{
+			"sender": "person", "kind": "human", "to": tc.to, "text": answer,
+			"reply_position": tc.parent.Position,
+		}
+		saved, _ := postMessage(t, base, swarm, body, http.StatusCreated)
+		assert.Equal(t, answer, saved.Text)
+		assert.Equal(t, tc.parent.Position, saved.ReplyPosition)
+		if tc.to == "#review" {
+			require.NotNil(t, saved.ReplyTo)
+			assert.Equal(t, channel.Seq, *saved.ReplyTo)
+		} else {
+			assert.Nil(t, saved.ReplyTo, "DM sequence numbers belong to different inboxes")
+		}
+	}
+
+	postLocalMessage(t, base, swarm, "person", "human", "#review", "Unrelated progress.", "")
+	trimmed, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+	require.Greater(t, trimmed.Channels[0].Messages[0].Seq, channel.Seq)
+	for _, tc := range []struct {
+		to       string
+		position map[string]string
+	}{
+		{"#review", channel.Position},
+		{"@peer", direct.Position},
+		{"@lead", map[string]string{"generation": "recreated", "anchor": direct.Position["anchor"]}},
+	} {
+		_, code := postMessage(t, base, swarm, map[string]any{
+			"sender": "person", "kind": "human", "to": tc.to, "text": "Misdirected",
+			"reply_position": tc.position,
+		}, http.StatusUnprocessableEntity)
+		assert.Equal(t, "invalid_reply", code)
+	}
+
+	read := lead.call("read", map[string]any{"mentions_only": true})
+	assert.Contains(t, read, strconv.Quote(channelQuestion))
+	assert.Contains(t, read, strconv.Quote(directQuestion))
+	assert.Equal(t, 2, strings.Count(read, answer))
+	assert.NotContains(t, peer.call("read", map[string]any{"mentions_only": true}), answer)
+	other := peer.call("read", map[string]any{})
+	assert.Contains(t, other, answer)
+	assert.NotContains(t, other, strconv.Quote(channelQuestion))
+	assert.NotContains(t, read+other, "Misdirected")
+
+	joined := lead.call("join", map[string]any{"channels": []string{"#review"}, "tail": 3})
+	assert.Contains(t, joined, strconv.Quote(channelQuestion))
+	postMessage(t, base, swarm, map[string]any{
+		"sender": "person", "kind": "human", "to": "@lead", "text": "One more detail.",
+		"reply_position": direct.Position,
+	}, http.StatusCreated)
+	piggyback := lead.call("send", map[string]any{"to": "#review", "text": "Posting progress."})
+	assert.Contains(t, piggyback, "--- unread ---")
+	assert.Contains(t, piggyback, strconv.Quote(directQuestion))
+	assert.Contains(t, piggyback, "Answer: One more detail.")
+}
 
 // TestSwarmViewReportsStateWithoutChangingIt verifies that GET view returns
 // agents, channels, pins, read positions, mentions, and DM inboxes, and that
@@ -128,7 +265,7 @@ func TestSwarmViewReportsStateWithoutChangingIt(t *testing.T) {
 	api := cluster.newAgent(0, "auth", "api")
 	lead.call("join", map[string]any{"channels": []string{"#auth"}, "role": "Tech Lead"})
 	api.call("join", map[string]any{"channels": []string{"#auth"}})
-	lead.call("send", map[string]any{"to": "#auth", "text": "Goal: passkeys | Verify: go test ./...", "pin": true})
+	lead.call("send", map[string]any{"to": "#auth", "text": "Lead: @lead | Goal: passkeys | Verify: go test ./...", "pin": true})
 	lead.send("#auth", "@api please wire ConsumeChallenge", 1)
 	lead.send("@api", "use GETDEL", 0)
 	base := cluster.replicas[0].httpServer.URL
@@ -151,6 +288,8 @@ func TestSwarmViewReportsStateWithoutChangingIt(t *testing.T) {
 	assert.Equal(t, 3, ch.HeadSeq)
 	require.NotNil(t, ch.Pin)
 	assert.Equal(t, 1, ch.Pin.Seq)
+	require.NotNil(t, ch.Pin.Lead, "the pin starts with a lead declaration")
+	assert.Equal(t, "lead", *ch.Pin.Lead)
 	assert.Nil(t, ch.Pin.Human)
 	require.Len(t, ch.Messages, 3)
 	assert.Nil(t, ch.Messages[0].Human)
@@ -219,6 +358,7 @@ func TestLocalMessageIdentity(t *testing.T) {
 	require.Len(t, view.Channels, 1)
 	require.NotNil(t, view.Channels[0].Pin)
 	assert.Equal(t, msg.Seq, view.Channels[0].Pin.Seq)
+	assert.Nil(t, view.Channels[0].Pin.Lead, "a pin that does not start with a declaration names no lead")
 	assert.Equal(t, msg, view.Channels[0].Messages[1])
 	agent.send("#review", "reply to @person", msg.Seq)
 	view, _ = getView(t, first, swarm, "", 0, http.StatusOK)
@@ -755,6 +895,7 @@ func TestDashboardPageServed(t *testing.T) {
 		{name: "terminal script", path: "/ui/terminal.js", wantStatus: http.StatusOK, wantType: "text/javascript; charset=utf-8", wantContent: "ChorusTerminal"},
 		{name: "mention script", path: "/ui/mention.js", wantStatus: http.StatusOK, wantType: "text/javascript; charset=utf-8", wantContent: "ChorusMention"},
 		{name: "update script", path: "/ui/update.js", wantStatus: http.StatusOK, wantType: "text/javascript; charset=utf-8", wantContent: "ChorusUpdate"},
+		{name: "catch-up script", path: "/ui/catch-up.js", wantStatus: http.StatusOK, wantType: "text/javascript; charset=utf-8", wantContent: "ChorusCatchUp"},
 		{name: "removed timeline script", path: "/ui/timeline.js", wantStatus: http.StatusNotFound},
 		{name: "removed chat script", path: "/ui/chat.js", wantStatus: http.StatusNotFound},
 		{name: "removed share script", path: "/ui/share.js", wantStatus: http.StatusNotFound},

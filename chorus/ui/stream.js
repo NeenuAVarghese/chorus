@@ -16,6 +16,8 @@
   window.ChorusStream = Object.freeze({
     render,
     computeAttention,
+    questionKey,
+    positionKey,
     mentionedHandles,
     mentionsHandle,
     syncPlanToggle,
@@ -24,6 +26,9 @@
     inspectAgent,
     bindMemberPreview,
     matchesMember,
+    writtenByChorus,
+    canAnswer,
+    leaveSummary,
     closeAgentDrawer,
     unreadMentionsSummary,
     wakeProblemSummary,
@@ -924,11 +929,12 @@
 
     const scope = els.scope || deriveScope(state);
     const me = personHandle(state);
-    const unansweredKeys = els.unansweredKeys ?? computeAttention(state.view, me, state.acceptedAnswers).unansweredKeys;
+    const { unansweredKeys, waitingKeys } = els.attention
+      ?? computeAttention(state.view, me, state.acceptedAnswers, state.handledQuestions);
 
     renderStageHeader(els, state);
     renderPlanPane(els.planPaneEl, state, actions);
-    renderDiscussionMap(els.discussionMapEl, els.mapToggleBtn, state, actions, unansweredKeys, {
+    renderDiscussionMap(els.discussionMapEl, els.mapToggleBtn, state, actions, waitingKeys, {
       scope,
       revealSelection: Boolean(els.revealSelection),
       repinMapRight: Boolean(els.repinMapRight),
@@ -957,6 +963,7 @@
       byTarget,
       me,
       unansweredKeys,
+      waitingKeys,
       scrollEl,
       targetSig: nextTargetSig,
       resetToTail,
@@ -1033,12 +1040,12 @@
       return;
     }
     const existing = mapResizeState.get(els.discussionMapEl);
-    let unansweredKeys = existing?.unansweredKeys;
-    if (!unansweredKeys && !state.mapCollapsed) {
-      unansweredKeys = computeAttention(state.view, personHandle(state), state.acceptedAnswers).unansweredKeys;
+    let waitingKeys = existing?.waitingKeys;
+    if (!waitingKeys && !state.mapCollapsed) {
+      waitingKeys = computeAttention(state.view, personHandle(state), state.acceptedAnswers, state.handledQuestions).waitingKeys;
     }
     keepStreamBottom(els.streamEl, () => {
-      renderDiscussionMap(els.discussionMapEl, els.mapToggleBtn, state, actions, unansweredKeys || new Set());
+      renderDiscussionMap(els.discussionMapEl, els.mapToggleBtn, state, actions, waitingKeys || new Set());
     });
     syncAgentPopover(els.detailsEl);
   }
@@ -1194,20 +1201,18 @@
   // computeAttention finds the questions addressed to the person that are still
   // unanswered, and the newest one per conversation to choose an initial view.
   // It also supplies the tab count, the inline reply cues and the question the
-  // message box offers to answer. Each question is answered on its own: in a
-  // channel, by a later reply of the person's to it, or by a later post of
-  // theirs that mentions whoever asked; in a direct conversation, by any later
-  // message of theirs to the asker, since every such message is addressed to
-  // the asker.
-  function computeAttention(view, me, acceptedAnswers = null) {
+  // message box offers to answer. An explicit dashboard reply answers its one
+  // original. Only older posts without an exact reply or a standalone marker
+  // use a sequence, mention or send time to find the question.
+  function computeAttention(view, me, acceptedAnswers = null, deferredQuestions = new Set()) {
     const byChannel = new Map();
     const byDMPair = new Map();
-    const incoming = [];
+    const questions = [];
     const unansweredKeys = new Set();
+    const waitingKeys = new Set();
     if (!view || !me) {
-      return { unansweredTotal: 0, byChannel, byDMPair, incoming, unansweredKeys };
+      return { byChannel, byDMPair, questions, unansweredKeys, waitingKeys };
     }
-    let unansweredTotal = 0;
     // Handles that differ only by case belong to different people and agents,
     // so the person's own messages and inbox match their exact handle.
     const isMine = (m) => m.sender === me;
@@ -1216,9 +1221,15 @@
       // The person's own posts in this channel answer the questions they reply
       // to and every earlier question from each handle they mention.
       const repliedSeqs = new Set();
+      const repliedPositions = new Set();
       const lastMentionSeq = new Map();
       for (const m of ch.messages || []) {
-        if (m.sender !== me) continue;
+        if (m.sender !== me || !canAnswer(m) || m.standalone) continue;
+        if (m.reply_position) {
+          const position = positionKey(m.reply_position);
+          if (position) repliedPositions.add(position);
+          continue;
+        }
         // A reply names an earlier message. One that names a number no
         // message had yet answers nothing: the message stored later under
         // that number is not what it replied to.
@@ -1229,6 +1240,11 @@
       }
       for (const a of acceptedAnswers || []) {
         if (a.target !== ch.name || a.sender !== me) continue;
+        if (a.replyPosition) {
+          const position = positionKey(a.replyPosition);
+          if (position) repliedPositions.add(position);
+          continue;
+        }
         if (a.replyTo && a.replyTo < a.seq) repliedSeqs.add(a.replyTo);
         for (const handle of a.mentions || []) {
           lastMentionSeq.set(handle, Math.max(lastMentionSeq.get(handle) || 0, a.seq));
@@ -1236,20 +1252,17 @@
       }
       let newestUnansweredMs;
       for (const m of ch.messages || []) {
-        // A departure line (m.gone) is addressed to nobody.
-        if (m.sender === me || m.gone) continue;
+        // A line Chorus wrote is addressed to nobody.
+        if (m.sender === me || writtenByChorus(m)) continue;
         if (ch.pin && ch.pin.seq === m.seq) continue;
         // A reply addresses the exact author, even after the parent post is trimmed.
         const addressed = m.reply_to
           ? m.reply_to_sender === me
           : ALL_MENTION.test(m.text) || mentionsHandle(m, me);
         if (!addressed) continue;
-        const key = `${ch.name}:${m.seq}`;
-        incoming.push({ target: ch.name, message: m });
-        const answered = repliedSeqs.has(m.seq) || (lastMentionSeq.get(m.sender.toLowerCase()) || 0) > m.seq;
-        if (!answered && messageAsksForReply(m.text)) {
-          unansweredKeys.add(key);
-          unansweredTotal++;
+        const answered = repliedPositions.has(positionKey(m.position)) || repliedSeqs.has(m.seq) ||
+          (lastMentionSeq.get(m.sender.toLowerCase()) || 0) > m.seq;
+        if (!answered && messageAsksForReply(m.text) && addQuestion(ch.name, m)) {
           newestUnansweredMs = Math.max(newestUnansweredMs ?? 0, m.sent_at_ms);
         }
       }
@@ -1261,15 +1274,24 @@
     // Handles that differ only by case are different agents, so a direct
     // message answers only the exact handle it went to.
     const lastMineDMByPeer = new Map();
+    const repliedDMPositions = new Set();
     for (const ib of view.inboxes || []) {
       for (const m of ib.messages || []) {
-        if (isMine(m)) {
+        if (!isMine(m) || m.gone || m.standalone) continue;
+        if (m.reply_position) {
+          const position = positionKey(m.reply_position, ib.recipient);
+          if (position) repliedDMPositions.add(position);
+        } else {
           lastMineDMByPeer.set(ib.recipient, Math.max(lastMineDMByPeer.get(ib.recipient) || 0, m.sent_at_ms));
         }
       }
     }
     for (const a of acceptedAnswers || []) {
-      if (a.peer && a.sender === me) {
+      if (!a.peer || a.sender !== me) continue;
+      if (a.replyPosition) {
+        const position = positionKey(a.replyPosition, a.peer);
+        if (position) repliedDMPositions.add(position);
+      } else {
         lastMineDMByPeer.set(a.peer, Math.max(lastMineDMByPeer.get(a.peer) || 0, a.sentAtMs));
       }
     }
@@ -1277,12 +1299,9 @@
       if (ib.recipient !== me) continue;
       for (const m of ib.messages || []) {
         if (isMine(m)) continue;
-        const key = `@${ib.recipient}:${m.seq}`;
-        incoming.push({ target: `@${ib.recipient}`, message: m });
         const repliedAt = lastMineDMByPeer.get(m.sender) || 0;
-        if (m.sent_at_ms > repliedAt && messageAsksForReply(m.text)) {
-          unansweredKeys.add(key);
-          unansweredTotal++;
+        const answered = repliedDMPositions.has(positionKey(m.position, m.sender)) || m.sent_at_ms <= repliedAt;
+        if (!answered && messageAsksForReply(m.text) && addQuestion(`@${ib.recipient}`, m)) {
           const [a, b] = m.sender <= ib.recipient ? [m.sender, ib.recipient] : [ib.recipient, m.sender];
           const pairKey = `${a}↔${b}`;
           const entry = byDMPair.get(pairKey) || { newestMs: 0, a, b };
@@ -1292,8 +1311,32 @@
       }
     }
 
-    incoming.sort((a, b) => a.message.sent_at_ms - b.message.sent_at_ms || a.message.seq - b.message.seq);
-    return { unansweredTotal, byChannel, byDMPair, incoming, unansweredKeys };
+    questions.sort((a, b) => a.message.sent_at_ms - b.message.sent_at_ms || a.message.seq - b.message.seq);
+    return { byChannel, byDMPair, questions, unansweredKeys, waitingKeys };
+
+    // Keep deferred questions available for replies while limiting alerts to waiting questions.
+    function addQuestion(target, message) {
+      const entry = { target, message };
+      const deferred = deferredQuestions.has(questionKey(entry));
+      const key = coordinate(entry);
+      questions.push({ ...entry, deferred });
+      unansweredKeys.add(key);
+      if (!deferred) waitingKeys.add(key);
+      return !deferred;
+    }
+  }
+
+  // positionKey compares entries within one channel or exact DM peer.
+  function positionKey(position, peer = "") {
+    return position?.generation && position?.anchor
+      ? JSON.stringify([peer, position.generation, position.anchor])
+      : "";
+  }
+
+  // questionKey includes the storage time so a recreated conversation can reuse
+  // a message number without inheriting the previous question's deferral.
+  function questionKey({ target, message }) {
+    return `${target}:${message.seq}:${message.sent_at_ms}`;
   }
 
   // conversationForEntry maps a retained { target, message } entry to its
@@ -1313,12 +1356,27 @@
   function sourceBadgeInfo(entry, me) {
     const target = conversationForEntry(entry);
     if (target.kind === "channel") {
-      return { target, label: target.name, navKey: `channel:${target.name}` };
+      return { target, label: target.name, name: target.name, title: `Open ${target.name}`, navKey: `channel:${target.name}` };
     }
     const peer = window.ChorusUI?.dmPeer ? window.ChorusUI.dmPeer(target, me) : (target.a === me ? target.b : target.b === me ? target.a : "");
+    const label = peer ? `DM · @${peer}` : `DM · @${target.a} ↔ @${target.b}`;
+    return { target, label, name: label, title: `Open ${label}`, navKey: `dm:${target.pairKey}` };
+  }
+
+  // directBadgeInfo labels a direct message shown in a channel by its
+  // recipient, as "DM to @nora" or "DM to you", since the row already shows
+  // the sender. Its accessible name starts with those words and names both
+  // handles, and the badge opens that direct message.
+  function directBadgeInfo(entry, me) {
+    const target = conversationForEntry(entry);
+    const sender = `@${entry.message.sender}`;
+    const recipient = entry.target;
+    const label = recipient === `@${me}` ? "DM to you" : `DM to ${recipient}`;
     return {
       target,
-      label: peer ? `DM · @${peer}` : `DM · @${target.a} ↔ @${target.b}`,
+      label,
+      name: recipient === `@${me}` ? `${label} (${recipient}) from ${sender}` : `${label} from ${sender}`,
+      title: `Open the direct message from ${sender} to ${recipient}`,
       navKey: `dm:${target.pairKey}`,
     };
   }
@@ -1356,9 +1414,9 @@
     };
   }
 
-  // targetEntriesForScope collects and orders only the active target's entries:
-  // a single channel or DM touches only its own messages, and All conversations
-  // sorts the matching non-departure feed once.
+  // targetEntriesForScope collects and orders the active target's entries.
+  // A channel includes the inbox messages the server attributed to it. All
+  // conversations sorts the matching feed once.
   function targetEntriesForScope(state) {
     const view = state?.view;
     if (!view) return [];
@@ -1380,7 +1438,7 @@
             if (group !== filter) continue;
           }
           for (const message of channel.messages || []) {
-            if (!message.gone) out.push({ target: channel.name, message });
+            if (!writtenByChorus(message)) out.push({ target: channel.name, message });
           }
         }
       }
@@ -1389,7 +1447,7 @@
           const recipient = inbox.recipient;
           const targetAddr = `@${recipient}`;
           for (const message of inbox.messages || []) {
-            if (message.gone) continue;
+            if (writtenByChorus(message)) continue;
             if (filter !== "all") {
               const [a, b] = message.sender <= recipient
                 ? [message.sender, recipient]
@@ -1409,10 +1467,17 @@
     }
     if (target.kind === "channel") {
       const ch = (view.channels || []).find((c) => c.name === target.name);
-      if (!ch?.messages?.length) return [];
-      return ch.messages
-        .map((message) => ({ target: ch.name, message }))
-        .sort(compareEntries);
+      const out = (ch?.messages || []).map((message) => ({ target: target.name, message }));
+      // The server names the channel a direct message belongs to, so the
+      // channel shows the exchanges about its work beside its posts.
+      for (const inbox of view.inboxes || []) {
+        for (const message of inbox.messages || []) {
+          if (message.channel === target.name) {
+            out.push({ target: `@${inbox.recipient}`, message });
+          }
+        }
+      }
+      return out.sort(compareEntries);
     }
     if (target.kind === "dm") {
       const [pairA = "", pairB = ""] = (target.a && target.b)
@@ -1437,9 +1502,25 @@
     return retainedMessages(view);
   }
 
-  // Member filtering matches an exact sender and excludes system departures.
+  // Member filtering matches an exact sender and excludes lines Chorus wrote.
   function matchesMember(message, handle) {
-    return !handle || (!message?.gone && message?.sender === handle);
+    return !handle || (!writtenByChorus(message) && message?.sender === handle);
+  }
+
+  // writtenByChorus reports whether Chorus wrote message rather than its
+  // sender: a departure line, or the line that ends a request that an agent
+  // leave a channel. Nobody sent such a line, so it answers nothing,
+  // addresses nobody, and is never a member's latest message.
+  function writtenByChorus(message) {
+    return Boolean(message?.gone) || message?.departure?.state === "dropped";
+  }
+
+  // canAnswer reports whether message is something its sender said, which
+  // can answer a question or end a wait for a reply. A line Chorus wrote
+  // cannot, and neither can a line that records what a person did rather
+  // than said: asking an agent to leave a channel, or withdrawing that.
+  function canAnswer(message) {
+    return !message?.gone && !message?.departure;
   }
 
   // The stream combines the sender filter with the reader’s text query.
@@ -1466,16 +1547,13 @@
     return { targetEntries, visible, tailKey: tail };
   }
 
-  // renderStageHeader updates the single conversation header row, folding the
-  // channel's goal headline into #active-subtitle when pinned and omitting
-  // redundant title text whenever a scope chip right below already names it.
+  // renderStageHeader updates the single conversation header row: its title
+  // names the open conversation, and the channel's goal headline folds into
+  // #active-subtitle when pinned.
   function renderStageHeader(els, state) {
     const target = state.selectedTarget;
     const channels = state.view.channels || [];
-    const chipShowsScope = Boolean(window.ChorusUI?.hasMultiConversationScope?.())
-      && (target?.kind === "channel" || target?.kind === "dm");
     let title = state.activeSwarm || "Chorus";
-    let accessibleTitle = "";
     let subtitle = "";
     let activeChannel = null;
 
@@ -1486,8 +1564,7 @@
         && !state.overviewGrouped;
       title = unfilteredAll ? "All conversations" : "Conversations";
     } else if (target?.kind === "channel") {
-      title = chipShowsScope ? "Channel" : target.name;
-      accessibleTitle = chipShowsScope ? `Channel ${target.name}` : "";
+      title = target.name;
       activeChannel = channels.find((c) => c.name === target.name) || null;
       if (activeChannel?.pin && !state.planOpen) {
         subtitle = cleanPinHeadline(activeChannel.pin.text);
@@ -1498,10 +1575,7 @@
       // The dashboard's dmPeer finds the other participant: in Sam ↔ sam,
       // sam's peer is Sam.
       const peerHandle = window.ChorusUI?.dmPeer?.(target, personHandle(state)) || "";
-      const dmName = peerHandle ? `@${peerHandle}` : `@${target.a} ↔ @${target.b}`;
-      const dmKind = peerHandle ? "Direct message" : "Team DM";
-      title = chipShowsScope ? dmKind : dmName;
-      accessibleTitle = chipShowsScope ? `${dmKind} ${dmName}` : "";
+      title = peerHandle ? `@${peerHandle}` : `@${target.a} ↔ @${target.b}`;
       if (!peerHandle) {
         subtitle = "You are not in this conversation";
       } else {
@@ -1518,9 +1592,7 @@
 
     if (els.titleEl) {
       els.titleEl.textContent = title;
-      els.titleEl.title = accessibleTitle || title;
-      if (accessibleTitle) els.titleEl.setAttribute("aria-label", accessibleTitle);
-      else els.titleEl.removeAttribute("aria-label");
+      els.titleEl.title = title;
     }
     if (els.subtitleEl) {
       els.subtitleEl.textContent = subtitle;
@@ -1849,7 +1921,7 @@
   // discussionTurns keeps the source address of every plotted message. Both
   // directions of a DM go in the same conversation, but @sam:1 and @bot:1
   // still name different messages.
-  function discussionTurns(state, channel) {
+  function discussionTurns(state, channel, targetEntries) {
     const turns = [];
     const selected = state.selectedTarget;
     const overview = selected?.kind === "conversations";
@@ -1859,16 +1931,27 @@
     function addConversation(conversation, messages, pinSeq) {
       if (overview && filter !== "all" && window.ChorusUI.conversationGroup(conversation, me) !== filter) return;
       for (const message of messages || []) {
-        // A departure notice does not stand for a message someone sent.
-        if (message.gone) continue;
+        // A line Chorus wrote does not stand for a message someone sent.
+        if (writtenByChorus(message)) continue;
         const target = conversation.kind === "channel" ? conversation.name : message.target;
         const turn = { target, message, key: `${target}:${message.seq}`, isPin: message.seq === pinSeq };
         if ((!overview && !state.memberFilter) || matches(turn, state)) turns.push(turn);
       }
     }
 
+    // When the message list is already rendering this channel, use its
+    // ordered entries. Standalone timeline updates build the same entries.
     if (channel) {
-      addConversation(selected, channel.messages, channel.pin?.seq);
+      for (const { target, message } of targetEntries ?? targetEntriesForScope(state)) {
+        if (writtenByChorus(message)) continue;
+        const turn = {
+          target,
+          message,
+          key: `${target}:${message.seq}`,
+          isPin: target === channel.name && message.seq === channel.pin?.seq,
+        };
+        if (!state.memberFilter || matches(turn, state)) turns.push(turn);
+      }
       return turns;
     }
     if (overview) {
@@ -1901,7 +1984,7 @@
       for (const message of channel.messages || []) {
         if (message.seq !== lastSequence + 1) previous = undefined;
         lastSequence = message.seq;
-        if (message.gone) continue;
+        if (writtenByChorus(message)) continue;
 
         const before = previous;
         previous = message;
@@ -1945,7 +2028,7 @@
   // renderDiscussionMap plots the retained messages for the open conversation
   // or overview. Senders enter and leave the visible rows as the reader pans,
   // while the plot and timestamps keep their horizontal positions.
-  function renderDiscussionMap(mapEl, toggle, state, actions, unansweredKeys, opts = {}) {
+  function renderDiscussionMap(mapEl, toggle, state, actions, waitingKeys, opts = {}) {
     if (!mapEl) return;
     const channel = state.selectedTarget?.kind === "channel"
       ? (state.view?.channels || []).find((c) => c.name === state.selectedTarget.name)
@@ -1966,7 +2049,7 @@
         isPin: target.startsWith("#") && activePins.get(target) === message.seq,
       }));
     } else {
-      turns = discussionTurns(state, channel);
+      turns = discussionTurns(state, channel, opts.scope?.targetEntries);
     }
     const available = turns.length >= 2 || (turns.length === 1 &&
       (Boolean(state.memberFilter) || state.selectedTarget?.kind === "conversations"));
@@ -2005,7 +2088,7 @@
       obsEntry = {
         state,
         actions,
-        unansweredKeys,
+        waitingKeys,
         frameEl,
         railEl,
         plotEl,
@@ -2093,7 +2176,7 @@
             // A redraw at a new width can show a different number of lanes,
             // so the stream below keeps its messages where they were.
             keepStreamBottom(document.getElementById("message-stream"), () => {
-              renderDiscussionMap(mapEl, toggle, cur.state, cur.actions, cur.unansweredKeys);
+              renderDiscussionMap(mapEl, toggle, cur.state, cur.actions, cur.waitingKeys);
             });
             if (cur.state?.pinnedToBottom) {
               const scroller = document.getElementById("message-stream");
@@ -2123,7 +2206,7 @@
     } else {
       obsEntry.state = state;
       obsEntry.actions = actions;
-      obsEntry.unansweredKeys = unansweredKeys;
+      obsEntry.waitingKeys = waitingKeys;
     }
 
     if (state.mapCollapsed) {
@@ -2226,7 +2309,7 @@
       return `${l.handle}:${l.isHuman ? 1 : 0}:${id?.provider || ""}:${id?.iconUrl || ""}`;
     }).join(",");
     const msgsSig = turns.map(({ key, message, isPin }) =>
-      `${key}:${message.sender}:${message.reply_to || 0}:${message.sent_at_ms}:${unansweredKeys.has(key) ? 1 : 0}:${isPin ? 1 : 0}:${(message.text || "").length}`
+      `${key}:${message.sender}:${message.reply_to || 0}:${message.sent_at_ms}:${waitingKeys.has(key) ? 1 : 0}:${isPin ? 1 : 0}:${(message.text || "").length}`
     ).join(";");
     const nextRenderSig = [
       nextMapSig,
@@ -2405,7 +2488,7 @@
         const { target, message: m, key: coord, isPin } = turn;
         const cx = xOf(idx);
         const isSel = coord === selectedKey;
-        const isPendingQ = unansweredKeys.has(coord);
+        const isPendingQ = waitingKeys.has(coord);
         const dimmed = !overview && !matches(turn, state);
         const color = mapColorVar(m.sender, isFromHumanMessage(m));
         const source = channel ? "" : target.startsWith("#") ? ` in ${target}` : ` to ${target}`;
@@ -3157,7 +3240,14 @@
           "Clear the member filter to see the rest of the conversation."));
       } else if (targetEntries.length === 0) {
         if (undecoded > 0) nodes.push(renderUndecodedNote(undecoded));
-        nodes.push(renderColdStart(state, actions));
+        // A new direct message names who reads what the person writes; the
+        // workspace's kickoff card would suggest the message goes to the team.
+        const peer = state.selectedTarget?.kind === "dm"
+          ? window.ChorusUI?.dmPeer?.(state.selectedTarget, personHandle(state)) || ""
+          : "";
+        nodes.push(peer
+          ? empty(`No messages with @${peer} yet`, `What you write below goes only to @${peer}.`)
+          : renderColdStart(state, actions));
       } else {
         nodes.push(empty("No matching messages",
           "Clear the filter box to view the full conversation."));
@@ -3267,7 +3357,9 @@
           ? window.ChorusUI.dmPeer(convForRow, ctx.me)
           : (Boolean(ctx.me) && (convForRow.a === ctx.me || convForRow.b === ctx.me))
       );
-      const sourceInfo = showSource ? sourceBadgeInfo(entry, ctx.me) : null;
+      const sourceInfo = showSource
+        ? sourceBadgeInfo(entry, ctx.me)
+        : entry.target.startsWith("@") && state.selectedTarget?.kind === "channel" ? directBadgeInfo(entry, ctx.me) : null;
       const rawText = String(message.text || "");
       const rowSig = [
         state.activeSwarm || "",
@@ -3280,6 +3372,7 @@
         fromHuman ? "1" : "0",
         isMine ? "1" : "0",
         needsReply ? "1" : "0",
+        ctx.waitingKeys.has(key) ? "1" : "0",
         isSelected ? "1" : "0",
         isReplyTarget ? "replyTarget:1" : "replyTarget:0",
         isPinned ? (state.planOpen ? "pinState:1" : "pinState:0") : "pinState:none",
@@ -3484,7 +3577,8 @@
       if (!sourceInfo) return null;
       const btn = element("button", "message-source-btn", sourceInfo.label);
       btn.type = "button";
-      btn.title = `Open ${sourceInfo.label}`;
+      btn.title = sourceInfo.title;
+      btn.setAttribute("aria-label", sourceInfo.name);
       btn.dataset.focusKey = `source:${key}`;
       btn.dataset.navKey = sourceInfo.navKey;
       btn.addEventListener("click", () => actions.openConversation?.(sourceInfo.target));
@@ -3522,9 +3616,11 @@
       return planArticle;
     }
 
-    // A departure line gets the same quiet single line as the plan caption:
-    // the member did not write it, so it has no avatar and no reply action.
-    if (message.gone) {
+    // A line Chorus wrote gets the same quiet single line as the plan
+    // caption: the member did not write it, so it has no avatar and no reply
+    // action. A departure line names its member; the line that ends a request
+    // already names the agent in its text.
+    if (writtenByChorus(message)) {
       const departure = element("article", `message-row is-departure-event${isSelected ? " is-selected" : ""}`);
       departure.dataset.messageKey = key;
       departure.dataset.messageSender = message.sender;
@@ -3533,7 +3629,7 @@
       happenedAt.title = new Date(message.sent_at_ms).toLocaleString();
       departure.append(
         element("div", "plan-event-line",
-          makeSenderBtn(message.sender, "plan-event-author", `departed-sender:${key}`, false),
+          ...(message.gone ? [makeSenderBtn(message.sender, "plan-event-author", `departed-sender:${key}`, false)] : []),
           element("span", "plan-event-summary", departureSummary(entry)),
           happenedAt)
       );
@@ -3544,7 +3640,7 @@
     const isReplyTarget = Boolean(state.replyTo && replySource === entry.target && state.replyTo.seq === message.seq);
     const classes = ["message-row"];
     if (fromHuman) classes.push("is-human-message");
-    if (needsReply) classes.push("is-unanswered");
+    if (ctx.waitingKeys.has(key)) classes.push("is-unanswered");
     if (isSelected) classes.push("is-selected");
     if (isReplyTarget) classes.push("is-reply-target");
 
@@ -3574,18 +3670,32 @@
     );
     const replyPeer = isMine ? entry.target.slice(1) : message.sender;
 
+    // A request that an agent leave, or its withdrawal, takes no reply: the
+    // agent answers it with its handoff report.
     let primaryRowBtn;
-    if (isPeerOnlyTeamDM) {
-      const dmGoal = `Open your direct message with @${message.sender}`;
-      primaryRowBtn = actionButton([svgIcon("direct", "icon icon-xs"), `DM @${message.sender}`], `reply:${key}`, () => {
+    if (message.departure) {
+      primaryRowBtn = null;
+    } else if (isPeerOnlyTeamDM) {
+      // The sender's name is already on the row, so the action names its
+      // role: "Message sender", shortened to "Message" on a phone. "Reply"
+      // stays for the person's own direct messages.
+      primaryRowBtn = actionButton([
+        svgIcon("direct", "icon icon-xs"),
+        "Message",
+        element("span", "stream-action-more", " sender"),
+      ], `reply:${key}`, () => {
         actions.composeDM?.(message.sender);
       });
-      primaryRowBtn.title = dmGoal;
-      primaryRowBtn.setAttribute("aria-label", dmGoal);
+      primaryRowBtn.title = `Open your direct message with @${message.sender}`;
+      primaryRowBtn.setAttribute("aria-label", `Message @${message.sender}`);
     } else {
       primaryRowBtn = actionButton([svgIcon("reply", "icon icon-xs"), "Reply"], `reply:${key}`, (ev) => {
         if (state.selectedTarget?.kind === "conversations" && actions.replyFromOverview) {
           actions.replyFromOverview(entry, { fromHuman, needsReply, event: ev });
+          return;
+        }
+        if (state.selectedTarget?.kind === "channel" && entry.target.startsWith("@")) {
+          actions.replyInDirectMessage?.(entry, { fromHuman, event: ev });
           return;
         }
         // A question to the person docks in the message box; another direct
@@ -3597,7 +3707,7 @@
         }
       });
     }
-    const rowActions = element("div", "message-actions", primaryRowBtn);
+    const rowActions = element("div", "message-actions", ...(primaryRowBtn ? [primaryRowBtn] : []));
 
     main.append(element("header", "message-header", metaLeft, rowActions));
 
@@ -3681,9 +3791,9 @@
   function renderWaitingRow(state, visibleEntries, me, existingRow = null) {
     const awaiting = state.awaiting;
     if (!awaiting || awaiting.swarm !== state.activeSwarm || !me) return null;
-    // The wait is judged against the newest message somebody wrote: a line
-    // about a member expiring or leaving after it is not an answer.
-    const newest = visibleEntries.findLast((entry) => !entry.message.gone);
+    // The wait is judged against the newest message somebody said: a line
+    // Chorus wrote after it, or one that records an action, is no answer.
+    const newest = visibleEntries.findLast((entry) => canAnswer(entry.message));
     if (!newest || coordinate(newest) !== awaiting.sentKey) return null;
     // Handles that differ only by case are different people: when sam
     // replies to Sam, the wait is for Sam.
@@ -3733,7 +3843,7 @@
 
     // Older views can identify the exact author from the retained parent alone.
     const replyAuthor = message.reply_to_sender
-      || channel?.messages.find((parent) => parent.seq === message.reply_to && !parent.gone)?.sender;
+      || channel?.messages.find((parent) => parent.seq === message.reply_to && !writtenByChorus(parent))?.sender;
     const recipients = members.filter(({ handle }) => handle === replyAuthor || mentions.has(handle.toLowerCase()));
     const readers = recipients.filter((position) => position.read_seq >= message.seq);
     if (readers.length > 0) {
@@ -3779,7 +3889,7 @@
 
         const jumpBtn = element("button", "parent-quote-jump",
           element("span", "message-parent-excerpt",
-            parent.message.gone ? departureSummary(parent) : formattedPreview(parent.message.text, 0)));
+            writtenByChorus(parent.message) ? departureSummary(parent) : formattedPreview(parent.message.text, 0)));
         jumpBtn.type = "button";
         jumpBtn.dataset.focusKey = `parent:${keyPrefix}`;
         jumpBtn.setAttribute("aria-label", `Jump to message #${parent.message.seq} by @${parentSender}`);
@@ -3813,8 +3923,8 @@
     const seenChannels = new Set(reg?.channels || []);
     for (const entry of entries) {
       if (entry.message.sender === handle) {
-        // A departure line is about the member, not its latest message.
-        if (!entry.message.gone) latest = entry;
+        // A line Chorus wrote is about the member, not its latest message.
+        if (!writtenByChorus(entry.message)) latest = entry;
         if (!reg?.model && entry.message.model) latestModel = entry.message.model;
         if (entry.target.startsWith("#")) seenChannels.add(entry.target);
       }
@@ -3849,6 +3959,27 @@
   // agentAnchorByDetails remembers the live trigger element for #agent-details
   // so O(1) popover checks never walk the entire document unless a poll replaced the node.
   const agentAnchorByDetails = new WeakMap();
+
+  // Agent card controls keep their DOM identity for as long as their action
+  // and target are valid, independently of the card's changing status text.
+  const agentCardParts = new WeakMap();
+
+  // leaveUI holds the details card's own progress in asking an agent to leave
+  // a channel, keyed by registration and channel lifetime. Nothing carries
+  // over to a replacement channel or a new agent session. confirming is the
+  // open confirmation, busy marks channels with a call in progress, and
+  // refusals holds the last refusal for
+  // each. The view and the latest accepted call for a channel determine
+  // whether it has a pending request.
+  const leaveUI = { confirming: null, busy: new Set(), refusals: new Map() };
+
+  // LEAVE_WAITING says what a pending request waits for, by the view's
+  // waiting_for value.
+  const LEAVE_WAITING = Object.freeze({
+    report: "waiting for its handoff report",
+    new_lead: "handoff reported · waiting for a teammate to take over as lead",
+    leave: "it can leave now",
+  });
 
   // isAnchorVisible reports whether node is connected, unhidden, non-inert, and laid out.
   function isAnchorVisible(node) {
@@ -3914,6 +4045,8 @@
     if (preview) direct?.removeAttribute("aria-describedby");
     agentAnchorByDetails.delete(detailsEl);
     const returnKey = detailsEl.dataset.returnFocusKey || "";
+    leaveUI.confirming = null;
+    leaveUI.refusals.clear();
     delete detailsEl.dataset.agent;
     delete detailsEl.dataset.returnFocusKey;
     detailsEl.removeAttribute("role");
@@ -4087,8 +4220,15 @@
     root.replaceChildren(...nodes);
   }
 
-  // showAgent renders human-friendly participant status without server jargon.
+  // showAgent updates the participant's facts and keeps actions attached
+  // during ordinary live updates so native pointer and keyboard input finish.
   function showAgent(root, agent, state, actions, latest) {
+    const me = personHandle(state);
+    const scope = [state.activeSwarm, me, agent.handle, agent.registration_id, agent.registered !== false];
+    const part = (node, kind, { target = "", section = false } = {}) => {
+      agentCardParts.set(node, { key: JSON.stringify([...scope, kind, target]), section });
+      return node;
+    };
     const closeDrawer = () => closeAgentDrawer(root, true);
     root.onkeydown = (ev) => {
       if (ev.key === "Escape") {
@@ -4096,7 +4236,7 @@
         closeDrawer();
       }
     };
-    const close = iconButton("close", "Close", "close-agent", closeDrawer);
+    const close = part(iconButton("close", "Close", "close-agent", closeDrawer), "close");
     const { isHuman, statusText } = participantPresence(agent, latest);
 
     const channelNotes = [];
@@ -4125,11 +4265,11 @@
 
     const modelHint = agent.model || "";
     const nodes = [
-      element("div", "details-heading",
+      part(element("div", "details-heading",
         element("h3", "details-agent-title",
           avatarNode(agent.handle, state, modelHint, isHuman),
           `@${agent.handle}`),
-        close),
+        close), "heading", { section: true }),
     ];
     if (agent.role) {
       const roleP = element("p", "agent-role");
@@ -4138,7 +4278,7 @@
         count: 0,
         onInspect: (h, el) => actions?.inspectAgent?.(h, el),
       });
-      nodes.push(roleP);
+      nodes.push(part(roleP, "role", { target: agent.role }));
     }
     nodes.push(facts);
     if (agent.wake_problem === "no_wake_route") {
@@ -4149,24 +4289,221 @@
       ));
     }
 
-    const me = personHandle(state);
     const actionRow = element("div", "detail-actions");
     if (agent.terminal_available) {
-      actionRow.append(actionButton("Terminal", `terminal:${agent.handle}`, () => {
+      const terminal = actionButton("Terminal", `terminal:${agent.handle}`, () => {
         closeAgentDrawer(root, false);
         actions.openTerminal(agent.handle);
-      }));
+      }, "btn-tonal");
+      actionRow.append(part(terminal, "terminal"));
     }
     // Sam can message sam: only the person's exact handle has no action.
     if (agent.handle !== me) {
-      actionRow.append(
-        actionButton(["Direct message ", handleBadgeNode(agent.handle, state, "", isHuman, modelHint)], `dm:${agent.handle}`, () => {
-          closeAgentDrawer(root, false);
-          actions.composeDM?.(agent.handle);
-        }));
+      const badge = part(handleBadgeNode(agent.handle, state, "", isHuman, modelHint),
+        "dm-badge", { target: modelHint });
+      const dm = actionButton(["Direct message ", badge], `dm:${agent.handle}`, () => {
+        closeAgentDrawer(root, false);
+        actions.composeDM?.(agent.handle);
+      }, "btn-tonal");
+      actionRow.append(part(dm, "dm", { section: true }));
     }
-    if (actionRow.children.length) nodes.push(actionRow);
-    replaceKeepingFocus(root, nodes);
+    const leave = leaveControls(root, agent, state, actions, part);
+    actionRow.append(...leave.actions);
+    // An open confirmation takes the place of the card's actions, so the
+    // only thing to act on beside it is the one channel it names.
+    if (leave.confirmation) {
+      nodes.push(leave.confirmation);
+    } else if (actionRow.children.length) {
+      nodes.push(part(actionRow, "actions", { section: true }));
+    }
+    nodes.push(...leave.pending);
+    const active = document.activeElement;
+    const focusKey = root.contains(active) ? active.dataset.focusKey : null;
+    syncAgentCardParts(root, nodes);
+    if (focusKey && !root.contains(active)) {
+      [...root.querySelectorAll("[data-focus-key]")]
+        .find((node) => node.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
+    }
+  }
+
+  // syncAgentCardParts replaces changing facts and obsolete actions. Keep
+  // each matched section and control in place, including its listeners.
+  function syncAgentCardParts(parent, next) {
+    const previous = [...parent.children];
+    const byKey = new Map();
+    for (const node of previous) {
+      const part = agentCardParts.get(node);
+      if (part) byKey.set(part.key, node);
+    }
+    const children = next.map((node) => {
+      const part = agentCardParts.get(node);
+      const current = part && byKey.get(part.key);
+      if (!current) return node;
+      if (node.tagName === "BUTTON") current.disabled = node.disabled;
+      if (part.section) syncAgentCardParts(current, [...node.children]);
+      return current;
+    });
+    const retained = new Set(children);
+    for (const node of previous) {
+      if (!retained.has(node)) node.remove();
+    }
+    for (const [index, child] of children.entries()) {
+      const atIndex = parent.children[index];
+      if (child !== atIndex) parent.insertBefore(child, atIndex || null);
+    }
+  }
+
+  // leaveControls lets the person ask agent to hand off its work and leave
+  // one of its channels. It returns an "Ask to leave #channel" action for
+  // each channel without a pending request, the open confirmation, if any,
+  // and a block for each pending request: what the request waits for, and a
+  // way to withdraw it. Only a present agent in the registration the view
+  // shows can be asked, and never by itself.
+  function leaveControls(root, agent, state, actions, part) {
+    const result = { actions: [], confirmation: null, pending: [] };
+    // A confirmation stays open only while this render shows it: one for a
+    // session, channel or agent the card no longer offers, or for a channel
+    // with a request made meanwhile, closes for good.
+    const confirming = leaveUI.confirming;
+    leaveUI.confirming = null;
+    const me = personHandle(state);
+    if (!isAgentParticipant(agent) || agent.registered === false || agent.gone ||
+      !agent.registration_id || !me || agent.handle === me) {
+      return result;
+    }
+    const rerender = () => renderInspectedAgent(root, state, actions);
+    const channels = agent.channels || [];
+    for (const name of channels) {
+      const channel = (state.view.channels || []).find((ch) => ch.name === name);
+      if (!channel) continue;
+      const generation = channel.generation;
+      if (!generation) {
+        const note = element("p", "agent-leave-status",
+          `Ask to leave ${name} after the agent rejoins or someone posts in the channel.`);
+        result.pending.push(part(note, "channel-without-stream", { target: name }));
+        continue;
+      }
+      const target = [name, generation];
+      const key = JSON.stringify([agent.registration_id, ...target]);
+      const focusKey = `${agent.handle}:${name}`;
+      const pending = pendingLeaveRequest(channel, agent, state.acceptedLeaveCalls);
+      const refusal = leaveUI.refusals.has(key) ? leaveRefusal(leaveUI.refusals.get(key)) : null;
+      const busy = leaveUI.busy.has(key);
+      // run admits one call at a time for this agent session and channel.
+      // Calls for other channels can proceed while it waits.
+      const run = (call, done) => {
+        if (leaveUI.busy.has(key)) return;
+        leaveUI.busy.add(key);
+        leaveUI.refusals.delete(key);
+        rerender();
+        call().then(done, (err) => {
+          leaveUI.refusals.set(key, err.message);
+        }).finally(() => {
+          leaveUI.busy.delete(key);
+          rerender();
+        });
+      };
+      if (pending) {
+        const withdraw = element("button", "btn-tonal btn-sm", "Withdraw request");
+        withdraw.type = "button";
+        withdraw.dataset.focusKey = `leave-withdraw:${focusKey}`;
+        withdraw.disabled = busy;
+        withdraw.addEventListener("click", () => {
+          run(() => actions.withdrawLeaveRequest(pending, agent.registration_id, generation), () => {});
+        });
+        const request = [...target, pending.id];
+        const buttons = part(element("div", "agent-leave-actions", part(withdraw, "withdraw", { target: request })),
+          "pending-buttons", { target: request, section: true });
+        result.pending.push(part(element("div", "agent-leave",
+          element("p", "agent-leave-status", `Asked to leave ${name} · ${LEAVE_WAITING[pending.waiting_for]}`),
+          ...(refusal ? [refusal] : []), buttons), "pending", { target: request, section: true }));
+        continue;
+      }
+      const askAction = actionButton(`Ask to leave ${name}`, `leave:${focusKey}`, () => {
+        leaveUI.confirming = { key };
+        leaveUI.refusals.delete(key);
+        rerender();
+      }, "btn-tonal");
+      askAction.disabled = busy;
+      result.actions.push(part(askAction, "ask-to-leave", { target }));
+      if (confirming?.key !== key) continue;
+      leaveUI.confirming = confirming;
+      // Cancel takes over the focus key of the action it hides, so focus
+      // moves to Cancel and returns to the action.
+      const cancel = element("button", "btn-tonal btn-sm", "Cancel");
+      cancel.type = "button";
+      cancel.dataset.focusKey = `leave:${focusKey}`;
+      cancel.disabled = busy;
+      cancel.addEventListener("click", () => {
+        leaveUI.confirming = null;
+        rerender();
+      });
+      const ask = element("button", "btn-primary btn-sm", `Ask to leave ${name}`);
+      ask.type = "button";
+      ask.dataset.focusKey = `leave-confirm:${focusKey}`;
+      ask.disabled = busy;
+      ask.addEventListener("click", () => {
+        run(() => actions.askToLeave(agent.handle, name, agent.registration_id, generation), () => {
+          if (leaveUI.confirming === confirming) leaveUI.confirming = null;
+        });
+      });
+      // Chorus names the lead that waits for a teammate to re-pin the
+      // board before it can leave; the last agent has nobody to hand off to.
+      const lead = channel.lead_with_team === agent.handle
+        ? ` It leads ${name}, so a teammate must take over first.`
+        : "";
+      const stays = channels.length > 1 ? "Its other channels and its terminal stay open." : "Its terminal stays open.";
+      const title = `Ask @${agent.handle} to leave ${name}?`;
+      const buttons = part(element("div", "agent-leave-actions",
+        part(ask, "confirm-leave", { target }), part(cancel, "cancel-leave", { target })),
+        "confirmation-buttons", { target, section: true });
+      const confirmation = element("div", "agent-leave is-confirming",
+        element("p", "agent-leave-title", title),
+        element("p", "agent-leave-status", `@${agent.handle} will finish or hand off its work.${lead} ${stays}`),
+        ...(refusal ? [refusal] : []), buttons);
+      confirmation.setAttribute("role", "group");
+      confirmation.setAttribute("aria-label", title);
+      result.confirmation = part(confirmation, "confirmation", { target, section: true });
+    }
+    return result;
+  }
+
+  // pendingLeaveRequest returns agent's pending request to leave channel, or
+  // null. The view lists every pending request. accepted holds the asks and
+  // withdrawals Chorus accepted since that view was read; the latest for
+  // this session and channel stands until the next view replaces them all.
+  function pendingLeaveRequest(channel, agent, accepted) {
+    const call = (accepted || []).find((c) =>
+      c.registration === agent.registration_id && c.channel === channel.name && c.generation === channel.generation);
+    if (call) return call.request;
+    return (channel.departures || []).find((d) => d.handle === agent.handle) || null;
+  }
+
+  // leaveSummary describes handle's pending requests to leave a channel for
+  // the roster, or returns null when there are none: label names the
+  // channels, short enough for the row, and detail adds what a single
+  // request waits for.
+  function leaveSummary(view, handle) {
+    const requests = (view?.channels || []).flatMap((ch) => (ch.departures || []).filter((d) => d.handle === handle));
+    if (requests.length === 0) return null;
+    const label = `Asked to leave ${requests.map((d) => d.channel).join(", ")}`;
+    const detail = requests.length === 1 ? `${label} · ${LEAVE_WAITING[requests[0].waiting_for]}` : label;
+    return { label, detail };
+  }
+
+  // isAgentParticipant reports whether participant is an agent, by the rule
+  // Chorus applies to the model it declared: neither a person ("human") nor
+  // a local service ("service"), in any letter case.
+  function isAgentParticipant(participant) {
+    const model = String(participant?.model || "").trim().toLowerCase();
+    return model !== "human" && model !== "service";
+  }
+
+  // leaveRefusal shows why Chorus refused the person's request.
+  function leaveRefusal(text) {
+    const note = element("p", "agent-leave-error", text);
+    note.setAttribute("role", "alert");
+    return note;
   }
 
   // captureOpenMdDetails snapshots the open state of Markdown <details> blocks.
@@ -5121,7 +5458,7 @@
       if (!match[2] && OUTSIDE_REFERENCE_WORDS.test(before + text.slice(0, start))) continue;
       const seq = Number(match[3]);
       const entry = byTarget.get(channel)?.get(seq);
-      if (!entry || entry.message.gone) continue;
+      if (!entry || writtenByChorus(entry.message)) continue;
       spans.push({ kind: "reference", start, end: start + match[0].length - match[1].length, channel, seq, entry });
     }
     return spans;
@@ -5251,10 +5588,12 @@
     return seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
   }
   // departureSummary describes the historical event shown beside its timestamp
-  // or quoted in a reply.
+  // or quoted in a reply: a member that left or went inactive, or, in Chorus's
+  // own words, why a request that an agent leave ended.
   function departureSummary(entry) {
     if (entry.message.gone === "left") return `left ${entry.target}`;
-    return "Went inactive";
+    if (entry.message.gone) return "Went inactive";
+    return entry.message.text;
   }
   // goneSummary describes current roster status from the swarm view.
   function goneSummary(member) {
@@ -5296,9 +5635,10 @@
     button.addEventListener("click", action);
     return button;
   }
-  // actionButton builds a labeled stream action button with focus restoration key.
-  function actionButton(label, key, action) {
-    const button = element("button", "stream-action", ...(Array.isArray(label) ? label : [label]));
+  // actionButton builds a labeled action button with focus restoration key:
+  // a quiet stream action by default, or a button of className.
+  function actionButton(label, key, action, className = "stream-action") {
+    const button = element("button", className, ...(Array.isArray(label) ? label : [label]));
     button.type = "button";
     button.dataset.focusKey = key;
     button.addEventListener("click", action);

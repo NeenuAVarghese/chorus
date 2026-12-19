@@ -532,6 +532,11 @@ def initial_argv(agent: dict, root: str, swarm: str) -> list[str]:
         "tools are unavailable, report the missing setup in this pane; do not "
         "install anything, change permissions, or substitute shell commands for MCP."
     )
+    return client_argv(agent, prompt)
+
+
+def client_argv(agent: dict, prompt: str) -> list[str]:
+    """Use the selected client, model, thinking and permissions for an initial prompt."""
     # These clients require a flag to keep the initial prompt interactive.
     client = CLIENTS.get(agent["key"], {})
     model = ["--model", agent["model"]] if agent["model"] is not None else []
@@ -1059,10 +1064,14 @@ def main() -> int:
         if action == "inspect":
             print(json.dumps(inspect_team(request, app, core, app_home)))
             return 0
+        if action == "add-agent-inspect":
+            import add_agent
+            print(json.dumps(add_agent.inspect_clients(request, app, core)))
+            return 0
         if action == "models":
             print(json.dumps(discover(request, lambda argv: execute(split_argv(argv, os.getcwd())))))
             return 0
-        if action not in ("launch", "team-launch"):
+        if action not in ("launch", "team-launch", "add-agent"):
             raise ValueError("Unknown launcher action. Reopen Start Chorus.")
 
         # flock is released by the OS even if this process or Herdr exits.
@@ -1074,6 +1083,9 @@ def main() -> int:
             if action == "team-launch":
                 import team_cli
                 result = team_cli.start(request, app, core, app_home, execute)
+            elif action == "add-agent":
+                import add_agent
+                result = add_agent.start(request, app, core, directory)
             else:
                 result = launch_team(request, app, core, app_home)
         print(json.dumps(result))

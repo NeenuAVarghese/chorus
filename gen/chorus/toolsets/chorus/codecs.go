@@ -211,7 +211,7 @@ var readPayloadFields = []tools.FieldMetadata{
 	{
 		Path:        []tools.FieldPathSegment{tools.FixedField("wait_sec")},
 		JSONType:    "integer",
-		Description: "Seconds to block waiting if no unread messages are immediately available.",
+		Description: "Seconds to wait for new messages when none are unread. Use 0 while a watch is running.",
 	},
 	{
 		Path:        []tools.FieldPathSegment{tools.FixedField("mentions_only")},
@@ -249,6 +249,11 @@ var sendPayloadFields = []tools.FieldMetadata{
 		Description: "Optional sequence number in the target conversation being replied to.",
 	},
 	{
+		Path:        []tools.FieldPathSegment{tools.FixedField("channel")},
+		JSONType:    "string",
+		Description: "Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.",
+	},
+	{
 		Path:        []tools.FieldPathSegment{tools.FixedField("pin")},
 		JSONType:    "boolean",
 		Description: "When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.",
@@ -256,7 +261,7 @@ var sendPayloadFields = []tools.FieldMetadata{
 	{
 		Path:        []tools.FieldPathSegment{tools.FixedField("wait_sec")},
 		JSONType:    "integer",
-		Description: "Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).",
+		Description: "Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.",
 	},
 }
 var whoPayloadFields = []tools.FieldMetadata{
@@ -744,6 +749,7 @@ func MarshalSendPayload(v *SendPayload) ([]byte, error) {
 		To:      &in.To,
 		Text:    &in.Text,
 		ReplyTo: in.ReplyTo,
+		Channel: in.Channel,
 		Pin:     &in.Pin,
 		WaitSec: &in.WaitSec,
 	}
@@ -775,6 +781,7 @@ func UnmarshalSendPayload(data []byte) (*SendPayload, error) {
 		To:      *in.To,
 		Text:    *in.Text,
 		ReplyTo: in.ReplyTo,
+		Channel: in.Channel,
 	}
 	if in.Pin != nil {
 		out.Pin = *in.Pin
@@ -1283,6 +1290,13 @@ func validateSendPayloadJSONValue(path string, value any, description string) er
 			); err != nil {
 				return err
 			}
+		case "channel":
+			if err := validateStringJSONValue(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.",
+			); err != nil {
+				return err
+			}
 		case "pin":
 			if err := validateBooleanJSONValue(
 				generatedJSONChildPath(path, key, false),
@@ -1314,13 +1328,14 @@ func validateSendPayloadJSONValue(path string, value any, description string) er
 		case "wait_sec":
 			if err := validateIntJSONValue(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).",
+				typed[key], "Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.",
 			); err != nil {
 				return err
 			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
 				"agent",
+				"channel",
 				"pin",
 				"reply_to",
 				"text",
@@ -1399,7 +1414,7 @@ func validateReadPayloadJSONValue(path string, value any, description string) er
 		case "wait_sec":
 			if err := validateIntJSONValue(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Seconds to block waiting if no unread messages are immediately available.",
+				typed[key], "Seconds to wait for new messages when none are unread. Use 0 while a watch is running.",
 			); err != nil {
 				return err
 			}

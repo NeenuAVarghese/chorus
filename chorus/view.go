@@ -98,6 +98,8 @@ func (v *viewService) PostMessage(
 	switch {
 	case errors.Is(err, errPinRequiresChannel):
 		return nil, genview.MakeInvalidTarget(err)
+	case errors.Is(err, errInvalidReply):
+		return nil, genview.MakeInvalidReply(err)
 	case errors.Is(err, errHandleInUse):
 		return nil, genview.MakeHandleInUse(err)
 	default:
@@ -229,29 +231,39 @@ func (v *viewService) postMessage(
 	if p.Pin && !channel {
 		return nil, errPinRequiresChannel
 	}
+	if p.ReplyPosition != nil && (p.ReplyTo != nil || p.Kind != "human") {
+		return nil, fmt.Errorf("%w: select one original message as a person", errInvalidReply)
+	}
 
 	sw, err := v.svc.registerParticipant(ctx, p.Sender, p.Swarm, p.Kind, p.Role, nil)
 	if err != nil {
 		return nil, err
 	}
-	if channel {
-		if err := sw.subscribePoster(ctx, p.Sender, p.To); err != nil {
-			return nil, err
-		}
+	event := messageEvent{
+		Sender: p.Sender, Text: p.Text,
+		Standalone: p.ReplyTo == nil && p.ReplyPosition == nil,
 	}
-	var replyTo int
 	if p.ReplyTo != nil {
-		replyTo = *p.ReplyTo
+		event.ReplyTo = *p.ReplyTo
 	}
-	sent, err := sw.appendUnderSemaphore(ctx, p.Sender, p.To, p.Text, replyTo, p.Pin, p.Kind, true)
+	var parent *messagePosition
+	if p.ReplyPosition != nil {
+		parent = &messagePosition{Generation: p.ReplyPosition.Generation, Anchor: p.ReplyPosition.Anchor}
+	}
+	sent, err := sw.appendUnderSemaphore(ctx, p.To, event, parent, p.Pin, p.Kind, true)
 	if err != nil {
 		return nil, err
 	}
-	sentAt, err := sentAtMs(sent.entryID)
+	sentAt, err := sentAtMs(sent.position.Anchor)
 	if err != nil {
 		return nil, err
 	}
-	return &genview.PostMessageResult{Target: p.To, Message: viewMessage(sent.event, sentAt)}, nil
+	msg := viewMessage(sent.event, sent.position, sentAt)
+	if sent.event.Channel != nil {
+		// The reply kept its original's channel only after finding it current.
+		msg.Channel = &sent.event.Channel.Name
+	}
+	return &genview.PostMessageResult{Target: p.To, Message: msg}, nil
 }
 
 // viewOriginAllowed reports whether r carries no Origin header, or exactly
@@ -273,13 +285,14 @@ func viewOriginAllowed(r *http.Request, allowed map[string]struct{}) bool {
 // quoted ETag, so a waiting dashboard also learns when a dormant agent leaves.
 func viewETag(res *genview.SwarmView) (string, error) {
 	body, err := json.Marshal(struct {
-		Swarm     string
-		Agents    []*genview.Agent
-		Departed  []*genview.Departed
-		Channels  []*genview.Channel
-		Inboxes   []*genview.Inbox
-		Attention *genview.DashboardAttention `json:",omitempty"`
-	}{res.Swarm, res.Agents, res.Departed, res.Channels, res.Inboxes, res.Attention})
+		Swarm                string
+		Agents               []*genview.Agent
+		Departed             []*genview.Departed
+		Channels             []*genview.Channel
+		Inboxes              []*genview.Inbox
+		Attention            *genview.DashboardAttention `json:",omitempty"`
+		AgentLaunchAvailable *bool                       `json:",omitempty"`
+	}{res.Swarm, res.Agents, res.Departed, res.Channels, res.Inboxes, res.Attention, res.AgentLaunchAvailable})
 	if err != nil {
 		return "", fmt.Errorf("hash swarm view: %w", err)
 	}
@@ -511,6 +524,11 @@ func (v *viewService) build(
 			WatchingOnThisServer: member.watchRemaining > 0,
 			TerminalAvailable:    member.agent && terminals[member.handle],
 		}
+		// A departure request names the registration the person saw, so it
+		// cannot reach a later session that reuses the handle.
+		if record, _ := parseAgentRecord(snap[agentMapKey(member.handle)]); member.agent && record.RegistrationID != "" {
+			a.RegistrationID = &record.RegistrationID
+		}
 		if member.wakeProblem != "" {
 			a.WakeProblem = &member.wakeProblem
 		}
@@ -544,20 +562,30 @@ func (v *viewService) build(
 	readers := sw.mentionReaders(snap, slices.Concat(present, gone))
 	backlogs := make(map[string]mentionBacklog)
 	channels := []*genview.Channel{}
-	for key, topic := range snap {
-		name, ok := strings.CutPrefix(key, prefixChannel)
-		if !ok {
-			continue
+	current := newCurrentChannels(sw)
+	// One pass over the snapshot finds each channel's topic and the handles
+	// with a stored departure request in it.
+	topics := make(map[string]string)
+	requested := make(map[string][]string)
+	for key, value := range snap {
+		if name, ok := strings.CutPrefix(key, prefixChannel); ok {
+			topics[name] = value
+		} else if handle, name, ok := parseDepartureMapKey(key); ok {
+			requested[name] = append(requested[name], handle)
 		}
-		events, err := sw.snapshotTarget(ctx, name)
+	}
+	for name, topic := range topics {
+		events, generation, err := sw.snapshotTarget(ctx, name)
 		if err != nil {
 			return nil, err
 		}
+		current.record(name, generation)
 		msgs, undecoded, err := channelMessages(ctx, events, name, snap[pinMapKey(name)])
 		if err != nil {
 			return nil, err
 		}
-		channel := viewChannel(snap, subsByAgent, name, topic, msgs, undecoded)
+		lifetime := ChannelLifetime{Name: name, Generation: generation}
+		channel := viewChannel(snap, subsByAgent, lifetime, topic, msgs, undecoded, requested[name])
 		addUnreadMentions(backlogs, msgs, channel.HeadSeq, readers[name])
 		channels = append(channels, channel)
 		if attention != nil && len(msgs) > 0 {
@@ -590,7 +618,7 @@ func (v *viewService) build(
 	inboxes := []*genview.Inbox{}
 	for r := range recipients {
 		target := "@" + r
-		events, err := sw.snapshotTarget(ctx, target)
+		events, _, err := sw.snapshotTarget(ctx, target)
 		if err != nil {
 			return nil, err
 		}
@@ -604,6 +632,11 @@ func (v *viewService) build(
 			continue
 		}
 		msgs := viewMessages(stored)
+		for i, m := range stored {
+			if channel := current.name(ctx, m.Channel); channel != "" {
+				msgs[i].Channel = &channel
+			}
+		}
 		head := parseSeq(snap[headMapKey(target)])
 		if attention != nil && r == attention.Viewer {
 			attention.Conversations = appendInboxAttention(
@@ -636,6 +669,10 @@ func (v *viewService) build(
 		Inboxes:   inboxes,
 		Attention: attention,
 	}
+	if local, _ := ctx.Value(localTerminalViewKey{}).(bool); local && v.agentLaunchAvailable() {
+		available := true
+		res.AgentLaunchAvailable = &available
+	}
 	etag, err := viewETag(res)
 	if err != nil {
 		return nil, err
@@ -647,8 +684,9 @@ func (v *viewService) build(
 	return res, nil
 }
 
-// channelPin decodes the displayed plan. A missing or unreadable plan
-// cannot exclude any message from the viewer's notification count.
+// channelPin decodes the displayed plan with the lead it declares, if any
+// (see declaredLead). A missing or unreadable plan cannot exclude any message
+// from the viewer's notification count.
 func channelPin(raw string) *genview.Pin {
 	if raw == "" {
 		return nil
@@ -658,6 +696,9 @@ func channelPin(raw string) *genview.Pin {
 		return nil
 	}
 	result := &genview.Pin{Seq: pin.Seq, Sender: pin.Sender, Text: pin.Text}
+	if lead, ok := declaredLead(pin.Text); ok {
+		result.Lead = &lead
+	}
 	if pin.Human {
 		result.Human = &pin.Human
 	}
@@ -667,17 +708,21 @@ func channelPin(raw string) *genview.Pin {
 	return result
 }
 
-// viewChannel builds one channel's entry: its topic, pin, the read position
+// viewChannel builds one channel's entry: its lifetime, topic, pin, the read position
 // and mention state of each present subscribed member, msgs, its retained
-// messages, and undecoded, the number of stored entries that are missing
-// from msgs because they could not be decoded.
+// messages, undecoded, the number of stored entries that are missing from
+// msgs because they could not be decoded, and the pending departure requests
+// among those stored for the requested handles.
 func viewChannel(
 	snap map[string]string,
 	subsByAgent map[string][]string,
-	name, topic string,
+	lifetime ChannelLifetime,
+	topic string,
 	msgs []storedMessage,
 	undecoded int,
+	requested []string,
 ) *genview.Channel {
+	name := lifetime.Name
 	head := parseSeq(snap[headMapKey(name)])
 	ch := &genview.Channel{
 		Name:      name,
@@ -685,15 +730,20 @@ func viewChannel(
 		Positions: []*genview.Position{},
 		Undecoded: undecoded,
 	}
+	if lifetime.Generation != "" {
+		ch.Generation = &lifetime.Generation
+	}
 	if topic != "" {
 		ch.Topic = &topic
 	}
 	ch.Pin = channelPin(snap[pinMapKey(name)])
 	mentionAll := parseSeq(snap[mentionMapKey("all", name)])
+	var members channelMembers
 	for handle, subs := range subsByAgent {
 		if !slices.Contains(subs, name) {
 			continue
 		}
+		members.add(snap, handle)
 		read := parseSeq(snap[cursorMapKey(handle, name)])
 		mention := max(parseSeq(snap[mentionMapKey(strings.ToLower(handle), name)]), mentionAll)
 		ch.Positions = append(ch.Positions, &genview.Position{
@@ -704,6 +754,14 @@ func viewChannel(
 		})
 	}
 	slices.SortFunc(ch.Positions, func(a, b *genview.Position) int { return strings.Compare(a.Handle, b.Handle) })
+	// Each request is listed only while pending, by the same predicate read,
+	// send, and leave use, and says what it waits for by the rule the leave
+	// refusal uses; the lead that would wait for a teammate comes from the
+	// same rule, so the dashboard can say so before anyone is asked.
+	ch.Departures = channelDepartures(snap, name, requested, members)
+	if lead := leadWithTeam(snap, name, members); lead != "" {
+		ch.LeadWithTeam = &lead
+	}
 	ch.Messages = viewMessages(msgs)
 	return ch
 }
@@ -725,18 +783,28 @@ func viewBacklog(backlog mentionBacklog) (unread int, oldestMs *int64) {
 func viewMessages(stored []storedMessage) []*genview.Message {
 	msgs := make([]*genview.Message, 0, len(stored))
 	for _, m := range stored {
-		msgs = append(msgs, viewMessage(m.messageEvent, m.sentAtMs))
+		position := messagePosition{Generation: m.generation, Anchor: m.entryID}
+		msgs = append(msgs, viewMessage(m.messageEvent, position, m.sentAtMs))
 	}
 	return msgs
 }
 
 // viewMessage projects the saved message with the time it was stored.
-func viewMessage(m messageEvent, sentAt int64) *genview.Message {
+func viewMessage(m messageEvent, position messagePosition, sentAt int64) *genview.Message {
 	msg := &genview.Message{
 		Seq:      m.Seq,
 		Sender:   m.Sender,
 		Text:     m.Text,
 		SentAtMs: sentAt,
+		Position: &genview.MessagePosition{Generation: position.Generation, Anchor: position.Anchor},
+	}
+	if m.Reply.complete() {
+		msg.ReplyPosition = &genview.MessagePosition{
+			Generation: m.Reply.Position.Generation, Anchor: m.Reply.Position.Anchor,
+		}
+	}
+	if m.Standalone {
+		msg.Standalone = &m.Standalone
 	}
 	if m.ReplyTo > 0 {
 		msg.ReplyTo = &m.ReplyTo
@@ -753,6 +821,9 @@ func viewMessage(m messageEvent, sentAt int64) *genview.Message {
 	if m.Gone != "" {
 		msg.Gone = &m.Gone
 		msg.LastSeenUnix = &m.LastSeenUnix
+	}
+	if d := m.Departure; d != nil {
+		msg.Departure = &genview.DepartureRequestEvent{RequestID: d.RequestID, Handle: d.Handle, State: d.State}
 	}
 	return msg
 }

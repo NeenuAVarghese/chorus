@@ -54,6 +54,8 @@ type (
 		// verifyTerminal asks Herdr whether the process bound to a handle's
 		// terminal still runs, before that handle's expiry is recorded.
 		verifyTerminal func(context.Context, string, string) (bool, error)
+		// ownerIdentity checks the particular Herdr program a pending join names.
+		ownerIdentity func(context.Context, string, string, string) (string, bool, error)
 		// watchMu guards watching.
 		watchMu sync.Mutex
 		// watching tracks agent handles with an active blocking watch on this swarm handle.
@@ -127,12 +129,12 @@ type (
 		lines []string
 	}
 
-	// publishedMessage pairs the stored message with its Redis-assigned entry ID.
+	// publishedMessage pairs the stored message with its position in the stream.
 	publishedMessage struct {
 		// event is the model and content saved in the stream.
 		event messageEvent
-		// entryID supplies the timestamp assigned by Redis.
-		entryID string
+		// position identifies the accepted entry and supplies its storage time.
+		position messagePosition
 		// addressed lists, in lowercase, the handles a channel message is meant
 		// to wake: every @handle in its text and the author of the message it
 		// replies to. It is empty for a direct message.
@@ -221,6 +223,7 @@ func openSwarm(
 	clock func() time.Time,
 	onLeft func(context.Context, string, string),
 	verifyTerminal func(context.Context, string, string) (bool, error),
+	ownerIdentity func(context.Context, string, string, string) (string, bool, error),
 ) (*swarmHandle, error) {
 	state, err := rmap.Join(ctx, swarmStateMapName(name), rdb, rmap.WithSlidingTTL(swarmTTL))
 	if err != nil {
@@ -236,6 +239,7 @@ func openSwarm(
 		clock:          clock,
 		onLeft:         onLeft,
 		verifyTerminal: verifyTerminal,
+		ownerIdentity:  ownerIdentity,
 		watching:       make(map[string]*activeWatch),
 	}, nil
 }
@@ -616,11 +620,16 @@ func (s *swarmHandle) registerPresence(ctx context.Context, agent string, record
 	if record.RegistrationID == "" {
 		record.RegistrationID = uuid.NewString()
 	}
-	encoded, err := encodeAgentRecord(agentRecord{
+	next := agentRecord{
 		LastSeenUnix:   now.Unix(),
 		RegistrationID: record.RegistrationID,
 		Origin:         record.Origin,
-	})
+		InitialChannel: record.InitialChannel,
+	}
+	if next.InitialChannel != nil {
+		next.Gone = goneLeft
+	}
+	encoded, err := encodeAgentRecord(next)
 	if err != nil {
 		return err
 	}
@@ -703,7 +712,7 @@ func (s *swarmHandle) directory(ctx context.Context, caller string) (string, err
 	backlogs := make(map[string]mentionBacklog)
 	undecoded := make(map[string]int)
 	for _, channel := range slices.Sorted(maps.Keys(readers)) {
-		events, err := s.snapshotTarget(ctx, channel)
+		events, _, err := s.snapshotTarget(ctx, channel)
 		if err != nil {
 			return "", err
 		}
@@ -857,14 +866,20 @@ func (s *swarmHandle) mentionReaders(
 }
 
 // subscribePoster gives a local sender its first subscription to a channel.
-// Existing subscriptions keep their read positions.
+// Existing subscriptions keep their read positions. The caller holds the
+// channel lease when a post may create the channel.
 func (s *swarmHandle) subscribePoster(ctx context.Context, sender, channel string) error {
 	subs, _ := s.state.GetValues(subMapKey(sender))
 	if slices.Contains(subs, channel) {
 		return nil
 	}
-	if _, err := s.state.SetIfNotExists(ctx, channelMapKey(channel), ""); err != nil {
-		return fmt.Errorf("register channel %s: %w", channel, err)
+	if _, exists := s.state.Get(channelMapKey(channel)); !exists {
+		if _, err := s.openChannelGeneration(ctx, channel); err != nil {
+			return err
+		}
+		if _, err := s.state.SetIfNotExists(ctx, channelMapKey(channel), ""); err != nil {
+			return fmt.Errorf("register channel %s: %w", channel, err)
+		}
 	}
 	if _, err := s.state.AppendUniqueValues(ctx, subMapKey(sender), channel); err != nil {
 		return fmt.Errorf("subscribe %q to %s: %w", sender, channel, err)
@@ -886,16 +901,26 @@ func (s *swarmHandle) joinChannels(
 	channels []string,
 	topic string,
 	tail int,
+	initialChannel *ChannelLifetime,
 ) (string, error) {
+	if initialChannel != nil {
+		channels = []string{initialChannel.Name}
+		topic = ""
+	}
 	now := s.clock()
 	unique := deduplicateStrings(channels)
 	joined := make([]joinedChannel, 0, len(unique))
 	for _, ch := range unique {
-		jc, err := s.joinChannel(ctx, agent, ch, topic, tail)
+		jc, err := s.joinChannel(ctx, agent, ch, topic, tail, initialChannel)
 		if err != nil {
 			return "", err
 		}
 		joined = append(joined, jc)
+	}
+	if initialChannel != nil {
+		if err := s.completeInitialJoin(ctx, agent); err != nil {
+			return "", err
+		}
 	}
 	if err := s.state.Sync(ctx); err != nil {
 		return "", fmt.Errorf("sync channels for %q: %w", agent, err)
@@ -941,7 +966,7 @@ func (s *swarmHandle) joinChannels(
 // and keeps the channel, or after the channel was removed, and creates it anew;
 // it can never be written into a channel that is being removed.
 func (s *swarmHandle) joinChannel(
-	ctx context.Context, agent, channel, topic string, tail int,
+	ctx context.Context, agent, channel, topic string, tail int, initial *ChannelLifetime,
 ) (joinedChannel, error) {
 	ctx, release, err := s.acquireTargetLease(ctx, channel)
 	if err != nil {
@@ -955,7 +980,11 @@ func (s *swarmHandle) joinChannel(
 	}
 
 	chKey := channelMapKey(channel)
-	if topic != "" {
+	if initial != nil {
+		if _, exists := s.state.Get(chKey); !exists {
+			return joinedChannel{}, initialChannelClosed(channel)
+		}
+	} else if topic != "" {
 		if _, err := s.state.Set(ctx, chKey, topic); err != nil {
 			return joinedChannel{}, fmt.Errorf("set topic for %s: %w", channel, err)
 		}
@@ -965,13 +994,23 @@ func (s *swarmHandle) joinChannel(
 		}
 	}
 
-	events, err := s.snapshotTarget(ctx, channel)
+	events, generation, err := s.snapshotTarget(ctx, channel)
 	if err != nil {
 		return joinedChannel{}, err
 	}
+	if initial != nil && generation != initial.Generation {
+		return joinedChannel{}, initialChannelClosed(channel)
+	}
+	if generation == "" {
+		// A channel has a lifetime before its first post. On rejoin this
+		// also initializes channels created before the stream was required.
+		if _, err := s.openChannelGeneration(ctx, channel); err != nil {
+			return joinedChannel{}, err
+		}
+	}
 	snap := s.state.Map()
 	lines, headSeq, undecoded := formatTailLines(
-		ctx, s.clock(), channel, tail, snap[headMapKey(channel)], snap[pinMapKey(channel)], events,
+		ctx, channel, agent, tail, snap[headMapKey(channel)], snap[pinMapKey(channel)], events,
 	)
 	if undecoded > 0 {
 		lines = append(lines, formatUndecodedNote(channel, undecoded))
@@ -1169,6 +1208,10 @@ func (s *swarmHandle) departuresDue(
 			continue
 		}
 		switch {
+		case rec.InitialChannel != nil && !rec.Forgetting:
+			if now.Sub(time.Unix(rec.LastSeenUnix, 0)) > s.onlineWindow {
+				forgotten = append(forgotten, handle)
+			}
 		case rec.Gone == "":
 			if _, live := parseLiveAgentRecord(now, s.onlineWindow, raw, s.hasActiveWatch(handle)); !live {
 				expired = append(expired, handle)
@@ -1293,7 +1336,7 @@ func (s *swarmHandle) announceDeparture(ctx context.Context, handle, channel, go
 			return nil
 		}
 	}
-	return s.appendDeparture(ctx, handle, channel, gone, lastSeen)
+	return s.appendDeparture(ctx, handle, channel, gone, lastSeen, "")
 }
 
 // appendDeparture tells channel that handle is gone: it appends one departure
@@ -1318,11 +1361,13 @@ func (s *swarmHandle) announceDeparture(ctx context.Context, handle, channel, go
 //
 // The caller holds handle's registration lease and channel's lease, and has
 // synced the swarm state.
-func (s *swarmHandle) appendDeparture(ctx context.Context, handle, channel, gone string, lastSeen int64) error {
+func (s *swarmHandle) appendDeparture(
+	ctx context.Context, handle, channel, gone string, lastSeen int64, requestID string,
+) error {
 	if _, exists := s.state.Get(channelMapKey(channel)); !exists {
 		return nil
 	}
-	events, err := s.snapshotTarget(ctx, channel)
+	events, _, err := s.snapshotTarget(ctx, channel)
 	if err != nil {
 		return err
 	}
@@ -1366,6 +1411,8 @@ func (s *swarmHandle) appendDeparture(ctx context.Context, handle, channel, gone
 				}
 			}
 			continue
+		case msg.writtenByChorus():
+			continue
 		case msg.Sender == handle:
 			since = true
 		case addressed(extractMentionedHandles(msg.Text), msg.ReplyToSender, handle):
@@ -1398,6 +1445,9 @@ func (s *swarmHandle) appendDeparture(ctx context.Context, handle, channel, gone
 		Gone:         gone,
 		LastSeenUnix: lastSeen,
 	}
+	if requestID != "" {
+		event.Departure = &departureLine{RequestID: requestID, Handle: handle, State: departureCompleted}
+	}
 	if _, _, err := s.storeMessage(ctx, channel, &event); err != nil {
 		return err
 	}
@@ -1422,6 +1472,16 @@ func (s *swarmHandle) forget(ctx context.Context, handle string, now time.Time) 
 	key := agentMapKey(handle)
 	raw, _ := s.state.Get(key)
 	rec, valid := parseAgentRecord(raw)
+	if valid && rec.InitialChannel != nil && !rec.Forgetting {
+		if now.Sub(time.Unix(rec.LastSeenUnix, 0)) <= s.onlineWindow {
+			return nil
+		}
+		owner, matched, err := s.ownerIdentity(ctx, rec.Origin.Terminal, s.name, handle)
+		if err != nil || matched && owner == rec.Origin.Owner {
+			return nil
+		}
+		return s.dropRegistration(ctx, handle, raw)
+	}
 	due := rec.Gone != "" && now.Sub(time.Unix(rec.LastSeenUnix, 0)) > s.swarmTTL
 	if !valid || !due && !rec.Forgetting {
 		return nil
@@ -1524,6 +1584,9 @@ func (s *swarmHandle) dropRegistration(ctx context.Context, handle, raw string) 
 			return nil
 		}
 		raw = encoded
+	}
+	if err := s.endDepartures(ctx, handle, handle+" was forgotten"); err != nil {
+		return err
 	}
 	channels, _ := s.state.GetValues(subMapKey(handle))
 	for _, channel := range slices.Sorted(slices.Values(channels)) {
@@ -1675,7 +1738,11 @@ func (s *swarmHandle) leaveChannel(
 	raw, leaving := s.state.Get(leavingMapKey(agent, channel))
 	rec := parseLeaveRecord(raw)
 	if subs, _ := s.state.GetValues(subMapKey(agent)); slices.Contains(subs, channel) {
-		rec, leaving = leaveRecord{LeftUnix: now.Unix()}, true
+		requestID, err := s.checkRequestedLeave(ctx, agent, channel)
+		if err != nil {
+			return nil, err
+		}
+		rec, leaving = leaveRecord{LeftUnix: now.Unix(), RequestID: requestID}, true
 		if err := s.setLeaveRecord(ctx, agent, channel, rec); err != nil {
 			return nil, err
 		}
@@ -1807,7 +1874,25 @@ func (s *swarmHandle) finishLeave(
 		if !pending {
 			return nil
 		}
-		return s.appendDeparture(ctx, agent, channel, goneLeft, rec.LeftUnix)
+		if err := s.appendDeparture(ctx, agent, channel, goneLeft, rec.LeftUnix, rec.RequestID); err != nil {
+			return err
+		}
+		return s.endCompletedDeparture(ctx, agent, channel, rec.RequestID)
+	}
+	if rec.RequestID != "" {
+		// A person asked for this departure, so it removes nobody's history:
+		// the channel keeps its messages and loses only its pin, which can
+		// then no longer direct a member who joins later.
+		if !pending {
+			return nil
+		}
+		if _, err := s.state.Delete(ctx, pinMapKey(channel)); err != nil {
+			return fmt.Errorf("retire the pin of %s: %w", channel, err)
+		}
+		if err := s.appendDeparture(ctx, agent, channel, goneLeft, rec.LeftUnix, rec.RequestID); err != nil {
+			return err
+		}
+		return s.endCompletedDeparture(ctx, agent, channel, rec.RequestID)
 	}
 	if err := s.purgeChannel(ctx, channel, snap); err != nil {
 		return err
@@ -1921,7 +2006,7 @@ func (s *swarmHandle) purgeChannel(ctx context.Context, channel string, snap map
 		case strings.HasSuffix(k, channelSuffix) &&
 			(strings.HasPrefix(k, prefixMention) || strings.HasPrefix(k, prefixCursor) ||
 				strings.HasPrefix(k, prefixAnnounced) ||
-				strings.HasPrefix(k, prefixDashboardSeen)):
+				strings.HasPrefix(k, prefixDashboardSeen) || strings.HasPrefix(k, prefixDeparture)):
 			keys = append(keys, k)
 		case strings.HasSuffix(k, channelSuffix) && strings.HasPrefix(k, prefixLeaving):
 			rec := parseLeaveRecord(snap[k])
@@ -1969,6 +2054,7 @@ func (s *swarmHandle) publish(
 	text string,
 	replyTo int,
 	pin bool,
+	channel string,
 	waitSec int,
 	owner *watchProgram,
 	guard commitGuard,
@@ -1997,9 +2083,20 @@ func (s *swarmHandle) publish(
 	var readErr error
 	var unread []string
 	var sent *publishedMessage
+	var reportNote string
+	var placement directPlacement
 	if err := guard(ctx, nil, func(ctx context.Context) error {
 		if strings.HasPrefix(target, "#") {
 			if err := s.requireChannelMember(ctx, sender, target); err != nil {
+				return err
+			}
+		} else {
+			// The guard holds sender's registration lease, so a channel
+			// sender is subscribed to now cannot be removed before the
+			// message is stored.
+			var err error
+			placement, err = s.placeDirectMessage(ctx, sender, strings.TrimPrefix(target, "@"), channel)
+			if err != nil {
 				return err
 			}
 		}
@@ -2014,9 +2111,17 @@ func (s *swarmHandle) publish(
 		// Acquire only the destination lease, which append releases before
 		// we save any unread positions. Never hold a recipient registration.
 		var appendErr error
-		sent, appendErr = s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent", advanceOwnSend)
+		event := messageEvent{Sender: sender, Text: text, ReplyTo: replyTo, Channel: placement.channel}
+		sent, appendErr = s.appendUnderSemaphore(ctx, target, event, nil, pin, "agent", advanceOwnSend)
 		if appendErr != nil {
 			return appendErr
+		}
+		// The message is published, so a failure to record it as a handoff
+		// report changes only that note; the agent can reply again.
+		var reportErr error
+		if reportNote, reportErr = s.recordDepartureReport(ctx, sender, target, sent); reportErr != nil {
+			recordDepartureError(ctx, reportErr)
+			reportNote = fmt.Sprintf("! %s#%d: your handoff report could not be recorded. Reply again.", target, replyTo)
 		}
 		if readErr == nil && len(pending.cursors) > 0 {
 			// When the selected batch reached the message just before this
@@ -2055,10 +2160,16 @@ func (s *swarmHandle) publish(
 	if err != nil {
 		absent = append(absent, watchStatusUnavailable(ctx, err))
 	}
+	if reportNote != "" {
+		absent = append(absent, reportNote)
+	}
 	if readErr != nil && !errors.Is(readErr, errWatchReplaced) && !errors.Is(readErr, errWatchProgramEnded) {
 		absent = append(absent, readingUnavailableLine(ctx, readErr))
 	}
-	return formatSendOutput(target, sent.event.Seq, absent, unread), nil
+	if placement.notice != "" {
+		absent = append(absent, placement.notice)
+	}
+	return formatSendOutput(target, sent.event.Seq, sent.event.Channel, absent, unread), nil
 }
 
 // appendUnderSemaphore acquires the 1-slot publication semaphore for target,
@@ -2069,10 +2180,9 @@ func (s *swarmHandle) publish(
 // updated head sequence to rmap via SetAndWait before releasing the semaphore.
 func (s *swarmHandle) appendUnderSemaphore(
 	ctx context.Context,
-	sender string,
 	target string,
-	text string,
-	replyTo int,
+	event messageEvent,
+	parent *messagePosition,
 	pin bool,
 	kind string,
 	advanceSender bool,
@@ -2092,104 +2202,108 @@ func (s *swarmHandle) appendUnderSemaphore(
 	if err := s.state.Sync(ctx); err != nil {
 		return nil, fmt.Errorf("sync swarm state before publishing to %s: %w", target, err)
 	}
-	senderModel, _ := s.state.Get(modelMapKey(sender))
+	senderModel, _ := s.state.Get(modelMapKey(event.Sender))
 	if participantKind(senderModel) != kind {
-		return nil, fmt.Errorf("%w: %q belongs to a different participant kind", errHandleInUse, sender)
+		return nil, fmt.Errorf("%w: %q belongs to a different participant kind", errHandleInUse, event.Sender)
+	}
+	event.Model = senderModel
+	event.Human = senderModel == humanModel
+
+	channel := strings.HasPrefix(target, "#")
+	if parent != nil {
+		var association *channelAssociation
+		event.Reply, association, err = s.resolveDashboardReply(ctx, event.Sender, target, *parent)
+		if err != nil {
+			return nil, err
+		}
+		if channel {
+			event.ReplyTo = event.Reply.Seq
+			event.ReplyToSender = event.Reply.Sender
+		} else {
+			s.inheritChannel(ctx, &event, association)
+		}
 	}
 
-	var (
-		mentions []string
-		// replyAuthor is saved with a channel reply: the message it replies
-		// to can be trimmed while the reply is still unread.
-		replyAuthor string
-	)
-	if strings.HasPrefix(target, "#") {
+	var mentions []string
+	if channel {
+		if kind != "agent" {
+			if err := s.subscribePoster(ctx, event.Sender, target); err != nil {
+				return nil, err
+			}
+		}
 		// Pinning adds no wake of its own. A pinned message wakes the same
 		// watchers as any channel message: the handles it mentions and the
 		// author of the message it replies to. Replacing the board does not by
 		// itself cost every member a model turn.
-		mentions = extractMentionedHandles(text)
-		if replyTo > 0 {
-			var authorErr error
-			replyAuthor, authorErr = s.findMessageSender(ctx, target, replyTo)
-			if authorErr != nil {
-				return nil, authorErr
-			}
-			if replyAuthor != "" {
-				authorLower := strings.ToLower(replyAuthor)
-				if !slices.Contains(mentions, authorLower) {
-					mentions = append(mentions, authorLower)
-				}
+		mentions = extractMentionedHandles(event.Text)
+		if parent == nil && event.ReplyTo > 0 {
+			event.ReplyToSender, err = s.findMessageSender(ctx, target, event.ReplyTo)
+			if err != nil {
+				return nil, err
 			}
 		}
+		if author := strings.ToLower(event.ReplyToSender); author != "" && !slices.Contains(mentions, author) {
+			mentions = append(mentions, author)
+		}
 	}
-
-	event := messageEvent{
-		Sender:        sender,
-		Human:         senderModel == humanModel,
-		Model:         senderModel,
-		Text:          text,
-		ReplyTo:       replyTo,
-		ReplyToSender: replyAuthor,
-	}
-	payload, entryID, err := s.storeMessage(ctx, target, &event)
+	payload, position, err := s.storeMessage(ctx, target, &event)
 	if err != nil {
 		return nil, err
 	}
 	seq := event.Seq
 
-	if pin && strings.HasPrefix(target, "#") {
+	if pin && channel {
 		if _, err := s.state.Set(ctx, pinMapKey(target), string(payload)); err != nil {
 			return nil, fmt.Errorf("pin message in %s: %w", target, err)
 		}
 	}
 
 	// Mark a local poster or caught-up ordinary agent through its own post.
-	if advanceSender && (strings.HasPrefix(target, "#") || strings.EqualFold(target, "@"+sender)) {
-		curRaw, _ := s.state.Get(cursorMapKey(sender, target))
+	if advanceSender && (channel || strings.EqualFold(target, "@"+event.Sender)) {
+		curRaw, _ := s.state.Get(cursorMapKey(event.Sender, target))
 		if kind != "agent" || parseSeq(curRaw) == seq-1 {
-			if _, err := s.state.Set(ctx, cursorMapKey(sender, target), strconv.Itoa(seq)); err != nil {
+			if _, err := s.state.Set(ctx, cursorMapKey(event.Sender, target), strconv.Itoa(seq)); err != nil {
 				return nil, fmt.Errorf("advance sender cursor for %s: %w", target, err)
 			}
 		}
 	}
 
 	// A sender is not woken by its own mention, except through "@all".
-	senderLower := strings.ToLower(sender)
+	senderLower := strings.ToLower(event.Sender)
 	wake := slices.DeleteFunc(slices.Clone(mentions), func(h string) bool {
 		return h == senderLower && h != "all"
 	})
 	if err := s.commitMessage(ctx, target, seq, wake); err != nil {
 		return nil, err
 	}
-	return &publishedMessage{event: event, entryID: entryID, addressed: mentions}, nil
+	return &publishedMessage{event: event, position: position, addressed: mentions}, nil
 }
 
 // storeMessage gives event the next sequence number of target and appends it
-// to target's stream, returning the stored payload and the Redis entry ID. The
+// to target's stream, returning the stored payload and its stream position. The
 // message is not yet published: commitMessage must follow. The caller holds
 // target's lease.
 func (s *swarmHandle) storeMessage(
 	ctx context.Context, target string, event *messageEvent,
-) (payload []byte, entryID string, err error) {
+) ([]byte, messagePosition, error) {
 	seq, err := s.state.Inc(ctx, seqMapKey(target), 1)
 	if err != nil {
-		return nil, "", fmt.Errorf("increment sequence for %s: %w", target, err)
+		return nil, messagePosition{}, fmt.Errorf("increment sequence for %s: %w", target, err)
 	}
 	event.Seq = seq
-	payload, err = json.Marshal(event)
+	payload, err := json.Marshal(event)
 	if err != nil {
-		return nil, "", fmt.Errorf("encode message payload: %w", err)
+		return nil, messagePosition{}, fmt.Errorf("encode message payload: %w", err)
 	}
 	stream, err := s.openStream(target)
 	if err != nil {
-		return nil, "", err
+		return nil, messagePosition{}, err
 	}
-	entryID, err = stream.Add(ctx, eventTypeMessage, payload)
+	entryID, err := stream.Add(ctx, eventTypeMessage, payload)
 	if err != nil {
-		return nil, "", fmt.Errorf("append message to %s stream: %w", target, err)
+		return nil, messagePosition{}, fmt.Errorf("append message to %s stream: %w", target, err)
 	}
-	return payload, entryID, nil
+	return payload, messagePosition{Anchor: entryID, Generation: stream.Generation()}, nil
 }
 
 // commitMessage publishes message seq of target, already stored by
@@ -2435,7 +2549,7 @@ func (s *swarmHandle) findMessageSender(ctx context.Context, target string, seq 
 			return pinMsg.Sender, nil
 		}
 	}
-	events, err := s.snapshotTarget(ctx, target)
+	events, _, err := s.snapshotTarget(ctx, target)
 	if err != nil {
 		return "", err
 	}
@@ -2793,11 +2907,11 @@ func (s *swarmHandle) collectUnread(
 	mentionsOnly bool,
 ) (unreadBatch, error) {
 	snap := s.state.Map()
-	now := s.clock()
 	targets := s.readTargets(agent, from)
 	agentLower := strings.ToLower(agent)
 
 	var batch unreadBatch
+	channels := newCurrentChannels(s)
 
 	for _, target := range targets {
 		headSeq := parseSeq(snap[headMapKey(target)])
@@ -2818,12 +2932,21 @@ func (s *swarmHandle) collectUnread(
 			}
 		}
 
-		events, err := s.snapshotTarget(ctx, target)
+		events, _, err := s.snapshotTarget(ctx, target)
 		if err != nil {
 			return unreadBatch{}, err
 		}
-		targetLines, newSeq, more := formatDeltaLines(ctx, now, agent, target, curSeq, headSeq, limit, events)
-		batch.lines = append(batch.lines, targetLines...)
+		msgs, newSeq, more := deltaMessages(ctx, agent, target, curSeq, headSeq, 0, limit, events)
+		for _, msg := range msgs {
+			batch.lines = append(batch.lines, formatMessageLine(target, agent, channels.name(ctx, msg.Channel), msg))
+			instruction, err := s.departureInstruction(ctx, snap, agent, target, msg)
+			if err != nil {
+				return unreadBatch{}, err
+			}
+			if instruction != "" {
+				batch.lines = append(batch.lines, instruction)
+			}
+		}
 		batch.more = batch.more || more
 		if newSeq > curSeq {
 			batch.cursors = append(batch.cursors, cursorUpdate{
@@ -2886,7 +3009,7 @@ func (s *swarmHandle) collectAnnounced(
 		if mentionsOnly && channel && (mentionSeq <= after || headSeq < mentionSeq) {
 			continue
 		}
-		events, err := s.snapshotTarget(ctx, target)
+		events, _, err := s.snapshotTarget(ctx, target)
 		if err != nil {
 			return unreadBatch{}, err
 		}
@@ -2923,22 +3046,45 @@ func (s *swarmHandle) readTargets(agent, from string) []string {
 }
 
 // snapshotTarget reads the bounded event history of target using Pulse's
-// generation-fenced Stream.Snapshot. If the stream has not been created yet or
-// its previous generation was destroyed when a channel was removed,
-// snapshotTarget returns an empty slice and nil error.
-func (s *swarmHandle) snapshotTarget(ctx context.Context, target string) ([]streaming.SnapshotEvent, error) {
+// generation-fenced Stream.Snapshot and returns that generation even when
+// the stream has no posts. A missing or destroyed stream has no generation.
+func (s *swarmHandle) snapshotTarget(ctx context.Context, target string) ([]streaming.SnapshotEvent, string, error) {
 	stream, err := s.openStream(target)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	events, err := stream.Snapshot(ctx)
 	if errors.Is(err, streaming.ErrStreamNotFound) || errors.Is(err, streaming.ErrStreamDestroyed) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("snapshot stream %s: %w", target, err)
+		return nil, "", fmt.Errorf("snapshot stream %s: %w", target, err)
 	}
-	return events, nil
+	return events, stream.Generation(), nil
+}
+
+// openChannelGeneration establishes a generation for an existing channel
+// with no posts, or adopts its current one. Callers verify the channel under a
+// guard that keeps it from being removed: the channel's lease, or the
+// registration lease of a subscriber whose subscription they just checked.
+// Opening a removed channel's stream starts the next generation, which a
+// channel created later under the same name would adopt.
+func (s *swarmHandle) openChannelGeneration(ctx context.Context, channel string) (string, error) {
+	stream, err := s.openStream(channel)
+	if err != nil {
+		return "", err
+	}
+	if err := stream.Open(ctx); err != nil {
+		return "", fmt.Errorf("open the stream for %s: %w", channel, err)
+	}
+	return stream.Generation(), nil
+}
+
+// currentChannelGeneration reads the generation without opening a missing or
+// destroyed stream. It also works when the channel has no posts.
+func (s *swarmHandle) currentChannelGeneration(ctx context.Context, channel string) (string, error) {
+	generation, _, err := s.replayTargetPosition(ctx, channel, "0-0")
+	return generation, err
 }
 
 // replayTargetPosition reads a stream's current generation and a specific

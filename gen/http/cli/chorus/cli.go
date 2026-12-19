@@ -24,14 +24,14 @@ import (
 //	command (subcommand1|subcommand2|...)
 func UsageCommands() []string {
 	return []string{
-		"view (swarms|view|post-message|seen|forget|observe-terminal)",
+		"view (herdr-teams|open-agent-chooser|prepare-agent-join|swarms|view|post-message|request-departure|withdraw-departure|seen|forget|observe-terminal)",
 		"watch (collect|confirm|claim-wake)",
 	}
 }
 
 // UsageExamples produces an example of a valid invocation of the CLI tool.
 func UsageExamples() string {
-	return os.Args[0] + " " + "view swarms" + "\n" +
+	return os.Args[0] + " " + "view herdr-teams --swarm \"zD\" --channel \"m\" --generation \"3\"" + "\n" +
 		os.Args[0] + " " + "watch collect --body '{\n      \"agent\": \"sO4l\",\n      \"fresh\": false,\n      \"from\": \"#TJ\",\n      \"limit\": 30,\n      \"mentions_only\": true,\n      \"wait_sec\": 233\n   }'" + "\n" +
 		""
 }
@@ -69,6 +69,21 @@ func ParseEndpoint(
 	var (
 		viewFlags = flag.NewFlagSet("view", flag.ContinueOnError)
 
+		viewHerdrTeamsFlags          = flag.NewFlagSet("herdr-teams", flag.ExitOnError)
+		viewHerdrTeamsSwarmFlag      = new(cliStringFlag)
+		viewHerdrTeamsChannelFlag    = new(cliStringFlag)
+		viewHerdrTeamsGenerationFlag = new(cliStringFlag)
+
+		viewOpenAgentChooserFlags       = flag.NewFlagSet("open-agent-chooser", flag.ExitOnError)
+		viewOpenAgentChooserBodyFlag    = new(cliStringFlag)
+		viewOpenAgentChooserSwarmFlag   = new(cliStringFlag)
+		viewOpenAgentChooserChannelFlag = new(cliStringFlag)
+
+		viewPrepareAgentJoinFlags       = flag.NewFlagSet("prepare-agent-join", flag.ExitOnError)
+		viewPrepareAgentJoinBodyFlag    = new(cliStringFlag)
+		viewPrepareAgentJoinSwarmFlag   = new(cliStringFlag)
+		viewPrepareAgentJoinChannelFlag = new(cliStringFlag)
+
 		viewSwarmsFlags = flag.NewFlagSet("swarms", flag.ExitOnError)
 
 		viewViewFlags           = flag.NewFlagSet("view", flag.ExitOnError)
@@ -80,6 +95,16 @@ func ParseEndpoint(
 		viewPostMessageFlags     = flag.NewFlagSet("post-message", flag.ExitOnError)
 		viewPostMessageBodyFlag  = new(cliStringFlag)
 		viewPostMessageSwarmFlag = new(cliStringFlag)
+
+		viewRequestDepartureFlags      = flag.NewFlagSet("request-departure", flag.ExitOnError)
+		viewRequestDepartureBodyFlag   = new(cliStringFlag)
+		viewRequestDepartureSwarmFlag  = new(cliStringFlag)
+		viewRequestDepartureViewerFlag = new(cliStringFlag)
+
+		viewWithdrawDepartureFlags      = flag.NewFlagSet("withdraw-departure", flag.ExitOnError)
+		viewWithdrawDepartureSwarmFlag  = new(cliStringFlag)
+		viewWithdrawDepartureIDFlag     = new(cliStringFlag)
+		viewWithdrawDepartureViewerFlag = new(cliStringFlag)
 
 		viewSeenFlags      = flag.NewFlagSet("seen", flag.ExitOnError)
 		viewSeenBodyFlag   = new(cliStringFlag)
@@ -105,11 +130,26 @@ func ParseEndpoint(
 		watchClaimWakeFlags    = flag.NewFlagSet("claim-wake", flag.ExitOnError)
 		watchClaimWakeBodyFlag = new(cliStringFlag)
 	)
+	viewHerdrTeamsFlags.Var(viewHerdrTeamsSwarmFlag, "swarm", "Swarm containing the channel.")
+	viewHerdrTeamsFlags.Var(viewHerdrTeamsChannelFlag, "channel", "Existing channel name without its leading number sign.")
+	viewHerdrTeamsFlags.Var(viewHerdrTeamsGenerationFlag, "generation", "")
+	viewOpenAgentChooserFlags.Var(viewOpenAgentChooserBodyFlag, "body", "")
+	viewOpenAgentChooserFlags.Var(viewOpenAgentChooserSwarmFlag, "swarm", "Swarm containing the channel.")
+	viewOpenAgentChooserFlags.Var(viewOpenAgentChooserChannelFlag, "channel", "Existing channel name without its leading number sign.")
+	viewPrepareAgentJoinFlags.Var(viewPrepareAgentJoinBodyFlag, "body", "")
+	viewPrepareAgentJoinFlags.Var(viewPrepareAgentJoinSwarmFlag, "swarm", "Swarm containing the channel.")
+	viewPrepareAgentJoinFlags.Var(viewPrepareAgentJoinChannelFlag, "channel", "Existing channel name without its leading number sign.")
 	viewViewFlags.Var(viewViewSwarmFlag, "swarm", "Swarm name.")
 	viewViewFlags.Var(viewViewIfNoneMatchFlag, "if-none-match", "")
 	viewViewFlags.Var(viewViewViewerFlag, "viewer", "")
 	viewPostMessageFlags.Var(viewPostMessageBodyFlag, "body", "")
 	viewPostMessageFlags.Var(viewPostMessageSwarmFlag, "swarm", "Swarm containing the sender and target.")
+	viewRequestDepartureFlags.Var(viewRequestDepartureBodyFlag, "body", "")
+	viewRequestDepartureFlags.Var(viewRequestDepartureSwarmFlag, "swarm", "Swarm containing the agent and channel.")
+	viewRequestDepartureFlags.Var(viewRequestDepartureViewerFlag, "viewer", "")
+	viewWithdrawDepartureFlags.Var(viewWithdrawDepartureSwarmFlag, "swarm", "Swarm containing the request.")
+	viewWithdrawDepartureFlags.Var(viewWithdrawDepartureIDFlag, "id", "ID of the request to withdraw.")
+	viewWithdrawDepartureFlags.Var(viewWithdrawDepartureViewerFlag, "viewer", "")
 	viewSeenFlags.Var(viewSeenBodyFlag, "body", "")
 	viewSeenFlags.Var(viewSeenSwarmFlag, "swarm", "Swarm containing the conversation.")
 	viewSeenFlags.Var(viewSeenViewerFlag, "viewer", "")
@@ -122,9 +162,14 @@ func ParseEndpoint(
 	watchClaimWakeFlags.Var(watchClaimWakeBodyFlag, "body", "")
 
 	viewFlags.Usage = viewUsage
+	viewHerdrTeamsFlags.Usage = viewHerdrTeamsUsage
+	viewOpenAgentChooserFlags.Usage = viewOpenAgentChooserUsage
+	viewPrepareAgentJoinFlags.Usage = viewPrepareAgentJoinUsage
 	viewSwarmsFlags.Usage = viewSwarmsUsage
 	viewViewFlags.Usage = viewViewUsage
 	viewPostMessageFlags.Usage = viewPostMessageUsage
+	viewRequestDepartureFlags.Usage = viewRequestDepartureUsage
+	viewWithdrawDepartureFlags.Usage = viewWithdrawDepartureUsage
 	viewSeenFlags.Usage = viewSeenUsage
 	viewForgetFlags.Usage = viewForgetUsage
 	viewObserveTerminalFlags.Usage = viewObserveTerminalUsage
@@ -170,6 +215,15 @@ func ParseEndpoint(
 		switch svcn {
 		case "view":
 			switch epn {
+			case "herdr-teams":
+				epf = viewHerdrTeamsFlags
+
+			case "open-agent-chooser":
+				epf = viewOpenAgentChooserFlags
+
+			case "prepare-agent-join":
+				epf = viewPrepareAgentJoinFlags
+
 			case "swarms":
 				epf = viewSwarmsFlags
 
@@ -178,6 +232,12 @@ func ParseEndpoint(
 
 			case "post-message":
 				epf = viewPostMessageFlags
+
+			case "request-departure":
+				epf = viewRequestDepartureFlags
+
+			case "withdraw-departure":
+				epf = viewWithdrawDepartureFlags
 
 			case "seen":
 				epf = viewSeenFlags
@@ -226,6 +286,15 @@ func ParseEndpoint(
 		case "view":
 			c := viewc.NewClient(scheme, host, doer, enc, dec, restore, dialer, viewConfigurer)
 			switch epn {
+			case "herdr-teams":
+				endpoint = c.HerdrTeams()
+				data, err = viewc.BuildHerdrTeamsPayload(viewHerdrTeamsSwarmFlag.value, viewHerdrTeamsChannelFlag.value, viewHerdrTeamsGenerationFlag.value)
+			case "open-agent-chooser":
+				endpoint = c.OpenAgentChooser()
+				data, err = viewc.BuildOpenAgentChooserPayload(viewOpenAgentChooserBodyFlag.value, viewOpenAgentChooserSwarmFlag.value, viewOpenAgentChooserChannelFlag.value)
+			case "prepare-agent-join":
+				endpoint = c.PrepareAgentJoin()
+				data, err = viewc.BuildPrepareAgentJoinPayload(viewPrepareAgentJoinBodyFlag.value, viewPrepareAgentJoinSwarmFlag.value, viewPrepareAgentJoinChannelFlag.value)
 			case "swarms":
 				endpoint = c.Swarms()
 			case "view":
@@ -234,6 +303,12 @@ func ParseEndpoint(
 			case "post-message":
 				endpoint = c.PostMessage()
 				data, err = viewc.BuildPostMessagePayload(viewPostMessageBodyFlag.value, viewPostMessageSwarmFlag.value)
+			case "request-departure":
+				endpoint = c.RequestDeparture()
+				data, err = viewc.BuildRequestDeparturePayload(viewRequestDepartureBodyFlag.value, viewRequestDepartureSwarmFlag.value, viewRequestDepartureViewerFlag.value)
+			case "withdraw-departure":
+				endpoint = c.WithdrawDeparture()
+				data, err = viewc.BuildWithdrawDeparturePayload(viewWithdrawDepartureSwarmFlag.value, viewWithdrawDepartureIDFlag.value, viewWithdrawDepartureViewerFlag.value)
 			case "seen":
 				endpoint = c.Seen()
 				data, err = viewc.BuildSeenPayload(viewSeenBodyFlag.value, viewSeenSwarmFlag.value, viewSeenViewerFlag.value)
@@ -271,9 +346,14 @@ func viewUsage() {
 	fmt.Fprintln(os.Stderr, `Serves the dashboard and accepts posts from people and local services. Only requests addressed to a loopback host are accepted.`)
 	fmt.Fprintf(os.Stderr, "Usage:\n    %s [globalflags] view COMMAND [flags]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "COMMAND:")
+	fmt.Fprintln(os.Stderr, `    herdr-teams: List the local Herdr teams that can add an agent to the selected channel. An empty list means the person must first open a subscribed team in Herdr.`)
+	fmt.Fprintln(os.Stderr, `    open-agent-chooser: Open the local Herdr chooser for a subscribed team's checkout. Herdr starts an agent only after the person confirms its settings.`)
+	fmt.Fprintln(os.Stderr, `    prepare-agent-join: Record the channel selected in Herdr before starting its new agent. Chorus verifies the new local terminal, then uses this channel for the agent's first join. The agent is listed only after it declares its model and joins.`)
 	fmt.Fprintln(os.Stderr, `    swarms: List swarms with at least one participant who is active within the online window or watching, sorted by name.`)
 	fmt.Fprintln(os.Stderr, `    view: Return one swarm's agents, channels, inboxes, and retained messages. A local viewer can request their own unseen addressed message counts. The view omits those counts if the handle is reserved or belongs to an active agent or local service. With If-None-Match and wait, block until the snapshot differs or the wait ends.`)
 	fmt.Fprintln(os.Stderr, `    post-message: Publish as a person or local service and return the saved message. Posting to a channel creates it if needed and subscribes the sender.`)
+	fmt.Fprintln(os.Stderr, `    request-departure: Ask one agent to finish its work in the channel shown and leave it, as the named person. Chorus checks that the channel and agent registration match the confirmation before subscribing the person, saving the request, and publishing the line that wakes the agent. Leaving then needs a handoff report and, if the agent leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same channel and registration returns the pending request.`)
+	fmt.Fprintln(os.Stderr, `    withdraw-departure: Withdraw one pending departure request by its ID, as the named person. Chorus deletes the request and appends a line to the channel saying it was withdrawn, so the agent stops. A request that already ended is left as it is.`)
 	fmt.Fprintln(os.Stderr, `    seen: Acknowledge only the exact messages the local dashboard displayed for the named person. Repeated, trimmed or replaced entries succeed without changing other messages.`)
 	fmt.Fprintln(os.Stderr, `    forget: Forget the named agents now instead of waiting for the swarm's retention period. Each handle is forgotten only if it is still an agent that is dormant or left; a handle that resumed, is unknown, or belongs to a person or local service is skipped. Forgetting removes the agent's subscriptions, role, model, and channel read positions, and any channel only it kept. If the agent calls again, it must join again.`)
 	fmt.Fprintln(os.Stderr, `    observe-terminal: Open a read-only view of a participant's local Herdr terminal. The browser acknowledges displayed bytes and receives terminal output until it closes the pane or the terminal's binding changes.`)
@@ -281,6 +361,72 @@ func viewUsage() {
 	fmt.Fprintln(os.Stderr, "Additional help:")
 	fmt.Fprintf(os.Stderr, "    %s view COMMAND --help\n", os.Args[0])
 }
+func viewHerdrTeamsUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view herdr-teams", os.Args[0])
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -channel STRING")
+	fmt.Fprint(os.Stderr, " -generation STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `List the local Herdr teams that can add an agent to the selected channel. An empty list means the person must first open a subscribed team in Herdr.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the channel.`)
+	fmt.Fprintln(os.Stderr, `    -channel STRING: Existing channel name without its leading number sign.`)
+	fmt.Fprintln(os.Stderr, `    -generation STRING: `)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view herdr-teams --swarm \"zD\" --channel \"m\" --generation \"3\"")
+}
+
+func viewOpenAgentChooserUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view open-agent-chooser", os.Args[0])
+	fmt.Fprint(os.Stderr, " -body JSON")
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -channel STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `Open the local Herdr chooser for a subscribed team's checkout. Herdr starts an agent only after the person confirms its settings.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -body JSON: `)
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the channel.`)
+	fmt.Fprintln(os.Stderr, `    -channel STRING: Existing channel name without its leading number sign.`)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view open-agent-chooser --body '{\n      \"generation\": \"4\",\n      \"team\": \"14256b778a993b72dd85b66e55a6f0e51bb372b754bee1a27ca916542c7edb0f\"\n   }' --swarm \"I\" --channel \"j1H\"")
+}
+
+func viewPrepareAgentJoinUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view prepare-agent-join", os.Args[0])
+	fmt.Fprint(os.Stderr, " -body JSON")
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -channel STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `Record the channel selected in Herdr before starting its new agent. Chorus verifies the new local terminal, then uses this channel for the agent's first join. The agent is listed only after it declares its model and joins.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -body JSON: `)
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the channel.`)
+	fmt.Fprintln(os.Stderr, `    -channel STRING: Existing channel name without its leading number sign.`)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view prepare-agent-join --body '{\n      \"agent\": \"2Sp\",\n      \"generation\": \"48\"\n   }' --swarm \"Vy\" --channel \"wHw\"")
+}
+
 func viewSwarmsUsage() {
 	// Header with flags
 	fmt.Fprintf(os.Stderr, "%s [flags] view swarms", os.Args[0])
@@ -338,7 +484,51 @@ func viewPostMessageUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view post-message --body '{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }' --swarm \"v\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view post-message --body '{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_position\": {\n         \"anchor\": \"9-0\",\n         \"generation\": \"1\"\n      },\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }' --swarm \"v\"")
+}
+
+func viewRequestDepartureUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view request-departure", os.Args[0])
+	fmt.Fprint(os.Stderr, " -body JSON")
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -viewer STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `Ask one agent to finish its work in the channel shown and leave it, as the named person. Chorus checks that the channel and agent registration match the confirmation before subscribing the person, saving the request, and publishing the line that wakes the agent. Leaving then needs a handoff report and, if the agent leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same channel and registration returns the pending request.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -body JSON: `)
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the agent and channel.`)
+	fmt.Fprintln(os.Stderr, `    -viewer STRING: `)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view request-departure --body '{\n      \"channel\": \"#docs\",\n      \"generation\": \"4\",\n      \"handle\": \"api\",\n      \"registration_id\": \"8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01\"\n   }' --swarm \"q\" --viewer \"you\"")
+}
+
+func viewWithdrawDepartureUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view withdraw-departure", os.Args[0])
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -id STRING")
+	fmt.Fprint(os.Stderr, " -viewer STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `Withdraw one pending departure request by its ID, as the named person. Chorus deletes the request and appends a line to the channel saying it was withdrawn, so the agent stops. A request that already ended is left as it is.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the request.`)
+	fmt.Fprintln(os.Stderr, `    -id STRING: ID of the request to withdraw.`)
+	fmt.Fprintln(os.Stderr, `    -viewer STRING: `)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view withdraw-departure --swarm \"Pk\" --id \"4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77\" --viewer \"you\"")
 }
 
 func viewSeenUsage() {

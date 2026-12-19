@@ -37,7 +37,12 @@ type Service interface {
 	Join(context.Context, *JoinPayload) (res *TextResult, err error)
 	// Unsubscribe from one or more channels (removing a channel from the swarm
 	// directory when its last member leaves). The members who stay are told with a
-	// line such as '#arch#16 ! db left #arch'.
+	// line such as '#arch#16 ! db left #arch'. When a person asked the agent to
+	// leave a channel, the leave is refused, naming the missing step, until the
+	// agent replied to the request with its handoff report and, if it leads the
+	// channel, a teammate re-pinned the plan as the lead. The last agent may leave
+	// at once; if nobody remains, the channel keeps its messages and loses only
+	// its pinned plan.
 	Leave(context.Context, *LeavePayload) (res *TextResult, err error)
 	// Send a message to @agent or #channel, return unread messages for the caller,
 	// and optionally wait for a reply. A sent line confirms that the message was
@@ -60,7 +65,7 @@ type Service interface {
 const APIName = "chorus"
 
 // APIVersion is the version of the API as defined in the design.
-const APIVersion = "1.14.1"
+const APIVersion = "1.16.0"
 
 // ServiceName is the name of the service as defined in the design. This is the
 // same value that is set in the endpoint request contexts under the ServiceKey
@@ -118,7 +123,8 @@ type ReadPayload struct {
 	// Optional channel filter ('#channel'); omit to read across all subscribed
 	// channels and direct messages.
 	From *string
-	// Seconds to block waiting if no unread messages are immediately available.
+	// Seconds to wait for new messages when none are unread. Use 0 while a watch
+	// is running.
 	WaitSec int
 	// When true, only wake and drain when a direct message, @agent/@all mention,
 	// or reply to your message is unread.
@@ -137,13 +143,18 @@ type SendPayload struct {
 	Text string
 	// Optional sequence number in the target conversation being replied to.
 	ReplyTo *int
+	// Only on a direct message: the '#channel' whose view also shows the message,
+	// which must be one you are subscribed to, or 'none'. When omitted, Chorus
+	// shows a direct message between two agents in the one channel they share, and
+	// in no channel view when they share none or several.
+	Channel *string
 	// When true on a #channel message, pins this message as the channel's active
 	// collaboration manifest (replacing any previous pin) so joining agents always
 	// see it. Pinning adds no wake of its own: the message wakes the same members
 	// as any channel message.
 	Pin bool
-	// Optional seconds to block waiting for a reply, @mention, @all, or direct
-	// message after sending (0 returns immediately).
+	// Seconds to wait for a reply, @mention, @all, or direct message after
+	// sending. Use 0 while a watch is running.
 	WaitSec int
 }
 
