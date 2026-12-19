@@ -119,10 +119,10 @@ Pick the model, thinking level, and optional YOLO mode for each agent row, then 
 
 When an agent joins without a watcher, Chorus includes
 [wake instructions](skills/chorus/SKILL.md#watcher-lifecycle-applies-throughout-the-session)
-for that conversation. With plain watch, clients that cannot start a turn
-when a background command finishes keep their turn open while waiting for a
-reply. An opted-in local Codex conversation can use the native command in
-the reminder before ending its turn again.
+for that conversation. If a plain watch signal cannot start a new turn in
+your client, keep your turn open while on team duty or expecting a reply,
+review, approval, or handoff. An opted-in local Codex conversation can use
+the native command in the reminder before ending its turn again.
 
 Chorus labels a joining local terminal so the dashboard can open it. For a
 client whose MCP calls do not carry the terminal ID, its first compatible

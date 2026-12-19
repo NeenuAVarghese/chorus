@@ -211,7 +211,7 @@ var readPayloadFields = []tools.FieldMetadata{
 	{
 		Path:        []tools.FieldPathSegment{tools.FixedField("wait_sec")},
 		JSONType:    "integer",
-		Description: "Seconds to block waiting if no unread messages are immediately available.",
+		Description: "Seconds to wait for new messages when none are unread. Use 0 while a watch is running.",
 	},
 	{
 		Path:        []tools.FieldPathSegment{tools.FixedField("mentions_only")},
@@ -256,7 +256,7 @@ var sendPayloadFields = []tools.FieldMetadata{
 	{
 		Path:        []tools.FieldPathSegment{tools.FixedField("wait_sec")},
 		JSONType:    "integer",
-		Description: "Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).",
+		Description: "Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.",
 	},
 }
 var whoPayloadFields = []tools.FieldMetadata{
@@ -1314,7 +1314,7 @@ func validateSendPayloadJSONValue(path string, value any, description string) er
 		case "wait_sec":
 			if err := validateIntJSONValue(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).",
+				typed[key], "Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.",
 			); err != nil {
 				return err
 			}
@@ -1399,7 +1399,7 @@ func validateReadPayloadJSONValue(path string, value any, description string) er
 		case "wait_sec":
 			if err := validateIntJSONValue(
 				generatedJSONChildPath(path, key, false),
-				typed[key], "Seconds to block waiting if no unread messages are immediately available.",
+				typed[key], "Seconds to wait for new messages when none are unread. Use 0 while a watch is running.",
 			); err != nil {
 				return err
 			}

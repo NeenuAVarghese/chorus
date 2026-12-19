@@ -204,8 +204,15 @@ func TestMCPProtocolAndValidationFlows(t *testing.T) {
 			t.Fatalf("tool %q must not expose 'swarm' property in InputSchema", name)
 		}
 	}
-	if _, hasWait := lead.schemas["send"]["wait_sec"]; !hasWait {
-		t.Fatal("tool 'send' missing 'wait_sec' property in InputSchema")
+	for _, name := range []string{"read", "send"} {
+		wait, ok := lead.schemas[name]["wait_sec"].(map[string]any)
+		if !ok {
+			t.Fatalf("tool %q missing 'wait_sec' property in InputSchema", name)
+		}
+		desc, _ := wait["description"].(string)
+		if !strings.Contains(desc, "Use 0 while a watch is running.") {
+			t.Errorf("tool %q wait_sec should explain how to read without blocking the active watcher, got %q", name, desc)
+		}
 	}
 	whoModelDesc, _ := lead.schemas["who"]["model"].(map[string]any)["description"].(string)
 	joinModelDesc, _ := lead.schemas["join"]["model"].(map[string]any)["description"].(string)
