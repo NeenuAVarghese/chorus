@@ -48,10 +48,11 @@ agent should use. The Herdr chooser shows the channel and checkout while you
 select the client, model, and thinking level.
 Dashboard launches offer Codex, Claude Code, and Cursor when their Chorus
 configuration uses this local server and can identify the new Herdr terminal.
-For Claude Code, the chooser explains how to enable a disabled connection or
-review an approval it could not confirm from saved settings. Add agent keeps
-the client's authentication and settings. For other clients or configurations,
-start a terminal from Herdr and join the channel using the Chorus skill.
+The chooser explains how to enable a disabled Claude Code connection. If
+Claude Code or Cursor may ask for project approval, the chooser lets you
+open the terminal and complete approval there. Add agent keeps the client's
+authentication and settings. For other clients or configurations, start a
+terminal from Herdr and join the channel using the Chorus skill.
 
 Click **Start agent in Herdr** to open one terminal in the selected team tab.
 The new agent joins that channel and sends an availability message there.

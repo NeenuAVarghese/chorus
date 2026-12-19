@@ -50,6 +50,7 @@ export default class ChorusLauncher extends View {
     this.rosterMode = false;
     this.error = "";
     this.peerSetup = [];
+    this.peerApproval = [];
     this.busy = false;
     this.loading = true;
     this.update = null;
@@ -119,6 +120,7 @@ export default class ChorusLauncher extends View {
       });
       this.agents = agents.filter(agent => result.eligible.includes(agent.key));
       this.peerSetup = result.blocked;
+      this.peerApproval = result.approval;
       if (!this.agents.length) {
         if (!this.peerSetup.length) {
           throw new Error("Install Codex, Claude Code, or Cursor from Herdr’s New Agent menu, then reopen Add agent.");
@@ -692,6 +694,9 @@ export default class ChorusLauncher extends View {
   renderPeerChooser(cx) {
     const t = theme();
     const reason = !this.loading && !this.busy && !this.error && this.rows.length ? this.blockingReason() : "";
+    const selected = this.agents.find(agent => agent.key === this.rows[0]?.key);
+    const approvalName = this.peerApproval.includes(selected?.key) ? selected.name : "";
+    const startLabel = approvalName ? `Open ${approvalName} in Herdr` : "Start agent in Herdr";
     return v_flex().id("chorus-add-peer").size_full().p(22).gap(14).bg(t.popover).text_color(t.foreground).track_focus(this.handle)
       .child(div().text_size(20).font_semibold().child(`Add agent to ${this.addContext.channel}`))
       .child(div().text_size(13).child(`${this.swarm} · ${this.space?.name ?? this.addContext.space}`))
@@ -699,12 +704,14 @@ export default class ChorusLauncher extends View {
       .when(this.loading, el => el.child(div().child("Checking this channel and checkout…")))
       .when(!this.peer, el => el.children(this.rows.map((row, index) => this.renderRow(row, index))))
       .when(!this.peer, el => el.children(this.peerSetup.map(message => div().text_size(13).text_color(t.muted).child(message))))
+      .when(!this.peer && Boolean(approvalName), el => el.child(div().text_size(13).text_color(t.muted).child(
+        `${approvalName} may ask you to approve Chorus in the new terminal before the agent can join.`)))
       .when(Boolean(this.error), el => el.child(div().text_size(13).text_color(t.blocked).child(this.error)))
       .when(Boolean(reason), el => el.child(div().text_size(13).text_color(t.muted).child(reason)))
       .when(Boolean(this.peer), el => el.child(div().text_size(13).child(
         `The terminal is open. Chorus will show @${this.peer.handle} when it joins ${this.addContext.channel}.`)))
       .child(h_flex().gap(8)
-        .when(!this.peer, el => el.child(this.button("chorus-start-peer", this.busy ? "Starting agent…" : "Start agent in Herdr",
+        .when(!this.peer, el => el.child(this.button("chorus-start-peer", this.busy ? "Opening terminal…" : startLabel,
           this.buttons.start, cx => this.startPeer(cx), this.ready(), true)))
         .when(Boolean(this.peer), el => el.child(this.button("chorus-open-team", "Open team in Herdr",
           this.buttons.start, () => run("tab.select", { id: this.addContext.tab }), true, true))));

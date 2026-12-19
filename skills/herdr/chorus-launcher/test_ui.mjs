@@ -66,7 +66,7 @@ function catalogFor(key) {
 }
 
 // Native rendering is checked by Herdr; this host records interactive callbacks.
-function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0, 2), root = '/project', sharedStore = {}, commandResult, addContext, blockedClients = {} } = {}) {
+function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0, 2), root = '/project', sharedStore = {}, commandResult, addContext, blockedClients = {}, approval = [] } = {}) {
   const controls = new Map();
   const focus = [];
   const scrolls = [];
@@ -131,6 +131,7 @@ function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0,
       return {
         eligible: supported.filter(agent => !Object.hasOwn(blockedClients, agent.key)).map(agent => agent.key),
         blocked: Object.values(blockedClients),
+        approval,
       };
     }
     launches.push(JSON.parse(JSON.stringify(request)));
@@ -196,6 +197,21 @@ test('a supported client with incompatible setup has a recovery without hiding o
   assert.deepEqual(Array.from(h.view.agents, agent => agent.key), ['codex']);
   assert.match(h.texts.join(' '), /Enable Chorus from \/mcp in Claude Code/);
   assert.deepEqual(h.launches, []);
+});
+
+test('a client that may need approval asks the person to open its terminal', async () => {
+  const target = { space: 'sp2', root: '/example', swarm: 'work', channel: '#reports', attempt: 'attempt' };
+  const h = harness({ addContext: target, agents: DEFAULT_AGENTS.filter(agent => agent.key === 'cursor'), approval: ['cursor'] });
+  await h.settle();
+  h.render();
+  assert.ok(h.texts.includes('Open Cursor in Herdr'));
+  assert.match(h.texts.join(' '), /Cursor may ask you to approve Chorus in the new terminal/);
+  assert.deepEqual(h.launches, []);
+  h.click('chorus-start-peer');
+  await h.settle();
+  assert.equal(h.launches.length, 1);
+  h.render();
+  assert.match(h.texts.join(' '), /when it joins #reports/);
 });
 
 for (const notice of ['Update available: chorus v0.9.0 -> v0.10.0 (https://github.com/goadesign/chorus/releases/tag/v0.10.0)', 'Restart needed: chorus binary is v0.10.0, running server is v0.9.0']) {

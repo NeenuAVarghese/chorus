@@ -102,19 +102,21 @@ def inspect_clients(request, app, core):
     """Report installed clients that can keep their local Chorus connection."""
     target = request["target"]
     inspect_target(target, app, core)
-    eligible, blocked = [], []
+    eligible, blocked, approval = [], [], []
     for agent in request["agents"]:
         if agent["key"] not in PEER_CLIENTS:
             continue
         try:
-            connection_options(agent, target)
+            _, may_require_approval = connection_options(agent, target)
         except SetupRequired as error:
             blocked.append(str(error))
         except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired):
             blocked.append(connection_help(agent))
         else:
             eligible.append(agent["key"])
-    return {"eligible": eligible, "blocked": blocked}
+            if may_require_approval:
+                approval.append(agent["key"])
+    return {"eligible": eligible, "blocked": blocked, "approval": approval}
 
 
 def connection_help(agent):
@@ -126,7 +128,7 @@ def connection_help(agent):
 
 
 def connection_options(agent, target):
-    """Check the existing Chorus connection, preserving its endpoint and authorization."""
+    """Return launch arguments and whether the client may ask for project approval."""
     agent_command(agent)
     client = agent["key"]
     if client not in PEER_CLIENTS:
@@ -153,15 +155,15 @@ def connection_options(agent, target):
             raise ValueError(error)
         header = terminal_header(server.get("env_http_headers"))
         if header == "HC_TERMINAL_ID":
-            return []
+            return [], False
         if header is None:
-            return ["-c", 'mcp_servers.chorus.env_http_headers.Chorus-Terminal="HC_TERMINAL_ID"']
+            return ["-c", 'mcp_servers.chorus.env_http_headers.Chorus-Terminal="HC_TERMINAL_ID"'], False
         raise ValueError(error)
 
     if len(agent["run"]) != 1:
         raise ValueError(f"Select the installed {agent['name']} client directly in Herdr, then reopen Add agent.")
     try:
-        server = configured_json_server(client, root)
+        server, may_require_approval = configured_json_server(client, root)
     except SetupRequired:
         raise
     except (OSError, ValueError):
@@ -173,12 +175,12 @@ def connection_options(agent, target):
         raise ValueError(error)
     forms = {"${HC_TERMINAL_ID}", "${HC_TERMINAL_ID:-}"} if client == "claude" else {"${env:HC_TERMINAL_ID}"}
     if terminal_header(server.get("headers")) in forms:
-        return []
+        return [], may_require_approval
     raise ValueError(error)
 
 
 def configured_json_server(client, root):
-    """Read only the highest-priority Chorus entry in the normal client setup."""
+    """Read the highest-priority Chorus entry and any saved project approval."""
     def object_value(value):
         if not isinstance(value, dict):
             raise ValueError("The client MCP configuration must use JSON objects.")
@@ -208,40 +210,51 @@ def configured_json_server(client, root):
         if claude_lists_chorus(local, "disabledMcpServers"):
             raise SetupRequired("Enable Chorus from /mcp in Claude Code for this checkout, then reopen Add agent.")
         entry = chorus_entry(local)
+        if entry is not None:
+            return entry, False
+        entry = chorus_entry(read(root / ".mcp.json"))
         if entry is None:
-            entry = chorus_entry(read(root / ".mcp.json"))
-            if entry is not None:
-                settings = read(settings_dir / "settings.json")
-                if any(claude_lists_chorus(profile, "disabledMcpjsonServers") for profile in (
-                    local, settings, read(root / ".claude" / "settings.json"), read(root / ".claude" / "settings.local.json"),
-                )):
-                    raise SetupRequired("Claude Code settings reject the Chorus connection for this checkout. "
-                                        "Review disabledMcpjsonServers in Claude Code settings, then reopen Add agent.")
-                # Use explicit user approval or a decision already saved by Claude
-                # for this trusted checkout. Repository files cannot grant approval here.
-                approved = (
-                    settings.get("enableAllProjectMcpServers") is True
-                    or claude_lists_chorus(settings, "enabledMcpjsonServers")
-                )
-                if not approved and not (
-                    local.get("hasTrustDialogAccepted") is True and claude_lists_chorus(local, "enabledMcpjsonServers")
-                ):
-                    raise SetupRequired(
-                        "Open Claude Code in this checkout to review the Chorus connection approval, then reopen Add agent. "
-                        "If Add agent still can’t confirm approval, join the channel from Claude Code in Herdr."
-                    )
-        return chorus_entry(user) if entry is None else entry
+            return chorus_entry(user), False
+        settings = (
+            read(settings_dir / "settings.json"),
+            read(root / ".claude" / "settings.json"),
+            read(root / ".claude" / "settings.local.json"),
+        )
+        return entry, not claude_project_approved(root, local, settings)
 
     managed = (Path("/Library/Application Support/Cursor"), Path("/etc/cursor"))
     if any((folder / "private-inference.toml").is_file() for folder in managed):
         raise ValueError("Managed Cursor settings require an administrator to verify this connection.")
-    # In Cursor's standard setup, a project entry replaces the user entry.
-    paths = (root / ".cursor" / "mcp.json", Path.home() / ".cursor" / "mcp.json")
-    for path in paths:
-        entry = chorus_entry(read(path))
-        if entry is not None:
-            return entry
-    return None
+    # Cursor decides project approval in its own terminal. The project
+    # entry takes precedence even if a user entry points at the same server.
+    entry = chorus_entry(read(root / ".cursor" / "mcp.json"))
+    if entry is not None:
+        return entry, True
+    return chorus_entry(read(Path.home() / ".cursor" / "mcp.json")), False
+
+
+def claude_project_approved(root, workspace, settings):
+    """Honor known refusals and Claude's documented saved project approvals."""
+    if any(claude_lists_chorus(profile, "disabledMcpjsonServers") for profile in (workspace, *settings)):
+        raise SetupRequired("Claude Code settings reject the Chorus connection for this checkout. "
+                            "Review disabledMcpjsonServers in Claude Code settings, then reopen Add agent.")
+    user, shared, local = settings
+    enabled = "enabledMcpjsonServers"
+    enable_all = "enableAllProjectMcpServers"
+    sources = [user]
+    if workspace.get("hasTrustDialogAccepted") is True:
+        sources.append(shared)
+        if enabled in local or enable_all in local:
+            index = subprocess.run(
+                ["git", "ls-files", "-z", "--", ".claude/settings.local.json"], cwd=root,
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=6,
+            )
+            if index.returncode:
+                return False
+            if not index.stdout:
+                sources.append(local)
+    approve_all = next((profile[enable_all] for profile in reversed(sources) if enable_all in profile), False)
+    return approve_all is True or any(claude_lists_chorus(profile, enabled) for profile in sources)
 
 
 def claude_lists_chorus(profile, field):
@@ -299,7 +312,7 @@ def start(request, app, core, directory):
         return {"terminal": existing[0]["address"], "handle": handle}
     if uncertain:
         raise RuntimeError("Herdr could not confirm the earlier start. Check the team tab before starting another agent.")
-    options = connection_options(agent, target)
+    options, _ = connection_options(agent, target)
 
     # The desktop split cannot set labels at creation. Give the terminal
     # process a short entry point that claims its own address before it

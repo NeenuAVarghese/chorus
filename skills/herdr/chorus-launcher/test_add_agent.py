@@ -45,9 +45,9 @@ class AddPeerTest(unittest.TestCase):
         prepare = patch.object(add_agent, "prepare_join")
         self.prepare = prepare.start()
         self.addCleanup(prepare.stop)
-        connection = patch.object(add_agent, "connection_options", return_value=[
+        connection = patch.object(add_agent, "connection_options", return_value=([
             "-c", 'mcp_servers.chorus.env_http_headers.Chorus-Terminal="HC_TERMINAL_ID"',
-        ])
+        ], False))
         self.connection = connection.start()
         self.addCleanup(connection.stop)
         check = patch.object(add_agent, "verify_subscription")
@@ -191,9 +191,9 @@ class ClientConnectionTest(unittest.TestCase):
         }
         with patch.object(add_agent.subprocess, "run") as run:
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps({"enabled": True, "transport": transport}))
-            self.assertEqual(add_agent.connection_options(agent, target), [
+            self.assertEqual(add_agent.connection_options(agent, target), ([
                 "-c", 'mcp_servers.chorus.env_http_headers.Chorus-Terminal="HC_TERMINAL_ID"',
-            ])
+            ], False))
             transport["url"] = "https://example.com/mcp"
             run.return_value.stdout = json.dumps({"enabled": True, "transport": transport})
             with self.assertRaisesRegex(ValueError, "Connect Codex to this local Chorus server"):
@@ -209,46 +209,64 @@ class ClientConnectionTest(unittest.TestCase):
             with self.subTest(client=key):
                 agent = {"key": key, "name": name, "run": [key]}
                 configured = {"type": "http", "url": target["origin"] + "/mcp", "headers": {"Authorization": "${TOKEN}"}}
-                with patch.object(add_agent, "configured_json_server", return_value=configured):
+                with patch.object(add_agent, "configured_json_server", return_value=(configured, False)):
                     with self.assertRaisesRegex(ValueError, f"Connect {name} to this local Chorus server"):
                         add_agent.connection_options(agent, target)
                     configured["headers"]["Chorus-Terminal"] = header
-                    self.assertEqual(add_agent.connection_options(agent, target), [])
+                    self.assertEqual(add_agent.connection_options(agent, target), ([], False))
                     self.assertEqual(configured["headers"]["Authorization"], "${TOKEN}")
 
-    def test_checkout_connection_wins_over_shadowed_user_connection(self):
+    def test_claude_checkout_connection_wins_over_shadowed_user_connection(self):
+        origin = "http://localhost:9440"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "home"
+            root = Path(directory) / "checkout"
+            root.mkdir()
+            (home / ".claude").mkdir(parents=True)
+            (home / ".claude" / "settings.json").write_text(json.dumps({"enabledMcpjsonServers": ["chorus"]}))
+            remote = {"type": "http", "url": "https://example.com/mcp"}
+            (home / ".claude.json").write_text(json.dumps({"mcpServers": {"chorus": remote}}))
+            entry = {"type": "http", "url": origin + "/mcp", "headers": {"Chorus-Terminal": "${HC_TERMINAL_ID:-}"}}
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"chorus": entry}}))
+            with patch.object(Path, "home", return_value=home), patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""}):
+                self.assertEqual(add_agent.connection_options(
+                    {"key": "claude", "name": "Claude Code", "run": ["claude"]}, {"root": str(root), "origin": origin},
+                ), ([], False))
+
+    def test_cursor_project_connection_may_require_approval_even_with_user_setup(self):
+        """A project entry takes precedence over a compatible user entry."""
         origin = "http://localhost:9440"
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / "home"
             root = Path(directory) / "checkout"
             for folder in (home / ".cursor", root / ".cursor"):
                 folder.mkdir(parents=True)
-            (home / ".claude").mkdir()
-            (home / ".claude" / "settings.json").write_text(json.dumps({"enabledMcpjsonServers": ["chorus"]}))
-            remote = {"type": "http", "url": "https://example.com/mcp"}
-            for path in (home / ".claude.json", home / ".cursor" / "mcp.json"):
-                path.write_text(json.dumps({"mcpServers": {"chorus": remote}}))
-            clients = (
-                ("claude", "Claude Code", root / ".mcp.json", "${HC_TERMINAL_ID:-}"),
-                ("cursor", "Cursor", root / ".cursor" / "mcp.json", "${env:HC_TERMINAL_ID}"),
-            )
-            with patch.object(Path, "home", return_value=home), patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""}):
-                for key, name, path, header in clients:
-                    with self.subTest(client=key):
-                        entry = {"type": "http", "url": origin + "/mcp", "headers": {"Chorus-Terminal": header}}
-                        path.write_text(json.dumps({"mcpServers": {"chorus": entry}}))
-                        self.assertEqual(add_agent.connection_options(
-                            {"key": key, "name": name, "run": [key]}, {"root": str(root), "origin": origin},
-                        ), [])
+                entry = {"url": origin + "/mcp", "headers": {"Chorus-Terminal": "${env:HC_TERMINAL_ID}"}}
+                (folder / "mcp.json").write_text(json.dumps({"mcpServers": {"chorus": entry}}))
+            request = {
+                "target": {"root": str(root), "origin": origin},
+                "agents": [
+                    {"key": "cursor", "name": "Cursor", "run": ["cursor-agent"]},
+                    {"key": "codex", "name": "Codex", "run": ["codex"]},
+                ],
+            }
+            codex = {"enabled": True, "transport": {"type": "streamable_http", "url": origin + "/mcp"}}
+            with patch.object(add_agent, "inspect_target"), patch.object(Path, "home", return_value=home), \
+                    patch.object(add_agent.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(codex))) as run:
+                result = add_agent.inspect_clients(request, None, None)
+                self.assertEqual(result, {"eligible": ["cursor", "codex"], "approval": ["cursor"], "blocked": []})
+                self.assertEqual(run.call_args.args[0], ["codex", "mcp", "get", "chorus", "--json"])
+                run.assert_called_once()
 
     def test_malformed_config_does_not_hide_the_other_client(self):
         origin = "http://localhost:9440"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / ".mcp.json").write_text("[]")
-            (root / ".cursor").mkdir()
+            home = root / "home"
+            (home / ".cursor").mkdir(parents=True)
             entry = {"url": origin + "/mcp", "headers": {"Chorus-Terminal": "${env:HC_TERMINAL_ID}"}}
-            (root / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {"chorus": entry}}))
+            (home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {"chorus": entry}}))
             request = {
                 "target": {"root": str(root), "origin": origin},
                 "agents": [
@@ -256,10 +274,11 @@ class ClientConnectionTest(unittest.TestCase):
                     {"key": "cursor", "name": "Cursor", "run": ["cursor-agent"]},
                 ],
             }
-            with patch.object(add_agent, "inspect_target"), patch.object(Path, "home", return_value=root), \
+            with patch.object(add_agent, "inspect_target"), patch.object(Path, "home", return_value=home), \
                     patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""}):
                 self.assertEqual(add_agent.inspect_clients(request, None, None), {
                     "eligible": ["cursor"],
+                    "approval": [],
                     "blocked": ["Connect Claude Code to this local Chorus server, then reopen Add agent. "
                                 "For a new connection, run `chorus setup --global`."],
                 })
@@ -285,8 +304,9 @@ class ClientConnectionTest(unittest.TestCase):
             allow = {"enabledMcpjsonServers": ["chorus"]}
             for source, workspace, user_settings, repo_settings, recovery in (
                 ("user", {"disabledMcpServers": ["chorus"]}, {}, {}, "Enable Chorus from /mcp"),
-                ("project", {}, {}, allow, "review the Chorus connection approval"),
-                ("project", {"hasTrustDialogAccepted": True, **allow}, {}, {}, ""),
+                ("project", {}, {}, allow, None),
+                ("project", {"hasTrustDialogAccepted": True},
+                 {"enableAllProjectMcpServers": True}, {"enableAllProjectMcpServers": False}, None),
                 ("project", {}, allow, {"disabledMcpjsonServers": ["chorus"]}, "reject the Chorus connection"),
             ):
                 with self.subTest(source=source, workspace=workspace, settings=repo_settings):
@@ -303,10 +323,37 @@ class ClientConnectionTest(unittest.TestCase):
                         run.assert_not_called()
                     if recovery:
                         self.assertEqual(result["eligible"], ["cursor"])
+                        self.assertEqual(result["approval"], [])
                         self.assertEqual(len(result["blocked"]), 1)
                         self.assertIn(recovery, result["blocked"][0])
                     else:
-                        self.assertEqual(result, {"eligible": ["claude", "cursor"], "blocked": []})
+                        self.assertEqual(result, {"eligible": ["claude", "cursor"], "approval": ["claude"], "blocked": []})
+
+    def test_claude_uses_local_approval_only_for_a_trusted_checkout_with_untracked_settings(self):
+        """The normal approval dialog saves a per-server decision in local settings."""
+        origin = "http://localhost:9440"
+        agent = {"key": "claude", "name": "Claude Code", "run": ["claude"]}
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "home"
+            root = Path(directory) / "checkout"
+            home.mkdir()
+            (root / ".claude").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, stdin=subprocess.DEVNULL)
+            entry = {"url": origin + "/mcp", "headers": {"Chorus-Terminal": "${HC_TERMINAL_ID:-}"}}
+            (root / ".mcp.json").write_text(json.dumps({"mcpServers": {"chorus": entry}}))
+            local = ".claude/settings.local.json"
+            (root / local).write_text(json.dumps({"enabledMcpjsonServers": ["chorus"]}))
+            target = {"root": str(root), "origin": origin}
+            with patch.object(Path, "home", return_value=home), patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""}):
+                self.assertEqual(add_agent.connection_options(agent, target), ([], True))
+                profile = {"projects": {str(root.resolve()): {"hasTrustDialogAccepted": True}}}
+                (home / ".claude.json").write_text(json.dumps(profile))
+                self.assertEqual(add_agent.connection_options(agent, target), ([], False))
+                subprocess.run(
+                    ["git", "-C", str(root), "-c", "core.excludesFile=/dev/null", "add", "--", local],
+                    check=True, stdin=subprocess.DEVNULL,
+                )
+                self.assertEqual(add_agent.connection_options(agent, target), ([], True))
 
 
 if __name__ == "__main__":
