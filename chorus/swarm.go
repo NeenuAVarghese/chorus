@@ -609,12 +609,17 @@ func (s *swarmHandle) updatePresence(
 }
 
 // registerPresence makes a declared participant visible to other callers.
-// An empty id starts a new registration; otherwise this is a repeat join.
-func (s *swarmHandle) registerPresence(ctx context.Context, agent, id string, now time.Time) error {
-	if id == "" {
-		id = uuid.NewString()
+// A record without an ID starts a new registration. A repeat join preserves
+// the identity and origin while making the registered participant reachable.
+func (s *swarmHandle) registerPresence(ctx context.Context, agent string, record agentRecord, now time.Time) error {
+	if record.RegistrationID == "" {
+		record.RegistrationID = uuid.NewString()
 	}
-	encoded, err := encodeAgentRecord(agentRecord{LastSeenUnix: now.Unix(), RegistrationID: id})
+	encoded, err := encodeAgentRecord(agentRecord{
+		LastSeenUnix:   now.Unix(),
+		RegistrationID: record.RegistrationID,
+		Origin:         record.Origin,
+	})
 	if err != nil {
 		return err
 	}

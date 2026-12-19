@@ -173,6 +173,7 @@ func NewHTTPHandler(svc *Service, origins ...string) http.Handler {
 	chorusEndpoints := genchorus.NewEndpoints(svc)
 	mcpAdapter := genmcpchorus.NewMCPAdapter(chorusEndpoints, nil)
 	mcpEndpoints := genmcpchorus.NewEndpoints(mcpAdapter)
+	mcpEndpoints.ToolsCall = withMCPOrigin(mcpEndpoints.ToolsCall)
 	mux := goahttp.NewMuxer()
 	srv := genmcpchorussrv.New(
 		mcpEndpoints,
@@ -350,6 +351,11 @@ func (s *Service) Leave(ctx context.Context, p *genchorus.LeavePayload) (res *ge
 		return nil, err
 	}
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
+	raw, _ := sw.state.Get(agentMapKey(p.Agent))
+	record, _ := parseAgentRecord(raw)
+	if err := s.checkRegistrationOrigin(ctx, sw, p.Agent, record.Origin); err != nil {
+		return nil, err
+	}
 	if err := s.checkTerminalLeave(ctx, sw.name, p.Agent); err != nil {
 		return nil, err
 	}

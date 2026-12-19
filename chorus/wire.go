@@ -82,6 +82,9 @@ type (
 		// preserves it while the handle remains registered. An absent value
 		// identifies a record last written by an older daemon.
 		RegistrationID string `json:"registration_id,omitempty"`
+		// Origin distinguishes registrations written by older servers from
+		// an ordinary caller or a particular local Codex thread.
+		Origin *registrationOrigin `json:"origin,omitempty"`
 		// Gone is empty while the handle is reachable. The departure check
 		// sets it to goneExpired once it has found the handle unreachable
 		// and told its channels, and leave sets it to goneLeft when the
