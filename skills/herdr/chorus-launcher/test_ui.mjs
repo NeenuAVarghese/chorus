@@ -66,7 +66,7 @@ function catalogFor(key) {
 }
 
 // Native rendering is checked by Herdr; this host records interactive callbacks.
-function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0, 2), root = '/project', sharedStore = {}, commandResult, addContext, blockedClients = [] } = {}) {
+function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0, 2), root = '/project', sharedStore = {}, commandResult, addContext, blockedClients = {} } = {}) {
   const controls = new Map();
   const focus = [];
   const scrolls = [];
@@ -129,8 +129,8 @@ function harness({ initial = [], roster = null, agents = DEFAULT_AGENTS.slice(0,
       assert.equal(request.target, addContext);
       const supported = request.agents.filter(agent => ['claude', 'codex', 'cursor'].includes(agent.key));
       return {
-        eligible: supported.filter(agent => !blockedClients.includes(agent.key)).map(agent => agent.key),
-        blocked: supported.filter(agent => blockedClients.includes(agent.key)).map(agent => agent.name),
+        eligible: supported.filter(agent => !Object.hasOwn(blockedClients, agent.key)).map(agent => agent.key),
+        blocked: Object.values(blockedClients),
       };
     }
     launches.push(JSON.parse(JSON.stringify(request)));
@@ -190,11 +190,11 @@ test('a client without a supported local connection cannot start from Add agent'
 
 test('a supported client with incompatible setup has a recovery without hiding other choices', async () => {
   const target = { space: 'sp2', root: '/example', swarm: 'work', channel: '#reports', attempt: 'attempt' };
-  const h = harness({ addContext: target, blockedClients: ['claude'] });
+  const h = harness({ addContext: target, blockedClients: { claude: 'Enable Chorus from /mcp in Claude Code for this checkout, then reopen Add agent.' } });
   await h.settle();
   h.render();
   assert.deepEqual(Array.from(h.view.agents, agent => agent.key), ['codex']);
-  assert.match(h.texts.join(' '), /Connect Claude Code to this local Chorus server/);
+  assert.match(h.texts.join(' '), /Enable Chorus from \/mcp in Claude Code/);
   assert.deepEqual(h.launches, []);
 });
 

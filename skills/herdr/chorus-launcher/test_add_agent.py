@@ -223,6 +223,8 @@ class ClientConnectionTest(unittest.TestCase):
             root = Path(directory) / "checkout"
             for folder in (home / ".cursor", root / ".cursor"):
                 folder.mkdir(parents=True)
+            (home / ".claude").mkdir()
+            (home / ".claude" / "settings.json").write_text(json.dumps({"enabledMcpjsonServers": ["chorus"]}))
             remote = {"type": "http", "url": "https://example.com/mcp"}
             for path in (home / ".claude.json", home / ".cursor" / "mcp.json"):
                 path.write_text(json.dumps({"mcpServers": {"chorus": remote}}))
@@ -257,8 +259,54 @@ class ClientConnectionTest(unittest.TestCase):
             with patch.object(add_agent, "inspect_target"), patch.object(Path, "home", return_value=root), \
                     patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""}):
                 self.assertEqual(add_agent.inspect_clients(request, None, None), {
-                    "eligible": ["cursor"], "blocked": ["Claude Code"],
+                    "eligible": ["cursor"],
+                    "blocked": ["Connect Claude Code to this local Chorus server, then reopen Add agent. "
+                                "For a new connection, run `chorus setup --global`."],
                 })
+
+    def test_claude_approval_keeps_other_clients_available(self):
+        """Saved workspace decisions govern the chooser without probing a server."""
+        origin = "http://localhost:9440"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "home"
+            root = Path(directory) / "checkout"
+            for folder in (root / ".claude", home / ".cursor", home / ".claude"):
+                folder.mkdir(parents=True)
+            claude_entry = {"url": origin + "/mcp", "headers": {"Chorus-Terminal": "${HC_TERMINAL_ID:-}"}}
+            cursor_entry = {"url": origin + "/mcp", "headers": {"Chorus-Terminal": "${env:HC_TERMINAL_ID}"}}
+            (home / ".cursor" / "mcp.json").write_text(json.dumps({"mcpServers": {"chorus": cursor_entry}}))
+            request = {
+                "target": {"root": str(root), "origin": origin},
+                "agents": [
+                    {"key": "claude", "name": "Claude Code", "run": ["claude"]},
+                    {"key": "cursor", "name": "Cursor", "run": ["cursor-agent"]},
+                ],
+            }
+            allow = {"enabledMcpjsonServers": ["chorus"]}
+            for source, workspace, user_settings, repo_settings, recovery in (
+                ("user", {"disabledMcpServers": ["chorus"]}, {}, {}, "Enable Chorus from /mcp"),
+                ("project", {}, {}, allow, "review the Chorus connection approval"),
+                ("project", {"hasTrustDialogAccepted": True, **allow}, {}, {}, ""),
+                ("project", {}, allow, {"disabledMcpjsonServers": ["chorus"]}, "reject the Chorus connection"),
+            ):
+                with self.subTest(source=source, workspace=workspace, settings=repo_settings):
+                    profile = {"projects": {str(root.resolve()): workspace}}
+                    project = {}
+                    (profile if source == "user" else project)["mcpServers"] = {"chorus": claude_entry}
+                    (home / ".claude.json").write_text(json.dumps(profile))
+                    (home / ".claude" / "settings.json").write_text(json.dumps(user_settings))
+                    (root / ".mcp.json").write_text(json.dumps(project))
+                    (root / ".claude" / "settings.json").write_text(json.dumps(repo_settings))
+                    with patch.object(add_agent, "inspect_target"), patch.object(Path, "home", return_value=home), \
+                            patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""}), patch.object(add_agent.subprocess, "run") as run:
+                        result = add_agent.inspect_clients(request, None, None)
+                        run.assert_not_called()
+                    if recovery:
+                        self.assertEqual(result["eligible"], ["cursor"])
+                        self.assertEqual(len(result["blocked"]), 1)
+                        self.assertIn(recovery, result["blocked"][0])
+                    else:
+                        self.assertEqual(result, {"eligible": ["claude", "cursor"], "blocked": []})
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ export default class ChorusLauncher extends View {
     this.root = "";
     this.rosterMode = false;
     this.error = "";
-    this.peerSetup = "";
+    this.peerSetup = [];
     this.busy = false;
     this.loading = true;
     this.update = null;
@@ -118,11 +118,9 @@ export default class ChorusLauncher extends View {
         target: this.addContext, agents: agents.map(({ key, name, run }) => ({ key, name, run })),
       });
       this.agents = agents.filter(agent => result.eligible.includes(agent.key));
-      if (result.blocked.length) {
-        this.peerSetup = `Connect ${result.blocked.join(", ")} to this local Chorus server, then reopen Add agent. For a new connection, run chorus setup --global.`;
-      }
+      this.peerSetup = result.blocked;
       if (!this.agents.length) {
-        if (!this.peerSetup) {
+        if (!this.peerSetup.length) {
           throw new Error("Install Codex, Claude Code, or Cursor from Herdr’s New Agent menu, then reopen Add agent.");
         }
       } else {
@@ -700,7 +698,7 @@ export default class ChorusLauncher extends View {
       .child(div().text_size(13).text_color(t.muted).child(this.root))
       .when(this.loading, el => el.child(div().child("Checking this channel and checkout…")))
       .when(!this.peer, el => el.children(this.rows.map((row, index) => this.renderRow(row, index))))
-      .when(!this.peer && Boolean(this.peerSetup), el => el.child(div().text_size(13).text_color(t.muted).child(this.peerSetup)))
+      .when(!this.peer, el => el.children(this.peerSetup.map(message => div().text_size(13).text_color(t.muted).child(message))))
       .when(Boolean(this.error), el => el.child(div().text_size(13).text_color(t.blocked).child(this.error)))
       .when(Boolean(reason), el => el.child(div().text_size(13).text_color(t.muted).child(reason)))
       .when(Boolean(this.peer), el => el.child(div().text_size(13).child(
