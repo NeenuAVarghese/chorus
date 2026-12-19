@@ -63,6 +63,10 @@ type (
 		Reply *messageReply `json:"reply,omitempty"`
 		// Standalone records a deliberate dashboard post without a reply.
 		Standalone bool `json:"standalone,omitempty"`
+		// Channel is, on a direct message, the channel whose view also shows
+		// it. Nil on channel posts and on a direct message that belongs to no
+		// channel, including every one stored before Chorus recorded this.
+		Channel *channelAssociation `json:"channel,omitempty"`
 		// Gone is goneExpired or goneLeft on a departure line: the message
 		// Chorus itself appends to a channel when Sender became unreachable
 		// while staying subscribed, or left the channel. The line records
@@ -87,6 +91,19 @@ type (
 		Generation string `json:"generation"`
 		// Anchor identifies one of that stream's entries.
 		Anchor string `json:"anchor"`
+	}
+
+	// channelAssociation names the channel a direct message belongs to as it
+	// existed when the message was stored. Generation is that channel
+	// stream's Pulse generation: removing the channel destroys the stream,
+	// and a channel created again under the same name gets a new generation,
+	// so the message never appears in the new channel.
+	channelAssociation struct {
+		// Name is the channel, including '#'.
+		Name string `json:"name"`
+		// Generation is the channel stream's generation when the message was
+		// stored.
+		Generation string `json:"generation"`
 	}
 
 	// messageReply carries only the verified identity and words of the
@@ -419,6 +436,7 @@ func formatChannelMembers(
 //   - Channel reply:   "#arch#16↩#15 @api: regenerating models"
 //   - Direct message:  "@lead->me#3: check the auth test"
 //   - Direct reply:    "@lead->me#3↩#2: sounds good"
+//   - In a channel:    "@lead->me#4 (#arch): the auth test passes"
 //   - Unreachable:     "#arch#17 ! api became unreachable"
 //   - Leave:           "#arch#18 ! db left #arch"
 //
@@ -427,8 +445,9 @@ func formatChannelMembers(
 // member said. Each records an event in the channel's history; who and the
 // send result report a member's current state. An unreachable line is worded
 // from its handle, so a line stored by an older server, whose text says "api
-// expired", reads the same way.
-func formatMessageLine(target, reader string, msg messageEvent) string {
+// expired", reads the same way. channel is the channel a direct message
+// still belongs to (see currentChannels), or "" for none.
+func formatMessageLine(target, reader, channel string, msg messageEvent) string {
 	var b strings.Builder
 	if msg.Gone != "" {
 		if msg.Gone == goneExpired {
@@ -471,6 +490,11 @@ func formatMessageLine(target, reader string, msg messageEvent) string {
 	if msg.ReplyTo > 0 {
 		b.WriteString("↩#")
 		b.WriteString(strconv.Itoa(msg.ReplyTo))
+	}
+	if channel != "" {
+		b.WriteString(" (")
+		b.WriteString(channel)
+		b.WriteByte(')')
 	}
 	b.WriteString(": ")
 	writeReplyBody(&b, target, reader, msg)
@@ -520,9 +544,14 @@ func formatDepartureText(handle, gone, channel string) string {
 //	! unknown handle: @alice (no record in this swarm)
 //	--- unread ---
 //	#arch#13 @qa: tests pass
-func formatSendOutput(target string, seq int, absent, unread []string) string {
+//
+// A direct message that belongs to a channel names it: "sent @api#4 (#arch)".
+func formatSendOutput(target string, seq int, channel *channelAssociation, absent, unread []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "sent %s#%d", target, seq)
+	if channel != nil {
+		fmt.Fprintf(&b, " (%s)", channel.Name)
+	}
 	for _, line := range absent {
 		b.WriteByte('\n')
 		b.WriteString(line)
@@ -1238,7 +1267,7 @@ func formatTailLines(
 	}
 
 	if hasPin {
-		lines = append(lines, "pin "+formatMessageLine(target, agent, pinMsg))
+		lines = append(lines, "pin "+formatMessageLine(target, agent, "", pinMsg))
 	}
 	if tail <= 0 || len(decoded) == 0 {
 		return lines, headSeq, undecoded
@@ -1250,7 +1279,7 @@ func formatTailLines(
 		if hasPin && msg.Seq == pinMsg.Seq {
 			continue
 		}
-		lines = append(lines, formatMessageLine(target, agent, msg))
+		lines = append(lines, formatMessageLine(target, agent, "", msg))
 	}
 	return lines, headSeq, undecoded
 }

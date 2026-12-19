@@ -666,6 +666,11 @@ type MessageResponseBody struct {
 	// Exact handle of the author this channel reply answers, even if that post has
 	// been trimmed. Absent on direct messages and when the author is unknown.
 	ReplyToSender *string `form:"reply_to_sender,omitempty" json:"reply_to_sender,omitempty" xml:"reply_to_sender,omitempty"`
+	// On a direct message, the channel whose view also shows it: the channel the
+	// sender chose or Chorus assigned, or the channel of the original a dashboard
+	// reply answers. Absent when the message belongs to no channel, and once that
+	// channel has been removed, even if a channel with the same name exists again.
+	Channel *string `form:"channel,omitempty" json:"channel,omitempty" xml:"channel,omitempty"`
 	// Unix time in milliseconds when Redis stored the message, taken from its
 	// stream entry ID.
 	SentAtMs int64 `form:"sent_at_ms" json:"sent_at_ms" xml:"sent_at_ms"`

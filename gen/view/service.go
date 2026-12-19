@@ -332,6 +332,11 @@ type Message struct {
 	// Exact handle of the author this channel reply answers, even if that post has
 	// been trimmed. Absent on direct messages and when the author is unknown.
 	ReplyToSender *string
+	// On a direct message, the channel whose view also shows it: the channel the
+	// sender chose or Chorus assigned, or the channel of the original a dashboard
+	// reply answers. Absent when the message belongs to no channel, and once that
+	// channel has been removed, even if a channel with the same name exists again.
+	Channel *string
 	// Unix time in milliseconds when Redis stored the message, taken from its
 	// stream entry ID.
 	SentAtMs int64
@@ -1401,6 +1406,11 @@ type jsonMessageTransport struct {
 	// Exact handle of the author this channel reply answers, even if that post has
 	// been trimmed. Absent on direct messages and when the author is unknown.
 	ReplyToSender *string `json:"reply_to_sender,omitempty"`
+	// On a direct message, the channel whose view also shows it: the channel the
+	// sender chose or Chorus assigned, or the channel of the original a dashboard
+	// reply answers. Absent when the message belongs to no channel, and once that
+	// channel has been removed, even if a channel with the same name exists again.
+	Channel *string `json:"channel,omitempty"`
 	// Unix time in milliseconds when Redis stored the message, taken from its
 	// stream entry ID.
 	SentAtMs *channelInt64Transport `json:"sent_at_ms"`
@@ -1465,6 +1475,9 @@ func validatejsonMessageTransport(value *jsonMessageTransport) (err error) {
 		if int(*value.ReplyTo) < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.reply_to", int(*value.ReplyTo), 1, true))
 		}
+	}
+	if value.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *value.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	if value.Gone != nil {
 		if !(*value.Gone == "expired" || *value.Gone == "left") {
@@ -2020,6 +2033,9 @@ func validateMessageOriginal(value *Message) (err error) {
 		if *value.ReplyTo < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("value.reply_to", *value.ReplyTo, 1, true))
 		}
+	}
+	if value.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.channel", *value.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	if value.Gone != nil {
 		if !(*value.Gone == "expired" || *value.Gone == "left") {
@@ -3604,6 +3620,7 @@ func EncodeMessage(in *Message) ([]byte, error) {
 			Text:          &in.Text,
 			Standalone:    in.Standalone,
 			ReplyToSender: in.ReplyToSender,
+			Channel:       in.Channel,
 			Human:         in.Human,
 			Model:         in.Model,
 			Gone:          in.Gone,
@@ -3660,6 +3677,7 @@ func ValidateMessageValue(in *Message) error {
 			Text:          &in.Text,
 			Standalone:    in.Standalone,
 			ReplyToSender: in.ReplyToSender,
+			Channel:       in.Channel,
 			Human:         in.Human,
 			Model:         in.Model,
 			Gone:          in.Gone,
@@ -3721,6 +3739,7 @@ func DecodeMessage(data []byte) (out *Message, err error) {
 			Text:          *body.Text,
 			Standalone:    body.Standalone,
 			ReplyToSender: body.ReplyToSender,
+			Channel:       body.Channel,
 			SentAtMs:      int64(*body.SentAtMs),
 			Human:         body.Human,
 			Model:         body.Model,
@@ -5005,6 +5024,7 @@ func decodeMessageTransportToMessage(v *jsonMessageTransport) *Message {
 		Text:          *v.Text,
 		Standalone:    v.Standalone,
 		ReplyToSender: v.ReplyToSender,
+		Channel:       v.Channel,
 		SentAtMs:      int64(*v.SentAtMs),
 		Human:         v.Human,
 		Model:         v.Model,
@@ -5274,6 +5294,7 @@ func encodeMessageToMessageTransport(v *Message) *jsonMessageTransport {
 		Text:          &v.Text,
 		Standalone:    v.Standalone,
 		ReplyToSender: v.ReplyToSender,
+		Channel:       v.Channel,
 		Human:         v.Human,
 		Model:         v.Model,
 		Gone:          v.Gone,
@@ -5307,6 +5328,7 @@ func encodeMessageToMessageTransport2(v *Message) *jsonMessageTransport {
 		Text:          &v.Text,
 		Standalone:    v.Standalone,
 		ReplyToSender: v.ReplyToSender,
+		Channel:       v.Channel,
 		Human:         v.Human,
 		Model:         v.Model,
 		Gone:          v.Gone,
@@ -5835,6 +5857,13 @@ func validateChannelJSONValue5(path string, value any, description string) error
 	sort.Strings(keys)
 	for _, key := range keys {
 		switch key {
+		case "channel":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "On a direct message, the channel whose view also shows it: the channel the sender chose or Chorus assigned, or the channel of the original a dashboard reply answers. Absent when the message belongs to no channel, and once that channel has been removed, even if a channel with the same name exists again.",
+			); err != nil {
+				return err
+			}
 		case "departure":
 			if err := validateChannelJSONValue6(
 				generatedJSONChildPath(path, key, false),
@@ -5935,6 +5964,7 @@ func validateChannelJSONValue5(path string, value any, description string) error
 			}
 		default:
 			return unknownJSONFieldError(path, key, []string{
+				"channel",
 				"departure",
 				"gone",
 				"human",
@@ -7562,6 +7592,11 @@ func checkChannelMessageValue(in *Message, active map[any]bool) (string, error) 
 		if in.ReplyToSender != nil {
 			if !utf8.ValidString(string(*in.ReplyToSender)) {
 				return generatedJSONChildPath("", "reply_to_sender", false), fmt.Errorf("invalid UTF-8")
+			}
+		}
+		if in.Channel != nil {
+			if !utf8.ValidString(string(*in.Channel)) {
+				return generatedJSONChildPath("", "channel", false), fmt.Errorf("invalid UTF-8")
 			}
 		}
 		if in.Model != nil {

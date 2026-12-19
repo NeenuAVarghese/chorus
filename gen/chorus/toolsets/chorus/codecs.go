@@ -249,6 +249,11 @@ var sendPayloadFields = []tools.FieldMetadata{
 		Description: "Optional sequence number in the target conversation being replied to.",
 	},
 	{
+		Path:        []tools.FieldPathSegment{tools.FixedField("channel")},
+		JSONType:    "string",
+		Description: "Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.",
+	},
+	{
 		Path:        []tools.FieldPathSegment{tools.FixedField("pin")},
 		JSONType:    "boolean",
 		Description: "When true on a #channel message, pins this message as the channel's active collaboration manifest (replacing any previous pin) so joining agents always see it. Pinning adds no wake of its own: the message wakes the same members as any channel message.",
@@ -744,6 +749,7 @@ func MarshalSendPayload(v *SendPayload) ([]byte, error) {
 		To:      &in.To,
 		Text:    &in.Text,
 		ReplyTo: in.ReplyTo,
+		Channel: in.Channel,
 		Pin:     &in.Pin,
 		WaitSec: &in.WaitSec,
 	}
@@ -775,6 +781,7 @@ func UnmarshalSendPayload(data []byte) (*SendPayload, error) {
 		To:      *in.To,
 		Text:    *in.Text,
 		ReplyTo: in.ReplyTo,
+		Channel: in.Channel,
 	}
 	if in.Pin != nil {
 		out.Pin = *in.Pin
@@ -1283,6 +1290,13 @@ func validateSendPayloadJSONValue(path string, value any, description string) er
 			); err != nil {
 				return err
 			}
+		case "channel":
+			if err := validateStringJSONValue(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Only on a direct message: the '#channel' whose view also shows the message, which must be one you are subscribed to, or 'none'. When omitted, Chorus shows a direct message between two agents in the one channel they share, and in no channel view when they share none or several.",
+			); err != nil {
+				return err
+			}
 		case "pin":
 			if err := validateBooleanJSONValue(
 				generatedJSONChildPath(path, key, false),
@@ -1321,6 +1335,7 @@ func validateSendPayloadJSONValue(path string, value any, description string) er
 		default:
 			return unknownJSONFieldError(path, key, []string{
 				"agent",
+				"channel",
 				"pin",
 				"reply_to",
 				"text",

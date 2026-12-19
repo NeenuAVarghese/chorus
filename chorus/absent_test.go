@@ -143,7 +143,7 @@ func TestSendReportsAbsentHandles(t *testing.T) {
 	rejoined := api.call("join", map[string]any{"channels": []string{"#arch"}, "tail": 0})
 	assert.Contains(t, rejoined, "joined #arch (head #9, 7 unread)")
 	assert.Equal(t, []string{
-		"@lead->me#1: ping",
+		"@lead->me#1 (#arch): ping",
 		"#arch#3 ! db left #arch",
 		"#arch#4 @lead: @ops @infra @ghost @db @API @sam @all @lead status? mail user@api.com",
 		"#arch#5↩#2 @lead: any update on the draft?",

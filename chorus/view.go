@@ -234,7 +234,12 @@ func (v *viewService) postMessage(
 	if err != nil {
 		return nil, err
 	}
-	return &genview.PostMessageResult{Target: p.To, Message: viewMessage(sent.event, sent.position, sentAt)}, nil
+	msg := viewMessage(sent.event, sent.position, sentAt)
+	if sent.event.Channel != nil {
+		// The reply kept its original's channel only after finding it current.
+		msg.Channel = &sent.event.Channel.Name
+	}
+	return &genview.PostMessageResult{Target: p.To, Message: msg}, nil
 }
 
 // viewOriginAllowed reports whether r carries no Origin header, or exactly
@@ -533,15 +538,17 @@ func (v *viewService) build(
 	readers := sw.mentionReaders(snap, slices.Concat(present, gone))
 	backlogs := make(map[string]mentionBacklog)
 	channels := []*genview.Channel{}
+	current := newCurrentChannels(sw)
 	for key, topic := range snap {
 		name, ok := strings.CutPrefix(key, prefixChannel)
 		if !ok {
 			continue
 		}
-		events, _, err := sw.snapshotTarget(ctx, name)
+		events, generation, err := sw.snapshotTarget(ctx, name)
 		if err != nil {
 			return nil, err
 		}
+		current.record(name, generation)
 		msgs, undecoded, err := channelMessages(ctx, events, name, snap[pinMapKey(name)])
 		if err != nil {
 			return nil, err
@@ -593,6 +600,15 @@ func (v *viewService) build(
 			continue
 		}
 		msgs := viewMessages(stored)
+		for i, m := range stored {
+			channel, err := current.name(ctx, m.Channel)
+			if err != nil {
+				return nil, err
+			}
+			if channel != "" {
+				msgs[i].Channel = &channel
+			}
+		}
 		head := parseSeq(snap[headMapKey(target)])
 		if attention != nil && r == attention.Viewer {
 			attention.Conversations = appendInboxAttention(

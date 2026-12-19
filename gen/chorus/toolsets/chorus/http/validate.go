@@ -155,6 +155,9 @@ func ValidateSendPayloadTransport(body *SendPayloadTransport) (err error) {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.reply_to", *body.ReplyTo, 1, true))
 		}
 	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$"))
+	}
 	if body.WaitSec != nil {
 		if *body.WaitSec < 0 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.wait_sec", *body.WaitSec, 0, true))

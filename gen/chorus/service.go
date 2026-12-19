@@ -143,6 +143,11 @@ type SendPayload struct {
 	Text string
 	// Optional sequence number in the target conversation being replied to.
 	ReplyTo *int
+	// Only on a direct message: the '#channel' whose view also shows the message,
+	// which must be one you are subscribed to, or 'none'. When omitted, Chorus
+	// shows a direct message between two agents in the one channel they share, and
+	// in no channel view when they share none or several.
+	Channel *string
 	// When true on a #channel message, pins this message as the channel's active
 	// collaboration manifest (replacing any previous pin) so joining agents always
 	// see it. Pinning adds no wake of its own: the message wakes the same members

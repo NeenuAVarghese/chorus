@@ -1974,6 +1974,7 @@ func (s *swarmHandle) publish(
 	text string,
 	replyTo int,
 	pin bool,
+	channel string,
 	waitSec int,
 	owner *watchProgram,
 	guard commitGuard,
@@ -2003,9 +2004,19 @@ func (s *swarmHandle) publish(
 	var unread []string
 	var sent *publishedMessage
 	var reportNote string
+	var placement directPlacement
 	if err := guard(ctx, nil, func(ctx context.Context) error {
 		if strings.HasPrefix(target, "#") {
 			if err := s.requireChannelMember(ctx, sender, target); err != nil {
+				return err
+			}
+		} else {
+			// The guard holds sender's registration lease, so a channel
+			// sender is subscribed to now cannot be removed before the
+			// message is stored.
+			var err error
+			placement, err = s.placeDirectMessage(ctx, sender, strings.TrimPrefix(target, "@"), channel)
+			if err != nil {
 				return err
 			}
 		}
@@ -2020,7 +2031,7 @@ func (s *swarmHandle) publish(
 		// Acquire only the destination lease, which append releases before
 		// we save any unread positions. Never hold a recipient registration.
 		var appendErr error
-		event := messageEvent{Sender: sender, Text: text, ReplyTo: replyTo}
+		event := messageEvent{Sender: sender, Text: text, ReplyTo: replyTo, Channel: placement.channel}
 		sent, appendErr = s.appendUnderSemaphore(ctx, target, event, nil, pin, "agent", advanceOwnSend)
 		if appendErr != nil {
 			return appendErr
@@ -2075,7 +2086,10 @@ func (s *swarmHandle) publish(
 	if readErr != nil && !errors.Is(readErr, errWatchReplaced) && !errors.Is(readErr, errWatchProgramEnded) {
 		absent = append(absent, readingUnavailableLine(ctx, readErr))
 	}
-	return formatSendOutput(target, sent.event.Seq, absent, unread), nil
+	if len(placement.shared) > 0 {
+		absent = append(absent, formatUnplacedLine(strings.TrimPrefix(target, "@"), placement.shared))
+	}
+	return formatSendOutput(target, sent.event.Seq, sent.event.Channel, absent, unread), nil
 }
 
 // appendUnderSemaphore acquires the 1-slot publication semaphore for target,
@@ -2117,13 +2131,16 @@ func (s *swarmHandle) appendUnderSemaphore(
 
 	channel := strings.HasPrefix(target, "#")
 	if parent != nil {
-		event.Reply, err = s.resolveDashboardReply(ctx, event.Sender, target, *parent)
+		var association *channelAssociation
+		event.Reply, association, err = s.resolveDashboardReply(ctx, event.Sender, target, *parent)
 		if err != nil {
 			return nil, err
 		}
 		if channel {
 			event.ReplyTo = event.Reply.Seq
 			event.ReplyToSender = event.Reply.Sender
+		} else if err := s.inheritChannel(ctx, &event, association); err != nil {
+			return nil, err
 		}
 	}
 
@@ -2814,6 +2831,7 @@ func (s *swarmHandle) collectUnread(
 	agentLower := strings.ToLower(agent)
 
 	var batch unreadBatch
+	channels := newCurrentChannels(s)
 
 	for _, target := range targets {
 		headSeq := parseSeq(snap[headMapKey(target)])
@@ -2840,7 +2858,11 @@ func (s *swarmHandle) collectUnread(
 		}
 		msgs, newSeq, more := deltaMessages(ctx, agent, target, curSeq, headSeq, 0, limit, events)
 		for _, msg := range msgs {
-			batch.lines = append(batch.lines, formatMessageLine(target, agent, msg))
+			channel, err := channels.name(ctx, msg.Channel)
+			if err != nil {
+				return unreadBatch{}, err
+			}
+			batch.lines = append(batch.lines, formatMessageLine(target, agent, channel, msg))
 			instruction, err := s.departureInstruction(ctx, snap, agent, target, msg)
 			if err != nil {
 				return unreadBatch{}, err
@@ -2966,7 +2988,11 @@ func (s *swarmHandle) snapshotTarget(ctx context.Context, target string) ([]stre
 }
 
 // openChannelGeneration establishes a generation for an existing channel
-// with no posts. Callers verify the channel while holding its lease.
+// with no posts, or adopts its current one. Callers verify the channel under a
+// guard that keeps it from being removed: the channel's lease, or the
+// registration lease of a subscriber whose subscription they just checked.
+// Opening a removed channel's stream starts the next generation, which a
+// channel created later under the same name would adopt.
 func (s *swarmHandle) openChannelGeneration(ctx context.Context, channel string) (string, error) {
 	stream, err := s.openStream(channel)
 	if err != nil {
