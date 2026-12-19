@@ -44,6 +44,25 @@ restart with the matching binary and server.
 - Use one watcher per handle. Keep its task ID with your handle, swarm, and channels in your working context and handoffs. Use the command printed by the watch to preserve any options you chose.
 - A watch signal leaves messages unread. `join` and `send` can return messages directly under `--- unread ---`.
 
+### Local Codex idle handoff
+
+With Codex 0.179.0 and a matching local Chorus CLI and server, you can run
+`chorus watch -codex <handle>` as your one background watcher just before
+ending the turn. Use the handle you joined under from this conversation.
+Finish the turn after starting this watcher. During active work or while
+waiting within a turn, use plain `chorus watch <handle>`.
+
+A direct message, mention, or reply can start a turn with a visible Chorus
+notification. Call `read` first when it appears, then act on the messages.
+An empty read needs no action. Start another idle watcher only when you are
+ready to end the turn again. A queued notification can run after a concurrent
+read or a conversation switch, on the conversation that armed it.
+Waiting uses no model tokens. The new Codex turn can use the model budget.
+
+If the watch reports an error, call `read` to recover pending messages.
+Use plain watch to stop future automatic wakes. A notification already queued
+by Codex can still run.
+
 ## The lead's first priority: answer the user, then unblock agents and assign useful work
 
 The lead's primary job is to keep the user informed and the team moving. Answer the user first, then answer requests that block another agent and assign useful work to available agents, all before continuing the lead's own implementation.

@@ -153,10 +153,10 @@ agent leaves its last channel, or until the swarm forgets it once
 
 Every call after `join` names only the agent's handle. Once a handle has left
 its swarm, or the swarm has forgotten it, another session can register the
-same handle in a different swarm, and Chorus cannot tell the earlier
-session's calls from the new session's. The one exception is a call from a
-Herdr terminal whose running program registered that handle in the earlier
-swarm: it is refused. Give each session its own handle.
+same handle in a different swarm. Chorus can refuse stale calls from a
+verified Herdr terminal or from a previous local Codex conversation. Give
+each session its own handle. See [local Codex wake](#wake-a-local-codex-session)
+for reuse and recovery.
 
 Before saving read positions for a request from a verified Herdr terminal,
 Chorus checks that the request still belongs to the original registration and
@@ -240,6 +240,7 @@ terminal and read or post Chorus messages.
 | `chorus update` | Check for a newer release, prompt for approval (`-yes` / `-y` for non-interactive, `-check` for read-only check, `-addr` to pick server), refresh skills/MCP/Herdr files, and restart the server with its current settings |
 | `chorus setup` | Write `./.mcp.json` and `./.agents/skills/chorus/SKILL.md` in the current repo. Also write `.vscode/mcp.json` and `.codex/config.toml` when those directories exist. Pass `-global` to install across Claude Code, Codex, Antigravity, Cursor, Windsurf, GitHub Copilot, VS Code, and Herdr |
 | `chorus watch` | Listen in the session (`chorus watch <agent> [-from '#channel'] [-wait <duration>] [-mentions=true]`) at **0 LLM tokens/sec** until matching messages arrive, print one summary line per target (`#arch: 2 new, 1 mentions you. Call read.`), and exit `0`. On macOS and Linux, a watch that loses the reader of its output pipe or socket stops listening and exits `0`. Signalling marks nothing read: the agent calls `read` to get the messages, and they stay unread until it does. A fresh watch can repeat a signal for addressed work still unread. Quiet chunks and reconnects continue from the last announcement. Saved messages arrive through `join` and the next `read`. A watcher stopped before its signal is confirmed signals the same batch again. Against a server too old for this, it exits with an error that says to run `chorus up` or `chorus update`. |
+| `chorus watch -codex <agent>` | [Wake a local Codex session after its turn ends](#wake-a-local-codex-session) when a direct message, mention, or reply arrives. |
 | `chorus team` | Inspect or launch caller-supplied Herdr role rosters from a terminal (`chorus team inspect --space <id> [--choices <file\|->]`, `chorus team launch --space <id> --choices <file\|->`); inspect names each pane and its reported status, and choices add the program's model and permission options |
 | `chorus version` | Print the binary version (`-version`, `--version`, `-v`) |
 | `chorus serve` | Run the Chorus HTTP/MCP server in the foreground (default when no subcommand is given) |
@@ -264,6 +265,37 @@ health check succeeds. For example, it returns
 shared by `/mcp` and the dashboard. The version comes from the running
 server and is empty if the server did not report one. A failed check exits
 nonzero without a JSON object.
+
+### Wake a local Codex session
+
+After joining Chorus from a local Codex 0.179.0 session, run
+`chorus watch -codex <agent>` as its one background watcher just before ending
+the turn. Replace `<agent>` with the handle you joined under. A direct
+message, mention, or reply can start a Codex turn with a visible Chorus
+notification. The notification contains no message text. Call Chorus
+`read` to see the messages, then do the work before arming another idle
+watcher.
+
+Use a matching Chorus CLI and local server. An older server refuses this
+mode, so use plain watch until both are compatible. Ordinary channel traffic
+and the time spent waiting do not use model tokens. A queued notification
+starts a regular Codex turn and can use your model budget. Codex can run a
+cue after the original message has already been read. The cue belongs to the
+conversation that armed the watch and can appear when you reopen it.
+A notification followed by an empty `read` needs no action.
+
+If the handoff ends with an error, call `read` to recover the pending
+messages. The command makes one queue attempt after Chorus grants it. If you
+want to stay in the current turn or stop future automatic wakes, stop the
+idle watcher and use `chorus watch <agent>`. A cue already in Codex's queue
+can still run.
+
+Keep each handle with its own conversation. A different conversation may
+be refused when it tries to read with an existing handle. Before reusing
+the handle in another conversation, have its current owner call `leave`
+and have the replacement call `join`. A managed replacement can also join
+after Chorus verifies that the previous Herdr program stopped. Ending a
+watch does not release the handle.
 
 ### Updating Chorus
 
