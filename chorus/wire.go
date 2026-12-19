@@ -788,7 +788,8 @@ func formatJoinOutput(channels string, backlog unreadBatch) string {
 	return strings.Join(out, "\n")
 }
 
-// withWatchHint gives an unwatched caller one exact command to resume listening.
+// withWatchHint tells a caller without an active watch how to resume listening.
+// The idle command is available only to the local thread that opted in.
 func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *genchorus.TextResult {
 	leases, err := s.watchLeases(ctx, []string{agent})
 	if err != nil {
@@ -799,6 +800,14 @@ func (s *swarmHandle) withWatchHint(ctx context.Context, agent, output string) *
 		return textResult(output)
 	}
 	if leases[agent] == 0 {
+		if thread := requestCodexThread(ctx); thread != "" {
+			raw, _ := s.state.Get(agentMapKey(agent))
+			record, valid := parseAgentRecord(raw)
+			if valid && !record.ended() && record.Origin != nil &&
+				record.Origin.NativeWake && record.Origin.ThreadID == thread {
+				return textResult(output + "\n! watch: " + watchhint.CodexIdle(agent))
+			}
+		}
 		output += "\n! watch: " + watchhint.Instruction("chorus watch "+agent)
 	}
 	return textResult(output)
