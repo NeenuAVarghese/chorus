@@ -29,7 +29,10 @@ type (
 		Swarm string `json:"swarm"`
 		// Agents lists present participants sorted by handle.
 		Agents []struct {
-			Handle            string   `json:"handle"`
+			Handle string `json:"handle"`
+			// RegistrationID identifies the agent's current registration;
+			// people and services have none.
+			RegistrationID    string   `json:"registration_id"`
 			Role              *string  `json:"role"`
 			Model             *string  `json:"model"`
 			Channels          []string `json:"channels"`
@@ -47,27 +50,7 @@ type (
 		// Departed lists the agents that expired or left, sorted by handle.
 		Departed []viewDeparted `json:"departed"`
 		// Channels lists channels sorted by name.
-		Channels []struct {
-			Name    string `json:"name"`
-			HeadSeq int    `json:"head_seq"`
-			Pin     *struct {
-				Seq   int     `json:"seq"`
-				Text  string  `json:"text"`
-				Lead  *string `json:"lead"`
-				Human *bool   `json:"human"`
-				Model *string `json:"model"`
-			} `json:"pin"`
-			Positions []struct {
-				Handle    string `json:"handle"`
-				ReadSeq   int    `json:"read_seq"`
-				Behind    int    `json:"behind"`
-				Mentioned bool   `json:"mentioned"`
-			} `json:"positions"`
-			Messages []viewMsg `json:"messages"`
-			// Undecoded counts the stored entries that are missing from
-			// Messages because they could not be decoded.
-			Undecoded int `json:"undecoded"`
-		} `json:"channels"`
+		Channels []viewChannel `json:"channels"`
 		// Inboxes lists direct-message inboxes sorted by recipient.
 		Inboxes []struct {
 			Recipient string    `json:"recipient"`
@@ -76,6 +59,32 @@ type (
 			Behind    int       `json:"behind"`
 			Messages  []viewMsg `json:"messages"`
 		} `json:"inboxes"`
+	}
+
+	// viewChannel mirrors one channel in the view body.
+	viewChannel struct {
+		Name    string `json:"name"`
+		HeadSeq int    `json:"head_seq"`
+		Pin     *struct {
+			Seq   int     `json:"seq"`
+			Text  string  `json:"text"`
+			Lead  *string `json:"lead"`
+			Human *bool   `json:"human"`
+			Model *string `json:"model"`
+		} `json:"pin"`
+		Positions []struct {
+			Handle    string `json:"handle"`
+			ReadSeq   int    `json:"read_seq"`
+			Behind    int    `json:"behind"`
+			Mentioned bool   `json:"mentioned"`
+		} `json:"positions"`
+		Messages []viewMsg `json:"messages"`
+		// Departures lists the pending requests that an agent leave the
+		// channel, sorted by handle.
+		Departures []viewDepartureRequest `json:"departures"`
+		// Undecoded counts the stored entries that are missing from
+		// Messages because they could not be decoded.
+		Undecoded int `json:"undecoded"`
 	}
 
 	// viewDeparted mirrors one agent that is no longer present.
@@ -92,6 +101,27 @@ type (
 		// UnreadMentions and OldestUnreadMentionMs are as on a present agent.
 		UnreadMentions        int    `json:"unread_mentions"`
 		OldestUnreadMentionMs *int64 `json:"oldest_unread_mention_ms"`
+	}
+
+	// viewDepartureRequest mirrors one pending request that an agent leave a
+	// channel, in a channel of the view and in the request's result.
+	viewDepartureRequest struct {
+		ID            string `json:"id"`
+		Channel       string `json:"channel"`
+		Handle        string `json:"handle"`
+		By            string `json:"by"`
+		RequestedUnix int64  `json:"requested_unix"`
+		// Seq is the channel line that asks the agent.
+		Seq      int  `json:"seq"`
+		Reported bool `json:"reported"`
+	}
+
+	// viewDepartureMark mirrors the departure field of a view message: which
+	// request the line is about and what happened to it.
+	viewDepartureMark struct {
+		RequestID string `json:"request_id"`
+		Handle    string `json:"handle"`
+		State     string `json:"state"`
 	}
 
 	// viewMsg mirrors one retained message in the view body.
@@ -121,6 +151,9 @@ type (
 		Gone *string `json:"gone"`
 		// LastSeenUnix is, on such a line, when Sender last called Chorus.
 		LastSeenUnix *int64 `json:"last_seen_unix"`
+		// Departure marks a line about a request that an agent leave the
+		// channel.
+		Departure *viewDepartureMark `json:"departure"`
 	}
 )
 

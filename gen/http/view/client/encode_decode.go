@@ -412,6 +412,275 @@ func DecodePostMessageResponse(decoder func(*http.Response) goahttp.Decoder, res
 	}
 }
 
+// BuildRequestDepartureRequest instantiates a HTTP request object with method
+// and path set to call the "view" service "request_departure" endpoint
+func (c *Client) BuildRequestDepartureRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		swarm string
+	)
+	{
+		p, ok := v.(*view.RequestDeparturePayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("view", "request_departure", "*view.RequestDeparturePayload", v)
+		}
+		swarm = p.Swarm
+	}
+
+	rawPath := fmt.Sprintf("/swarms/%v/departures", url.PathEscape(fmt.Sprint(swarm)))
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: RequestDepartureViewPath(swarm), RawPath: rawPath}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+		u.RawPath = (&url.URL{Path: prefix}).EscapedPath() + u.RawPath
+	}
+	req, err := http.NewRequest("POST", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("view", "request_departure", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeRequestDepartureRequest returns an encoder for requests sent to the
+// view request_departure server.
+func EncodeRequestDepartureRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*view.RequestDeparturePayload)
+		if !ok {
+			return goahttp.ErrInvalidType("view", "request_departure", "*view.RequestDeparturePayload", v)
+		}
+		{
+			head := p.Viewer
+			req.Header.Set("Chorus-Viewer", head)
+		}
+		body := NewRequestDepartureRequestBody(p)
+		if err := encoder(req).Encode(&body); err != nil {
+			return goahttp.ErrEncodingError("view", "request_departure", err)
+		}
+		return nil
+	}
+}
+
+// DecodeRequestDepartureResponse returns a decoder for responses returned by
+// the view request_departure endpoint. restoreBody controls whether the
+// response body should be restored after having been read.
+// DecodeRequestDepartureResponse may return the following errors:
+//   - "invalid_viewer" (type *goa.ServiceError): http.StatusConflict
+//   - "agent_unavailable" (type *goa.ServiceError): http.StatusConflict
+//   - error: internal error
+func DecodeRequestDepartureResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("view", "request_departure", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusCreated:
+			var (
+				body RequestDepartureResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+			}
+			err = ValidateRequestDepartureResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "request_departure", err)
+			}
+			res := NewRequestDepartureDepartureRequestCreated(&body)
+			return res, nil
+		case http.StatusConflict:
+			en := resp.Header.Get("goa-error")
+			switch en {
+			case "invalid_viewer":
+				var (
+					body RequestDepartureInvalidViewerResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+				}
+				err = ValidateRequestDepartureInvalidViewerResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "request_departure", err)
+				}
+				return nil, NewRequestDepartureInvalidViewer(&body)
+			case "agent_unavailable":
+				var (
+					body RequestDepartureAgentUnavailableResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+				}
+				err = ValidateRequestDepartureAgentUnavailableResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "request_departure", err)
+				}
+				return nil, NewRequestDepartureAgentUnavailable(&body)
+			default:
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+				}
+				return nil, goahttp.ErrInvalidResponse("view", "request_departure", resp.StatusCode, string(body))
+			}
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "request_departure", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("view", "request_departure", resp.StatusCode, string(body))
+		}
+	}
+}
+
+// BuildWithdrawDepartureRequest instantiates a HTTP request object with method
+// and path set to call the "view" service "withdraw_departure" endpoint
+func (c *Client) BuildWithdrawDepartureRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		swarm string
+		id    string
+	)
+	{
+		p, ok := v.(*view.WithdrawDeparturePayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("view", "withdraw_departure", "*view.WithdrawDeparturePayload", v)
+		}
+		swarm = p.Swarm
+		id = p.ID
+	}
+
+	rawPath := fmt.Sprintf("/swarms/%v/departures/%v", url.PathEscape(fmt.Sprint(swarm)), url.PathEscape(fmt.Sprint(id)))
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: WithdrawDepartureViewPath(swarm, id), RawPath: rawPath}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+		u.RawPath = (&url.URL{Path: prefix}).EscapedPath() + u.RawPath
+	}
+	req, err := http.NewRequest("DELETE", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("view", "withdraw_departure", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeWithdrawDepartureRequest returns an encoder for requests sent to the
+// view withdraw_departure server.
+func EncodeWithdrawDepartureRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*view.WithdrawDeparturePayload)
+		if !ok {
+			return goahttp.ErrInvalidType("view", "withdraw_departure", "*view.WithdrawDeparturePayload", v)
+		}
+		{
+			head := p.Viewer
+			req.Header.Set("Chorus-Viewer", head)
+		}
+		return nil
+	}
+}
+
+// DecodeWithdrawDepartureResponse returns a decoder for responses returned by
+// the view withdraw_departure endpoint. restoreBody controls whether the
+// response body should be restored after having been read.
+// DecodeWithdrawDepartureResponse may return the following errors:
+//   - "invalid_viewer" (type *goa.ServiceError): http.StatusConflict
+//   - "request_ended" (type *goa.ServiceError): http.StatusConflict
+//   - error: internal error
+func DecodeWithdrawDepartureResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("view", "withdraw_departure", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusNoContent:
+			return nil, nil
+		case http.StatusConflict:
+			en := resp.Header.Get("goa-error")
+			switch en {
+			case "invalid_viewer":
+				var (
+					body WithdrawDepartureInvalidViewerResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+				}
+				err = ValidateWithdrawDepartureInvalidViewerResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "withdraw_departure", err)
+				}
+				return nil, NewWithdrawDepartureInvalidViewer(&body)
+			case "request_ended":
+				var (
+					body WithdrawDepartureRequestEndedResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+				}
+				err = ValidateWithdrawDepartureRequestEndedResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("view", "withdraw_departure", err)
+				}
+				return nil, NewWithdrawDepartureRequestEnded(&body)
+			default:
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+				}
+				return nil, goahttp.ErrInvalidResponse("view", "withdraw_departure", resp.StatusCode, string(body))
+			}
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "withdraw_departure", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("view", "withdraw_departure", resp.StatusCode, string(body))
+		}
+	}
+}
+
 // BuildSeenRequest instantiates a HTTP request object with method and path set
 // to call the "view" service "seen" endpoint
 func (c *Client) BuildSeenRequest(ctx context.Context, v any) (*http.Request, error) {
@@ -647,6 +916,7 @@ func unmarshalAgentResponseBodyToViewAgent(v *AgentResponseBody) *view.Agent {
 		LastSeenUnix:          *v.LastSeenUnix,
 		WatchingOnThisServer:  *v.WatchingOnThisServer,
 		TerminalAvailable:     *v.TerminalAvailable,
+		RegistrationID:        v.RegistrationID,
 		WakeProblem:           v.WakeProblem,
 		UnreadMentions:        *v.UnreadMentions,
 		OldestUnreadMentionMs: v.OldestUnreadMentionMs,
@@ -703,6 +973,14 @@ func unmarshalChannelResponseBodyToViewChannel(v *ChannelResponseBody) *view.Cha
 		}
 		res.Messages[i] = unmarshalMessageResponseBodyToViewMessage(val)
 	}
+	res.Departures = make([]*view.DepartureRequest, len(v.Departures))
+	for i, val := range v.Departures {
+		if val == nil {
+			res.Departures[i] = nil
+			continue
+		}
+		res.Departures[i] = unmarshalDepartureRequestResponseBodyToViewDepartureRequest(val)
+	}
 
 	return res
 }
@@ -755,6 +1033,9 @@ func unmarshalMessageResponseBodyToViewMessage(v *MessageResponseBody) *view.Mes
 	if v.ReplyPosition != nil {
 		res.ReplyPosition = unmarshalMessagePositionResponseBodyToViewMessagePosition(v.ReplyPosition)
 	}
+	if v.Departure != nil {
+		res.Departure = unmarshalDepartureRequestEventResponseBodyToViewDepartureRequestEvent(v.Departure)
+	}
 
 	return res
 }
@@ -765,6 +1046,36 @@ func unmarshalMessagePositionResponseBodyToViewMessagePosition(v *MessagePositio
 	res := &view.MessagePosition{
 		Generation: *v.Generation,
 		Anchor:     *v.Anchor,
+	}
+
+	return res
+}
+
+// unmarshalDepartureRequestEventResponseBodyToViewDepartureRequestEvent builds
+// a value of type *view.DepartureRequestEvent from a value of type
+// *DepartureRequestEventResponseBody.
+func unmarshalDepartureRequestEventResponseBodyToViewDepartureRequestEvent(v *DepartureRequestEventResponseBody) *view.DepartureRequestEvent {
+	res := &view.DepartureRequestEvent{
+		RequestID: *v.RequestID,
+		Handle:    *v.Handle,
+		State:     *v.State,
+	}
+
+	return res
+}
+
+// unmarshalDepartureRequestResponseBodyToViewDepartureRequest builds a value
+// of type *view.DepartureRequest from a value of type
+// *DepartureRequestResponseBody.
+func unmarshalDepartureRequestResponseBodyToViewDepartureRequest(v *DepartureRequestResponseBody) *view.DepartureRequest {
+	res := &view.DepartureRequest{
+		ID:            *v.ID,
+		Channel:       *v.Channel,
+		Handle:        *v.Handle,
+		By:            *v.By,
+		RequestedUnix: *v.RequestedUnix,
+		Seq:           *v.Seq,
+		Reported:      *v.Reported,
 	}
 
 	return res
