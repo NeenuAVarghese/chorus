@@ -346,6 +346,49 @@ paths:
                             timeout: false
             schemes:
                 - http
+    /watch/wake/claim:
+        post:
+            tags:
+                - watch
+            summary: claim_wake watch
+            description: A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer and grants one attempt to queue a fixed notice. An offer is not evidence that Codex accepted the notice. Read positions do not move, and a watch must not retry an uncertain claim.
+            operationId: watch#claim_wake
+            parameters:
+                - name: claim_wake_request_body
+                  in: body
+                  required: true
+                  schema:
+                    $ref: '#/definitions/WatchClaimWakeRequestBody'
+                    required:
+                        - agent
+                        - thread_id
+                        - wait_sec
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/WatchClaimWakeResponseBody'
+                        required:
+                            - granted
+                "409":
+                    description: |-
+                        invalid_caller: The agent's registration, local thread or channel subscription does not match.
+
+                        watch_in_use: Another blocking wait owns the agent's watch.
+
+                        watch_lease_lost: The wait no longer owns the agent's watch. Recover with ordinary read.
+                    schema:
+                        $ref: '#/definitions/WatchClaimWakeInvalidCallerResponseBody'
+                    examples:
+                        application/vnd.goa.error:
+                            fault: false
+                            id: 123abc
+                            message: parameter 'p' must be an integer
+                            name: invalid_caller
+                            temporary: false
+                            timeout: false
+            schemes:
+                - http
 definitions:
     Agent:
         title: Agent
@@ -2236,6 +2279,182 @@ definitions:
                 - chorus
         required:
             - swarms
+    WatchClaimWakeInvalidCallerResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: true
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: true
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: true
+        description: Error response result type (default view)
+        example:
+            fault: true
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: true
+            timeout: true
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    WatchClaimWakeRequestBody:
+        title: WatchClaimWakeRequestBody
+        type: object
+        properties:
+            agent:
+                type: string
+                description: Registered agent to watch for.
+                example: nJuvVw3
+                pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            from:
+                type: string
+                description: Limit the watch to this subscribed channel.
+                example: '#M'
+                pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            thread_id:
+                type: string
+                description: UUID supplied by the local Codex runtime for the executing thread. Chorus checks it against the agent's registration.
+                example: 0509cdef-b57d-fda1-ab33-4c2650ca1722
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+            wait_sec:
+                type: integer
+                description: Seconds to wait for an offer to claim.
+                example: 582
+                format: int64
+                minimum: 1
+                maximum: 600
+        example:
+            agent: nJuvVw3
+            from: '#M'
+            thread_id: 0509cdef-b57d-fda1-ab33-4c2650ca1722
+            wait_sec: 582
+        required:
+            - agent
+            - thread_id
+            - wait_sec
+    WatchClaimWakeResponseBody:
+        title: WatchClaimWakeResponseBody
+        type: object
+        properties:
+            granted:
+                type: boolean
+                description: True grants one queue attempt for the local thread. False means the wait ended without an offer.
+                example: true
+        example:
+            granted: true
+        required:
+            - granted
+    WatchClaimWakeWatchInUseResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: false
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: false
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
+    WatchClaimWakeWatchLeaseLostResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: true
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: false
+        description: Error response result type (default view)
+        example:
+            fault: true
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: false
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
     WatchCollectInvalidCallerResponseBody:
         title: 'Mediatype identifier: application/vnd.goa.error; view=default'
         type: object

@@ -36,7 +36,7 @@ var WatchConfirmation = Type("WatchConfirmation", func() {
 })
 
 var _ = Service("watch", func() {
-	Description("Signal unread Chorus messages on the command line without marking them read: collect returns one summary line per target, and confirm records that the command printed it. The agent reads the messages with its next read call.")
+	Description("Signal unread Chorus messages on the command line without marking them read. A text watch collects a notice and confirms printing. A local Codex watch first claims one attempt to queue a notice. The agent reads the messages with its next read call.")
 
 	Method("collect", func() {
 		Description("Wait for matching messages and return the summary lines to print and the announced positions to confirm. Collection leaves every message unread.")
@@ -106,6 +106,42 @@ var _ = Service("watch", func() {
 			POST("/watch/signal/confirm")
 			Response(StatusNoContent)
 			Response("invalid_caller", StatusConflict)
+		})
+	})
+
+	Method("claim_wake", func() {
+		Description("A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer and grants one attempt to queue a fixed notice. An offer is not evidence that Codex accepted the notice. Read positions do not move, and a watch must not retry an uncertain claim.")
+		Payload(func() {
+			Attribute("agent", String, "Registered agent to watch for.", func() {
+				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+			})
+			Attribute("thread_id", String, "UUID supplied by the local Codex runtime for the executing thread. Chorus checks it against the agent's registration.", func() {
+				Pattern(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+			})
+			Attribute("from", String, "Limit the watch to this subscribed channel.", func() {
+				Pattern(`^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+			})
+			Attribute("wait_sec", Int, "Seconds to wait for an offer to claim.", func() {
+				Minimum(1)
+				Maximum(600)
+			})
+			Required("agent", "thread_id", "wait_sec")
+		})
+		Result(func() {
+			Attribute("granted", Boolean, "True grants one queue attempt for the local thread. False means the wait ended without an offer.")
+			Required("granted")
+		})
+		Error("invalid_caller", ErrorResult, "The agent's registration, local thread or channel subscription does not match.")
+		Error("watch_in_use", ErrorResult, "Another blocking wait owns the agent's watch.")
+		Error("watch_lease_lost", ErrorResult, "The wait no longer owns the agent's watch. Recover with ordinary read.", func() {
+			Temporary()
+		})
+		HTTP(func() {
+			POST("/watch/wake/claim")
+			Response(StatusOK)
+			Response("invalid_caller", StatusConflict)
+			Response("watch_in_use", StatusConflict)
+			Response("watch_lease_lost", StatusConflict)
 		})
 	})
 })

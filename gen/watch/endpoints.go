@@ -15,15 +15,17 @@ import (
 
 // Endpoints wraps the "watch" service endpoints.
 type Endpoints struct {
-	Collect goa.Endpoint
-	Confirm goa.Endpoint
+	Collect   goa.Endpoint
+	Confirm   goa.Endpoint
+	ClaimWake goa.Endpoint
 }
 
 // NewEndpoints wraps the methods of the "watch" service with endpoints.
 func NewEndpoints(s Service) *Endpoints {
 	return &Endpoints{
-		Collect: NewCollectEndpoint(s),
-		Confirm: NewConfirmEndpoint(s),
+		Collect:   NewCollectEndpoint(s),
+		Confirm:   NewConfirmEndpoint(s),
+		ClaimWake: NewClaimWakeEndpoint(s),
 	}
 }
 
@@ -31,6 +33,7 @@ func NewEndpoints(s Service) *Endpoints {
 func (e *Endpoints) Use(m func(goa.Endpoint) goa.Endpoint) {
 	e.Collect = m(e.Collect)
 	e.Confirm = m(e.Confirm)
+	e.ClaimWake = m(e.ClaimWake)
 }
 
 // NewCollectEndpoint returns an endpoint function that calls the method
@@ -48,5 +51,14 @@ func NewConfirmEndpoint(s Service) goa.Endpoint {
 	return func(ctx context.Context, req any) (any, error) {
 		p := req.(*ConfirmPayload)
 		return nil, s.Confirm(ctx, p)
+	}
+}
+
+// NewClaimWakeEndpoint returns an endpoint function that calls the method
+// "claim_wake" of service "watch".
+func NewClaimWakeEndpoint(s Service) goa.Endpoint {
+	return func(ctx context.Context, req any) (any, error) {
+		p := req.(*ClaimWakePayload)
+		return s.ClaimWake(ctx, p)
 	}
 }

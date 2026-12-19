@@ -21,9 +21,10 @@ import (
 	goa "goa.design/goa/v3/pkg"
 )
 
-// Signal unread Chorus messages on the command line without marking them read:
-// collect returns one summary line per target, and confirm records that the
-// command printed it. The agent reads the messages with its next read call.
+// Signal unread Chorus messages on the command line without marking them read.
+// A text watch collects a notice and confirms printing. A local Codex watch
+// first claims one attempt to queue a notice. The agent reads the messages
+// with its next read call.
 type Service interface {
 	// Wait for matching messages and return the summary lines to print and the
 	// announced positions to confirm. Collection leaves every message unread.
@@ -32,6 +33,12 @@ type Service interface {
 	// signal does not repeat. Messages stay unread until the agent reads them.
 	// Repeating a confirmation does not move a position backward.
 	Confirm(context.Context, *ConfirmPayload) (err error)
+	// A local Codex watch waits for a direct message, mention or reply to the
+	// agent bound to its thread. If a message is still unread and has not been
+	// announced, Chorus records one offer and grants one attempt to queue a fixed
+	// notice. An offer is not evidence that Codex accepted the notice. Read
+	// positions do not move, and a watch must not retry an uncertain claim.
+	ClaimWake(context.Context, *ClaimWakePayload) (res *ClaimWakeResult, err error)
 }
 
 // APIName is the name of the API as defined in the design.
@@ -48,7 +55,27 @@ const ServiceName = "watch"
 // MethodNames lists the service method names as defined in the design. These
 // are the same values that are set in the endpoint request contexts under the
 // MethodKey key.
-var MethodNames = [2]string{"collect", "confirm"}
+var MethodNames = [3]string{"collect", "confirm", "claim_wake"}
+
+// ClaimWakePayload is the payload type of the watch service claim_wake method.
+type ClaimWakePayload struct {
+	// Registered agent to watch for.
+	Agent string
+	// UUID supplied by the local Codex runtime for the executing thread. Chorus
+	// checks it against the agent's registration.
+	ThreadID string
+	// Limit the watch to this subscribed channel.
+	From *string
+	// Seconds to wait for an offer to claim.
+	WaitSec int
+}
+
+// ClaimWakeResult is the result type of the watch service claim_wake method.
+type ClaimWakeResult struct {
+	// True grants one queue attempt for the local thread. False means the wait
+	// ended without an offer.
+	Granted bool
+}
 
 // CollectPayload is the payload type of the watch service collect method.
 type CollectPayload struct {

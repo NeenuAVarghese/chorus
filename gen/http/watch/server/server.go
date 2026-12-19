@@ -18,9 +18,10 @@ import (
 
 // Server lists the watch service endpoint HTTP handlers.
 type Server struct {
-	Mounts  []*MountPoint
-	Collect http.Handler
-	Confirm http.Handler
+	Mounts    []*MountPoint
+	Collect   http.Handler
+	Confirm   http.Handler
+	ClaimWake http.Handler
 }
 
 // MountPoint holds information about the mounted endpoints.
@@ -52,9 +53,11 @@ func New(
 		Mounts: []*MountPoint{
 			{"Collect", "POST", "/watch/signal/collect"},
 			{"Confirm", "POST", "/watch/signal/confirm"},
+			{"ClaimWake", "POST", "/watch/wake/claim"},
 		},
-		Collect: NewCollectHandler(e.Collect, mux, decoder, encoder, errhandler, formatter),
-		Confirm: NewConfirmHandler(e.Confirm, mux, decoder, encoder, errhandler, formatter),
+		Collect:   NewCollectHandler(e.Collect, mux, decoder, encoder, errhandler, formatter),
+		Confirm:   NewConfirmHandler(e.Confirm, mux, decoder, encoder, errhandler, formatter),
+		ClaimWake: NewClaimWakeHandler(e.ClaimWake, mux, decoder, encoder, errhandler, formatter),
 	}
 }
 
@@ -65,6 +68,7 @@ func (s *Server) Service() string { return "watch" }
 func (s *Server) Use(m func(http.Handler) http.Handler) {
 	s.Collect = m(s.Collect)
 	s.Confirm = m(s.Confirm)
+	s.ClaimWake = m(s.ClaimWake)
 }
 
 // MethodNames returns the methods served.
@@ -74,6 +78,7 @@ func (s *Server) MethodNames() []string { return watch.MethodNames[:] }
 func Mount(mux goahttp.Muxer, h *Server) {
 	MountCollectHandler(mux, h.Collect)
 	MountConfirmHandler(mux, h.Confirm)
+	MountClaimWakeHandler(mux, h.ClaimWake)
 }
 
 // Mount configures the mux to serve the watch endpoints.
@@ -164,6 +169,59 @@ func NewConfirmHandler(
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
 		ctx = context.WithValue(ctx, goa.MethodKey, "confirm")
+		ctx = context.WithValue(ctx, goa.ServiceKey, "watch")
+		payload, err := decodeRequest(r)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		res, err := endpoint(ctx, payload)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		if err := encodeResponse(ctx, w, res); err != nil {
+			if errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+		}
+	})
+}
+
+// MountClaimWakeHandler configures the mux to serve the "watch" service
+// "claim_wake" endpoint.
+func MountClaimWakeHandler(mux goahttp.Muxer, h http.Handler) {
+	f, ok := h.(http.HandlerFunc)
+	if !ok {
+		f = func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}
+	}
+	mux.Handle("POST", "/watch/wake/claim", f)
+}
+
+// NewClaimWakeHandler creates a HTTP handler which loads the HTTP request and
+// calls the "watch" service "claim_wake" endpoint.
+func NewClaimWakeHandler(
+	endpoint goa.Endpoint,
+	mux goahttp.Muxer,
+	decoder func(*http.Request) goahttp.Decoder,
+	encoder func(context.Context, http.ResponseWriter) goahttp.Encoder,
+	errhandler func(context.Context, http.ResponseWriter, error),
+	formatter func(ctx context.Context, err error) goahttp.Statuser,
+) http.Handler {
+	var (
+		decodeRequest  = DecodeClaimWakeRequest(mux, decoder)
+		encodeResponse = EncodeClaimWakeResponse(encoder)
+		encodeError    = EncodeClaimWakeError(encoder, formatter)
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
+		ctx = context.WithValue(ctx, goa.MethodKey, "claim_wake")
 		ctx = context.WithValue(ctx, goa.ServiceKey, "watch")
 		payload, err := decodeRequest(r)
 		if err != nil {

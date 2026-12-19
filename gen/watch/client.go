@@ -15,15 +15,17 @@ import (
 
 // Client is the "watch" service client.
 type Client struct {
-	CollectEndpoint goa.Endpoint
-	ConfirmEndpoint goa.Endpoint
+	CollectEndpoint   goa.Endpoint
+	ConfirmEndpoint   goa.Endpoint
+	ClaimWakeEndpoint goa.Endpoint
 }
 
 // NewClient initializes a "watch" service client given the endpoints.
-func NewClient(collect, confirm goa.Endpoint) *Client {
+func NewClient(collect, confirm, claimWake goa.Endpoint) *Client {
 	return &Client{
-		CollectEndpoint: collect,
-		ConfirmEndpoint: confirm,
+		CollectEndpoint:   collect,
+		ConfirmEndpoint:   confirm,
+		ClaimWakeEndpoint: claimWake,
 	}
 }
 
@@ -50,4 +52,19 @@ func (c *Client) Collect(ctx context.Context, p *CollectPayload) (res *CollectRe
 func (c *Client) Confirm(ctx context.Context, p *ConfirmPayload) (err error) {
 	_, err = c.ConfirmEndpoint(ctx, p)
 	return
+}
+
+// ClaimWake calls the "claim_wake" endpoint of the "watch" service.
+// ClaimWake may return the following errors:
+//   - "invalid_caller" (type *goa.ServiceError): The agent's registration, local thread or channel subscription does not match.
+//   - "watch_in_use" (type *goa.ServiceError): Another blocking wait owns the agent's watch.
+//   - "watch_lease_lost" (type *goa.ServiceError): The wait no longer owns the agent's watch. Recover with ordinary read.
+//   - error: internal error
+func (c *Client) ClaimWake(ctx context.Context, p *ClaimWakePayload) (res *ClaimWakeResult, err error) {
+	var ires any
+	ires, err = c.ClaimWakeEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*ClaimWakeResult), nil
 }

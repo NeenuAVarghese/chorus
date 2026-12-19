@@ -262,6 +262,146 @@ func DecodeConfirmResponse(decoder func(*http.Response) goahttp.Decoder, restore
 	}
 }
 
+// BuildClaimWakeRequest instantiates a HTTP request object with method and
+// path set to call the "watch" service "claim_wake" endpoint
+func (c *Client) BuildClaimWakeRequest(ctx context.Context, v any) (*http.Request, error) {
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: ClaimWakeWatchPath()}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+	}
+	req, err := http.NewRequest("POST", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("watch", "claim_wake", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeClaimWakeRequest returns an encoder for requests sent to the watch
+// claim_wake server.
+func EncodeClaimWakeRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*watch.ClaimWakePayload)
+		if !ok {
+			return goahttp.ErrInvalidType("watch", "claim_wake", "*watch.ClaimWakePayload", v)
+		}
+		body := NewClaimWakeRequestBody(p)
+		if err := encoder(req).Encode(&body); err != nil {
+			return goahttp.ErrEncodingError("watch", "claim_wake", err)
+		}
+		return nil
+	}
+}
+
+// DecodeClaimWakeResponse returns a decoder for responses returned by the
+// watch claim_wake endpoint. restoreBody controls whether the response body
+// should be restored after having been read.
+// DecodeClaimWakeResponse may return the following errors:
+//   - "invalid_caller" (type *goa.ServiceError): http.StatusConflict
+//   - "watch_in_use" (type *goa.ServiceError): http.StatusConflict
+//   - "watch_lease_lost" (type *goa.ServiceError): http.StatusConflict
+//   - error: internal error
+func DecodeClaimWakeResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("watch", "claim_wake", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("watch", "claim_wake", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusOK:
+			var (
+				body ClaimWakeResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("watch", "claim_wake", err)
+			}
+			err = ValidateClaimWakeResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("watch", "claim_wake", err)
+			}
+			res := NewClaimWakeResultOK(&body)
+			return res, nil
+		case http.StatusConflict:
+			en := resp.Header.Get("goa-error")
+			switch en {
+			case "invalid_caller":
+				var (
+					body ClaimWakeInvalidCallerResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("watch", "claim_wake", err)
+				}
+				err = ValidateClaimWakeInvalidCallerResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("watch", "claim_wake", err)
+				}
+				return nil, NewClaimWakeInvalidCaller(&body)
+			case "watch_in_use":
+				var (
+					body ClaimWakeWatchInUseResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("watch", "claim_wake", err)
+				}
+				err = ValidateClaimWakeWatchInUseResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("watch", "claim_wake", err)
+				}
+				return nil, NewClaimWakeWatchInUse(&body)
+			case "watch_lease_lost":
+				var (
+					body ClaimWakeWatchLeaseLostResponseBody
+					err  error
+				)
+				err = decoder(resp).Decode(&body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("watch", "claim_wake", err)
+				}
+				err = ValidateClaimWakeWatchLeaseLostResponseBody(&body)
+				if err != nil {
+					return nil, goahttp.ErrValidationError("watch", "claim_wake", err)
+				}
+				return nil, NewClaimWakeWatchLeaseLost(&body)
+			default:
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					return nil, goahttp.ErrDecodingError("watch", "claim_wake", err)
+				}
+				return nil, goahttp.ErrInvalidResponse("watch", "claim_wake", resp.StatusCode, string(body))
+			}
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("watch", "claim_wake", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("watch", "claim_wake", resp.StatusCode, string(body))
+		}
+	}
+}
+
 // unmarshalOutcomeDeliveryResponseBodyToWatchOutcomeDelivery builds a value of
 // type *watch.OutcomeBranchDelivery from a value of type
 // *OutcomeDeliveryResponseBody.

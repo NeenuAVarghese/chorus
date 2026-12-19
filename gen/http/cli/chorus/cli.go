@@ -25,7 +25,7 @@ import (
 func UsageCommands() []string {
 	return []string{
 		"view (swarms|view|post-message|seen|observe-terminal)",
-		"watch (collect|confirm)",
+		"watch (collect|confirm|claim-wake)",
 	}
 }
 
@@ -97,6 +97,9 @@ func ParseEndpoint(
 
 		watchConfirmFlags    = flag.NewFlagSet("confirm", flag.ExitOnError)
 		watchConfirmBodyFlag = new(cliStringFlag)
+
+		watchClaimWakeFlags    = flag.NewFlagSet("claim-wake", flag.ExitOnError)
+		watchClaimWakeBodyFlag = new(cliStringFlag)
 	)
 	viewViewFlags.Var(viewViewSwarmFlag, "swarm", "Swarm name.")
 	viewViewFlags.Var(viewViewIfNoneMatchFlag, "if-none-match", "")
@@ -110,6 +113,7 @@ func ParseEndpoint(
 	viewObserveTerminalFlags.Var(viewObserveTerminalHandleFlag, "handle", "Participant handle without '@'.")
 	watchCollectFlags.Var(watchCollectBodyFlag, "body", "")
 	watchConfirmFlags.Var(watchConfirmBodyFlag, "body", "")
+	watchClaimWakeFlags.Var(watchClaimWakeBodyFlag, "body", "")
 
 	viewFlags.Usage = viewUsage
 	viewSwarmsFlags.Usage = viewSwarmsUsage
@@ -121,6 +125,7 @@ func ParseEndpoint(
 	watchFlags.Usage = watchUsage
 	watchCollectFlags.Usage = watchCollectUsage
 	watchConfirmFlags.Usage = watchConfirmUsage
+	watchClaimWakeFlags.Usage = watchClaimWakeUsage
 
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
 		return nil, nil, err
@@ -183,6 +188,9 @@ func ParseEndpoint(
 			case "confirm":
 				epf = watchConfirmFlags
 
+			case "claim-wake":
+				epf = watchClaimWakeFlags
+
 			}
 
 		}
@@ -232,6 +240,9 @@ func ParseEndpoint(
 			case "confirm":
 				endpoint = c.Confirm()
 				data, err = watchc.BuildConfirmPayload(watchConfirmBodyFlag.value)
+			case "claim-wake":
+				endpoint = c.ClaimWake()
+				data, err = watchc.BuildClaimWakePayload(watchClaimWakeBodyFlag.value)
 			}
 		}
 	}
@@ -360,11 +371,12 @@ func viewObserveTerminalUsage() {
 
 // watchUsage displays the usage of the watch command and its subcommands.
 func watchUsage() {
-	fmt.Fprintln(os.Stderr, `Signal unread Chorus messages on the command line without marking them read: collect returns one summary line per target, and confirm records that the command printed it. The agent reads the messages with its next read call.`)
+	fmt.Fprintln(os.Stderr, `Signal unread Chorus messages on the command line without marking them read. A text watch collects a notice and confirms printing. A local Codex watch first claims one attempt to queue a notice. The agent reads the messages with its next read call.`)
 	fmt.Fprintf(os.Stderr, "Usage:\n    %s [globalflags] watch COMMAND [flags]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "COMMAND:")
 	fmt.Fprintln(os.Stderr, `    collect: Wait for matching messages and return the summary lines to print and the announced positions to confirm. Collection leaves every message unread.`)
 	fmt.Fprintln(os.Stderr, `    confirm: Advance the agent’s announced positions for signals it printed, so a printed signal does not repeat. Messages stay unread until the agent reads them. Repeating a confirmation does not move a position backward.`)
+	fmt.Fprintln(os.Stderr, `    claim-wake: A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer and grants one attempt to queue a fixed notice. An offer is not evidence that Codex accepted the notice. Read positions do not move, and a watch must not retry an uncertain claim.`)
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Additional help:")
 	fmt.Fprintf(os.Stderr, "    %s watch COMMAND --help\n", os.Args[0])
@@ -403,4 +415,22 @@ func watchConfirmUsage() {
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
 	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "watch confirm --body '{\n      \"agent\": \"z\",\n      \"confirmation\": {\n         \"positions\": [\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            },\n            {\n               \"after\": 8234577859918466988,\n               \"generation\": \"r\",\n               \"target\": \"@Z\",\n               \"through\": 1164175955786157119\n            }\n         ],\n         \"swarm\": \"0\",\n         \"watch_token\": \"b63c8246-9aaa-4421-8b7e-d827669cfa26\"\n      }\n   }'")
+}
+
+func watchClaimWakeUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] watch claim-wake", os.Args[0])
+	fmt.Fprint(os.Stderr, " -body JSON")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer and grants one attempt to queue a fixed notice. An offer is not evidence that Codex accepted the notice. Read positions do not move, and a watch must not retry an uncertain claim.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -body JSON: `)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "watch claim-wake --body '{\n      \"agent\": \"nJuvVw3\",\n      \"from\": \"#M\",\n      \"thread_id\": \"0509cdef-b57d-fda1-ab33-4c2650ca1722\",\n      \"wait_sec\": 582\n   }'")
 }
