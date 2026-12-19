@@ -1523,9 +1523,10 @@
       nodes.push(
         el("div", { className: "reply-context-row" },
           svgIcon("reply", "icon icon-xs"),
-          el("span", { className: "reply-context-label" }, "Replying to "),
-          handleBadge(reply.sender, reply.model || "", "", reply.human),
-          reply.target.startsWith("#") ? el("span", { className: "reply-context-target" }, ` in ${reply.target}`) : null,
+          el("span", { className: "reply-context-address" },
+            "Replying to ",
+            handleBadge(reply.sender, reply.model || "", "", reply.human),
+            reply.target.startsWith("#") ? ` in\u00a0${reply.target}` : null),
           text ? el("span", { className: "reply-context-excerpt" }, "“", stream.formattedPreview(text), "”") : null,
           el("button", {
             type: "button",
