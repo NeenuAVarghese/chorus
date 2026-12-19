@@ -79,7 +79,7 @@ var _ = Service("watch", func() {
 		Error("invalid_pattern", ErrorResult, "The agent handle or channel filter is malformed.")
 		Error("invalid_caller", ErrorResult, "The agent is not registered, is not subscribed to the channel, or already has a blocking watch.")
 		Error("watch_in_use", ErrorResult, "A blocking wait already owns the agent's watch.")
-		Error("watch_lease_lost", ErrorResult, "The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait, which checks the agent's registration again.", func() {
+		Error("watch_lease_lost", ErrorResult, "The current wait ended. Its lease lapsed, or the server stopped before taking a lease or released this wait's lease. The command can start a new wait and check the registration again.", func() {
 			Temporary()
 		})
 		HTTP(func() {
@@ -110,7 +110,7 @@ var _ = Service("watch", func() {
 	})
 
 	Method("claim_wake", func() {
-		Description("A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer and grants one attempt to queue a fixed notice. An offer is not evidence that Codex accepted the notice. Read positions do not move, and a watch must not retry an uncertain claim.")
+		Description("A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer before granting one attempt to queue a fixed notice. Only a returned grant allows queueing. If the grant reply is lost, a later wait can claim new work while the offered message remains unread.")
 		Payload(func() {
 			Attribute("agent", String, "Registered agent to watch for.", func() {
 				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
@@ -133,7 +133,7 @@ var _ = Service("watch", func() {
 		})
 		Error("invalid_caller", ErrorResult, "The agent's registration, local thread or channel subscription does not match.")
 		Error("watch_in_use", ErrorResult, "Another blocking wait owns the agent's watch.")
-		Error("watch_lease_lost", ErrorResult, "The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait before a grant is received. Ordinary read can still retrieve unread messages.", func() {
+		Error("watch_lease_lost", ErrorResult, "The current wait ended. Its lease lapsed, or the server stopped before taking a lease or released this wait's lease. The command can wait for later work before receiving a grant. Any message already offered remains available through read.", func() {
 			Temporary()
 		})
 		HTTP(func() {

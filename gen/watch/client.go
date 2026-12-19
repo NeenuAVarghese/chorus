@@ -34,7 +34,7 @@ func NewClient(collect, confirm, claimWake goa.Endpoint) *Client {
 //   - "invalid_pattern" (type *goa.ServiceError): The agent handle or channel filter is malformed.
 //   - "invalid_caller" (type *goa.ServiceError): The agent is not registered, is not subscribed to the channel, or already has a blocking watch.
 //   - "watch_in_use" (type *goa.ServiceError): A blocking wait already owns the agent's watch.
-//   - "watch_lease_lost" (type *goa.ServiceError): The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait, which checks the agent's registration again.
+//   - "watch_lease_lost" (type *goa.ServiceError): The current wait ended. Its lease lapsed, or the server stopped before taking a lease or released this wait's lease. The command can start a new wait and check the registration again.
 //   - error: internal error
 func (c *Client) Collect(ctx context.Context, p *CollectPayload) (res *CollectResult, err error) {
 	var ires any
@@ -58,7 +58,7 @@ func (c *Client) Confirm(ctx context.Context, p *ConfirmPayload) (err error) {
 // ClaimWake may return the following errors:
 //   - "invalid_caller" (type *goa.ServiceError): The agent's registration, local thread or channel subscription does not match.
 //   - "watch_in_use" (type *goa.ServiceError): Another blocking wait owns the agent's watch.
-//   - "watch_lease_lost" (type *goa.ServiceError): The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait before a grant is received. Ordinary read can still retrieve unread messages.
+//   - "watch_lease_lost" (type *goa.ServiceError): The current wait ended. Its lease lapsed, or the server stopped before taking a lease or released this wait's lease. The command can wait for later work before receiving a grant. Any message already offered remains available through read.
 //   - error: internal error
 func (c *Client) ClaimWake(ctx context.Context, p *ClaimWakePayload) (res *ClaimWakeResult, err error) {
 	var ires any

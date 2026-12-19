@@ -35,9 +35,10 @@ type Service interface {
 	Confirm(context.Context, *ConfirmPayload) (err error)
 	// A local Codex watch waits for a direct message, mention or reply to the
 	// agent bound to its thread. If a message is still unread and has not been
-	// announced, Chorus records one offer and grants one attempt to queue a fixed
-	// notice. An offer is not evidence that Codex accepted the notice. Read
-	// positions do not move, and a watch must not retry an uncertain claim.
+	// announced, Chorus records one offer before granting one attempt to queue a
+	// fixed notice. Only a returned grant allows queueing. If the grant reply is
+	// lost, a later wait can claim new work while the offered message remains
+	// unread.
 	ClaimWake(context.Context, *ClaimWakePayload) (res *ClaimWakeResult, err error)
 }
 

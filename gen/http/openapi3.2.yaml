@@ -786,7 +786,7 @@ paths:
 
                         watch_in_use: A blocking wait already owns the agent's watch.
 
-                        watch_lease_lost: The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait, which checks the agent's registration again.
+                        watch_lease_lost: The current wait ended. Its lease lapsed, or the server stopped before taking a lease or released this wait's lease. The command can start a new wait and check the registration again.
                     content:
                         application/vnd.goa.error:
                             schema:
@@ -865,7 +865,7 @@ paths:
             tags:
                 - watch
             summary: claim_wake watch
-            description: A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer and grants one attempt to queue a fixed notice. An offer is not evidence that Codex accepted the notice. Read positions do not move, and a watch must not retry an uncertain claim.
+            description: A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer before granting one attempt to queue a fixed notice. Only a returned grant allows queueing. If the grant reply is lost, a later wait can claim new work while the offered message remains unread.
             operationId: watch#claim_wake
             requestBody:
                 description: Request body for claim_wake.
@@ -894,7 +894,7 @@ paths:
 
                         watch_in_use: Another blocking wait owns the agent's watch.
 
-                        watch_lease_lost: The current wait ended after its lease lapsed or the server stopped and released it. The command can start a new wait before a grant is received. Ordinary read can still retrieve unread messages.
+                        watch_lease_lost: The current wait ended. Its lease lapsed, or the server stopped before taking a lease or released this wait's lease. The command can wait for later work before receiving a grant. Any message already offered remains available through read.
                     content:
                         application/vnd.goa.error:
                             schema:

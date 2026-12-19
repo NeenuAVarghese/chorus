@@ -376,7 +376,7 @@ func watchUsage() {
 	fmt.Fprintln(os.Stderr, "COMMAND:")
 	fmt.Fprintln(os.Stderr, `    collect: Wait for matching messages and return the summary lines to print and the announced positions to confirm. Collection leaves every message unread.`)
 	fmt.Fprintln(os.Stderr, `    confirm: Advance the agent’s announced positions for signals it printed, so a printed signal does not repeat. Messages stay unread until the agent reads them. Repeating a confirmation does not move a position backward.`)
-	fmt.Fprintln(os.Stderr, `    claim-wake: A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer and grants one attempt to queue a fixed notice. An offer is not evidence that Codex accepted the notice. Read positions do not move, and a watch must not retry an uncertain claim.`)
+	fmt.Fprintln(os.Stderr, `    claim-wake: A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer before granting one attempt to queue a fixed notice. Only a returned grant allows queueing. If the grant reply is lost, a later wait can claim new work while the offered message remains unread.`)
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Additional help:")
 	fmt.Fprintf(os.Stderr, "    %s watch COMMAND --help\n", os.Args[0])
@@ -425,7 +425,7 @@ func watchClaimWakeUsage() {
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer and grants one attempt to queue a fixed notice. An offer is not evidence that Codex accepted the notice. Read positions do not move, and a watch must not retry an uncertain claim.`)
+	fmt.Fprintln(os.Stderr, `A local Codex watch waits for a direct message, mention or reply to the agent bound to its thread. If a message is still unread and has not been announced, Chorus records one offer before granting one attempt to queue a fixed notice. Only a returned grant allows queueing. If the grant reply is lost, a later wait can claim new work while the offered message remains unread.`)
 
 	// Flags list
 	fmt.Fprintln(os.Stderr, `    -body JSON: `)
