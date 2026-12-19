@@ -98,6 +98,8 @@ func (v *viewService) PostMessage(
 	switch {
 	case errors.Is(err, errPinRequiresChannel):
 		return nil, genview.MakeInvalidTarget(err)
+	case errors.Is(err, errInvalidReply):
+		return nil, genview.MakeInvalidReply(err)
 	case errors.Is(err, errHandleInUse):
 		return nil, genview.MakeHandleInUse(err)
 	default:
@@ -205,29 +207,34 @@ func (v *viewService) postMessage(
 	if p.Pin && !channel {
 		return nil, errPinRequiresChannel
 	}
+	if p.ReplyPosition != nil && (p.ReplyTo != nil || p.Kind != "human") {
+		return nil, fmt.Errorf("%w: select one original message as a person", errInvalidReply)
+	}
 
 	sw, err := v.svc.registerParticipant(ctx, p.Sender, p.Swarm, p.Kind, p.Role, nil)
 	if err != nil {
 		return nil, err
 	}
-	if channel {
-		if err := sw.subscribePoster(ctx, p.Sender, p.To); err != nil {
-			return nil, err
-		}
+	event := messageEvent{
+		Sender: p.Sender, Text: p.Text,
+		Standalone: p.ReplyTo == nil && p.ReplyPosition == nil,
 	}
-	var replyTo int
 	if p.ReplyTo != nil {
-		replyTo = *p.ReplyTo
+		event.ReplyTo = *p.ReplyTo
 	}
-	sent, err := sw.appendUnderSemaphore(ctx, p.Sender, p.To, p.Text, replyTo, p.Pin, p.Kind, true)
+	var parent *messagePosition
+	if p.ReplyPosition != nil {
+		parent = &messagePosition{Generation: p.ReplyPosition.Generation, Anchor: p.ReplyPosition.Anchor}
+	}
+	sent, err := sw.appendUnderSemaphore(ctx, p.To, event, parent, p.Pin, p.Kind, true)
 	if err != nil {
 		return nil, err
 	}
-	sentAt, err := sentAtMs(sent.entryID)
+	sentAt, err := sentAtMs(sent.position.Anchor)
 	if err != nil {
 		return nil, err
 	}
-	return &genview.PostMessageResult{Target: p.To, Message: viewMessage(sent.event, sentAt)}, nil
+	return &genview.PostMessageResult{Target: p.To, Message: viewMessage(sent.event, sent.position, sentAt)}, nil
 }
 
 // viewOriginAllowed reports whether r carries no Origin header, or exactly
@@ -701,18 +708,28 @@ func viewBacklog(backlog mentionBacklog) (unread int, oldestMs *int64) {
 func viewMessages(stored []storedMessage) []*genview.Message {
 	msgs := make([]*genview.Message, 0, len(stored))
 	for _, m := range stored {
-		msgs = append(msgs, viewMessage(m.messageEvent, m.sentAtMs))
+		position := messagePosition{Generation: m.generation, Anchor: m.entryID}
+		msgs = append(msgs, viewMessage(m.messageEvent, position, m.sentAtMs))
 	}
 	return msgs
 }
 
 // viewMessage projects the saved message with the time it was stored.
-func viewMessage(m messageEvent, sentAt int64) *genview.Message {
+func viewMessage(m messageEvent, position messagePosition, sentAt int64) *genview.Message {
 	msg := &genview.Message{
 		Seq:      m.Seq,
 		Sender:   m.Sender,
 		Text:     m.Text,
 		SentAtMs: sentAt,
+		Position: &genview.MessagePosition{Generation: position.Generation, Anchor: position.Anchor},
+	}
+	if m.Reply.complete() {
+		msg.ReplyPosition = &genview.MessagePosition{
+			Generation: m.Reply.Position.Generation, Anchor: m.Reply.Position.Anchor,
+		}
+	}
+	if m.Standalone {
+		msg.Standalone = &m.Standalone
 	}
 	if m.ReplyTo > 0 {
 		msg.ReplyTo = &m.ReplyTo

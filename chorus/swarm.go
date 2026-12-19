@@ -127,12 +127,12 @@ type (
 		lines []string
 	}
 
-	// publishedMessage pairs the stored message with its Redis-assigned entry ID.
+	// publishedMessage pairs the stored message with its position in the stream.
 	publishedMessage struct {
 		// event is the model and content saved in the stream.
 		event messageEvent
-		// entryID supplies the timestamp assigned by Redis.
-		entryID string
+		// position identifies the accepted entry and supplies its storage time.
+		position messagePosition
 		// addressed lists, in lowercase, the handles a channel message is meant
 		// to wake: every @handle in its text and the author of the message it
 		// replies to. It is empty for a direct message.
@@ -971,7 +971,7 @@ func (s *swarmHandle) joinChannel(
 	}
 	snap := s.state.Map()
 	lines, headSeq, undecoded := formatTailLines(
-		ctx, s.clock(), channel, tail, snap[headMapKey(channel)], snap[pinMapKey(channel)], events,
+		ctx, channel, agent, tail, snap[headMapKey(channel)], snap[pinMapKey(channel)], events,
 	)
 	if undecoded > 0 {
 		lines = append(lines, formatUndecodedNote(channel, undecoded))
@@ -1947,7 +1947,8 @@ func (s *swarmHandle) publish(
 		// Acquire only the destination lease, which append releases before
 		// we save any unread positions. Never hold a recipient registration.
 		var appendErr error
-		sent, appendErr = s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent", advanceOwnSend)
+		event := messageEvent{Sender: sender, Text: text, ReplyTo: replyTo}
+		sent, appendErr = s.appendUnderSemaphore(ctx, target, event, nil, pin, "agent", advanceOwnSend)
 		if appendErr != nil {
 			return appendErr
 		}
@@ -2002,10 +2003,9 @@ func (s *swarmHandle) publish(
 // updated head sequence to rmap via SetAndWait before releasing the semaphore.
 func (s *swarmHandle) appendUnderSemaphore(
 	ctx context.Context,
-	sender string,
 	target string,
-	text string,
-	replyTo int,
+	event messageEvent,
+	parent *messagePosition,
 	pin bool,
 	kind string,
 	advanceSender bool,
@@ -2025,104 +2025,105 @@ func (s *swarmHandle) appendUnderSemaphore(
 	if err := s.state.Sync(ctx); err != nil {
 		return nil, fmt.Errorf("sync swarm state before publishing to %s: %w", target, err)
 	}
-	senderModel, _ := s.state.Get(modelMapKey(sender))
+	senderModel, _ := s.state.Get(modelMapKey(event.Sender))
 	if participantKind(senderModel) != kind {
-		return nil, fmt.Errorf("%w: %q belongs to a different participant kind", errHandleInUse, sender)
+		return nil, fmt.Errorf("%w: %q belongs to a different participant kind", errHandleInUse, event.Sender)
+	}
+	event.Model = senderModel
+	event.Human = senderModel == humanModel
+
+	channel := strings.HasPrefix(target, "#")
+	if parent != nil {
+		event.Reply, err = s.resolveDashboardReply(ctx, event.Sender, target, *parent)
+		if err != nil {
+			return nil, err
+		}
+		if channel {
+			event.ReplyTo = event.Reply.Seq
+			event.ReplyToSender = event.Reply.Sender
+		}
 	}
 
-	var (
-		mentions []string
-		// replyAuthor is saved with a channel reply: the message it replies
-		// to can be trimmed while the reply is still unread.
-		replyAuthor string
-	)
-	if strings.HasPrefix(target, "#") {
+	var mentions []string
+	if channel {
+		if kind != "agent" {
+			if err := s.subscribePoster(ctx, event.Sender, target); err != nil {
+				return nil, err
+			}
+		}
 		// Pinning adds no wake of its own. A pinned message wakes the same
 		// watchers as any channel message: the handles it mentions and the
 		// author of the message it replies to. Replacing the board does not by
 		// itself cost every member a model turn.
-		mentions = extractMentionedHandles(text)
-		if replyTo > 0 {
-			var authorErr error
-			replyAuthor, authorErr = s.findMessageSender(ctx, target, replyTo)
-			if authorErr != nil {
-				return nil, authorErr
-			}
-			if replyAuthor != "" {
-				authorLower := strings.ToLower(replyAuthor)
-				if !slices.Contains(mentions, authorLower) {
-					mentions = append(mentions, authorLower)
-				}
+		mentions = extractMentionedHandles(event.Text)
+		if parent == nil && event.ReplyTo > 0 {
+			event.ReplyToSender, err = s.findMessageSender(ctx, target, event.ReplyTo)
+			if err != nil {
+				return nil, err
 			}
 		}
+		if author := strings.ToLower(event.ReplyToSender); author != "" && !slices.Contains(mentions, author) {
+			mentions = append(mentions, author)
+		}
 	}
-
-	event := messageEvent{
-		Sender:        sender,
-		Human:         senderModel == humanModel,
-		Model:         senderModel,
-		Text:          text,
-		ReplyTo:       replyTo,
-		ReplyToSender: replyAuthor,
-	}
-	payload, entryID, err := s.storeMessage(ctx, target, &event)
+	payload, position, err := s.storeMessage(ctx, target, &event)
 	if err != nil {
 		return nil, err
 	}
 	seq := event.Seq
 
-	if pin && strings.HasPrefix(target, "#") {
+	if pin && channel {
 		if _, err := s.state.Set(ctx, pinMapKey(target), string(payload)); err != nil {
 			return nil, fmt.Errorf("pin message in %s: %w", target, err)
 		}
 	}
 
 	// Mark a local poster or caught-up ordinary agent through its own post.
-	if advanceSender && (strings.HasPrefix(target, "#") || strings.EqualFold(target, "@"+sender)) {
-		curRaw, _ := s.state.Get(cursorMapKey(sender, target))
+	if advanceSender && (channel || strings.EqualFold(target, "@"+event.Sender)) {
+		curRaw, _ := s.state.Get(cursorMapKey(event.Sender, target))
 		if kind != "agent" || parseSeq(curRaw) == seq-1 {
-			if _, err := s.state.Set(ctx, cursorMapKey(sender, target), strconv.Itoa(seq)); err != nil {
+			if _, err := s.state.Set(ctx, cursorMapKey(event.Sender, target), strconv.Itoa(seq)); err != nil {
 				return nil, fmt.Errorf("advance sender cursor for %s: %w", target, err)
 			}
 		}
 	}
 
 	// A sender is not woken by its own mention, except through "@all".
-	senderLower := strings.ToLower(sender)
+	senderLower := strings.ToLower(event.Sender)
 	wake := slices.DeleteFunc(slices.Clone(mentions), func(h string) bool {
 		return h == senderLower && h != "all"
 	})
 	if err := s.commitMessage(ctx, target, seq, wake); err != nil {
 		return nil, err
 	}
-	return &publishedMessage{event: event, entryID: entryID, addressed: mentions}, nil
+	return &publishedMessage{event: event, position: position, addressed: mentions}, nil
 }
 
 // storeMessage gives event the next sequence number of target and appends it
-// to target's stream, returning the stored payload and the Redis entry ID. The
+// to target's stream, returning the stored payload and its stream position. The
 // message is not yet published: commitMessage must follow. The caller holds
 // target's lease.
 func (s *swarmHandle) storeMessage(
 	ctx context.Context, target string, event *messageEvent,
-) (payload []byte, entryID string, err error) {
+) ([]byte, messagePosition, error) {
 	seq, err := s.state.Inc(ctx, seqMapKey(target), 1)
 	if err != nil {
-		return nil, "", fmt.Errorf("increment sequence for %s: %w", target, err)
+		return nil, messagePosition{}, fmt.Errorf("increment sequence for %s: %w", target, err)
 	}
 	event.Seq = seq
-	payload, err = json.Marshal(event)
+	payload, err := json.Marshal(event)
 	if err != nil {
-		return nil, "", fmt.Errorf("encode message payload: %w", err)
+		return nil, messagePosition{}, fmt.Errorf("encode message payload: %w", err)
 	}
 	stream, err := s.openStream(target)
 	if err != nil {
-		return nil, "", err
+		return nil, messagePosition{}, err
 	}
-	entryID, err = stream.Add(ctx, eventTypeMessage, payload)
+	entryID, err := stream.Add(ctx, eventTypeMessage, payload)
 	if err != nil {
-		return nil, "", fmt.Errorf("append message to %s stream: %w", target, err)
+		return nil, messagePosition{}, fmt.Errorf("append message to %s stream: %w", target, err)
 	}
-	return payload, entryID, nil
+	return payload, messagePosition{Anchor: entryID, Generation: stream.Generation()}, nil
 }
 
 // commitMessage publishes message seq of target, already stored by
@@ -2726,7 +2727,6 @@ func (s *swarmHandle) collectUnread(
 	mentionsOnly bool,
 ) (unreadBatch, error) {
 	snap := s.state.Map()
-	now := s.clock()
 	targets := s.readTargets(agent, from)
 	agentLower := strings.ToLower(agent)
 
@@ -2755,7 +2755,7 @@ func (s *swarmHandle) collectUnread(
 		if err != nil {
 			return unreadBatch{}, err
 		}
-		targetLines, newSeq, more := formatDeltaLines(ctx, now, agent, target, curSeq, headSeq, limit, events)
+		targetLines, newSeq, more := formatDeltaLines(ctx, agent, target, curSeq, headSeq, limit, events)
 		batch.lines = append(batch.lines, targetLines...)
 		batch.more = batch.more || more
 		if newSeq > curSeq {

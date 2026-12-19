@@ -212,6 +212,19 @@ func EncodePostMessageError(encoder func(context.Context, http.ResponseWriter) g
 			w.Header().Set("goa-error", res.GoaErrorName())
 			w.WriteHeader(http.StatusBadRequest)
 			return enc.Encode(body)
+		case "invalid_reply":
+			var res *goa.ServiceError
+			errors.As(v, &res)
+			enc := encoder(ctx, w)
+			var body any
+			if formatter != nil {
+				body = formatter(ctx, res)
+			} else {
+				body = NewPostMessageInvalidReplyResponseBody(res)
+			}
+			w.Header().Set("goa-error", res.GoaErrorName())
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return enc.Encode(body)
 		case "handle_in_use":
 			var res *goa.ServiceError
 			errors.As(v, &res)
@@ -499,6 +512,7 @@ func marshalViewMessageToMessageResponseBody(v *view.Message) *MessageResponseBo
 		Seq:           v.Seq,
 		Sender:        v.Sender,
 		Text:          v.Text,
+		Standalone:    v.Standalone,
 		ReplyTo:       v.ReplyTo,
 		ReplyToSender: v.ReplyToSender,
 		SentAtMs:      v.SentAtMs,
@@ -506,6 +520,23 @@ func marshalViewMessageToMessageResponseBody(v *view.Message) *MessageResponseBo
 		Model:         v.Model,
 		Gone:          v.Gone,
 		LastSeenUnix:  v.LastSeenUnix,
+	}
+	if v.Position != nil {
+		res.Position = marshalViewMessagePositionToMessagePositionResponseBody(v.Position)
+	}
+	if v.ReplyPosition != nil {
+		res.ReplyPosition = marshalViewMessagePositionToMessagePositionResponseBody(v.ReplyPosition)
+	}
+
+	return res
+}
+
+// marshalViewMessagePositionToMessagePositionResponseBody builds a value of
+// type *MessagePositionResponseBody from a value of type *view.MessagePosition.
+func marshalViewMessagePositionToMessagePositionResponseBody(v *view.MessagePosition) *MessagePositionResponseBody {
+	res := &MessagePositionResponseBody{
+		Generation: v.Generation,
+		Anchor:     v.Anchor,
 	}
 
 	return res
@@ -605,6 +636,17 @@ func marshalViewDashboardMessageToDashboardMessageResponseBody(v *view.Dashboard
 	res := &DashboardMessageResponseBody{
 		Seq:    v.Seq,
 		Anchor: v.Anchor,
+	}
+
+	return res
+}
+
+// unmarshalMessagePositionRequestBodyToViewMessagePosition builds a value of
+// type *view.MessagePosition from a value of type *MessagePositionRequestBody.
+func unmarshalMessagePositionRequestBodyToViewMessagePosition(v *MessagePositionRequestBody) *view.MessagePosition {
+	res := &view.MessagePosition{
+		Generation: *v.Generation,
+		Anchor:     *v.Anchor,
 	}
 
 	return res
