@@ -1032,7 +1032,8 @@ test('channel replies count toward the exact parent author even after that post 
 
   // The stream uses the controller's supplied reply cues when rendering a view.
   const { state, actions } = h.window.ChorusUI;
-  h.window.ChorusStream.render({ streamEl, unansweredKeys: new Set() }, state, actions);
+  const noAttention = { unansweredKeys: new Set(), waitingKeys: new Set() };
+  h.window.ChorusStream.render({ streamEl, attention: noAttention }, state, actions);
   assert.equal(streamEl.querySelectorAll('article.is-unanswered').length, 0);
   h.window.ChorusStream.render({ streamEl }, state, actions);
   assert.deepEqual(streamEl.querySelectorAll('article.is-unanswered').map(row => row.textContent), rows.map(row => row.textContent));
@@ -1162,16 +1163,15 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   await h.flush();
   assert.equal(bar.querySelector('.question-dock-text'), card);
 
-  // "Not now" puts the question away: it stays marked in the stream, and the
-  // next one docks.
+  // "Not now" puts the question away and leaves only the next one highlighted.
   await bar.querySelector('.question-later-btn').click();
   assert.equal(dockedText(), 'Which region goes first?');
   assert.equal(bar.querySelector('.question-dock-text').style.maxBlockSize, '60dvh');
   await bar.querySelector('.question-divider').dispatch('dblclick');
   assert.equal(bar.querySelector('.question-dock-text').style.maxBlockSize, '32dvh');
   assert.equal(cardSlot.classList.contains('has-more-questions'), false);
-  const unansweredRows = () => h.byId.get('message-stream').querySelectorAll('article.is-unanswered').length;
-  assert.equal(unansweredRows(), 2);
+  const waitingRows = () => h.byId.get('message-stream').querySelectorAll('article.is-unanswered').length;
+  assert.equal(waitingRows(), 1);
 
   // Send answers the docked question with a reply to it, and nothing docks
   // again: codex's question was put away. A refused send keeps the question
@@ -1182,7 +1182,7 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   const qLinks = h.byId.get('question-links');
   const qLink = h.byId.get('question-link');
   assert.equal(qLinks.hidden, false);
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @codex · #ops');
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later');
 
   const failSend = h.holdPosts();
   textarea.value = 'EU first.';
@@ -1194,7 +1194,7 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   assert.equal(h.posted.length, 0);
   assert.equal(dockedText(), 'Which region goes first?', 'refused send keeps the question and draft intact');
   assert.equal(textarea.value, 'EU first.');
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @codex · #ops');
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later');
 
   const streamEl = h.byId.get('message-stream');
   const mapAttentionHalos = () => h.byId.get('discussion-map').querySelectorAll('.is-attention').length;
@@ -1202,7 +1202,7 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   streamEl.clientHeight = 400;
   streamEl.scrollTop = 1200;
   h.window.ChorusUI.state.pinnedToBottom = true;
-  assert.equal(mapAttentionHalos(), 2);
+  assert.equal(mapAttentionHalos(), 1);
 
   const releaseViews = h.holdViews();
   const releaseAcceptedPost = h.holdPosts();
@@ -1215,10 +1215,10 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   assert.equal(h.posted.length, 1);
   assert.equal(bar.hidden, true);
   assert.equal(qLinks.hidden, false);
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @codex · #ops', 'accepted answer must not reappear in header chooser while views are held');
-  assert.equal(opsRow().querySelector('.question-pill')?.textContent, '?');
-  assert.equal(unansweredRows(), 1, 'accepted answer clears .is-unanswered row while post-send view is held');
-  assert.equal(mapAttentionHalos(), 1, 'accepted answer clears timeline map pending halo while post-send view is held');
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later', 'accepted answer must not reappear in header chooser while views are held');
+  assert.equal(Boolean(opsRow().querySelector('.question-pill')), false);
+  assert.equal(waitingRows(), 0, 'accepted answer clears the question highlight while the post-send view is held');
+  assert.equal(mapAttentionHalos(), 0, 'accepted answer clears the timeline halo while the post-send view is held');
   assert.equal(streamEl.scrollTop, 240, 'accepted-send refresh preserves reader scroll position moved during POST');
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, false);
 
@@ -1230,11 +1230,13 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   assert.equal(h.window.ChorusUI.state.acceptedAnswers.length, 0);
   assert.equal(bar.hidden, true);
   assert.equal(textarea.placeholder, 'Message #ops…');
-  assert.equal(unansweredRows(), 1);
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @codex · #ops');
+  assert.equal(waitingRows(), 0);
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later');
 
   await opsRow().click();
-  assert.equal(dockedText(), 'Should we cut the release now?', 'marked row recalls only the deferred question, never the accepted answer');
+  assert.equal(bar.hidden, true, 'ordinary conversation navigation leaves the question deferred');
+  await qLink.click();
+  assert.equal(dockedText(), 'Should we cut the release now?');
   await bar.querySelector('.question-later-btn').click();
   assert.equal(bar.hidden, true);
 
@@ -1395,6 +1397,72 @@ test('a direct question docks in its conversation and the answer goes to the ask
   await h.flush();
   assert.equal(h.window.ChorusUI.state.acceptedAnswers.length, 0);
   h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('deferred questions stay quiet and reopen from Later or the original message', async () => {
+  const initialView = {
+    swarm: 'release',
+    agents: [{ handle: 'bot', model: 'test', channels: ['#ops'], watching_on_this_server: true }],
+    channels: [{
+      name: '#ops', head_seq: 1, positions: [], pin: null,
+      messages: [{ seq: 1, sender: 'bot', sent_at_ms: 1000, text: '@all Release on Friday?' }],
+    }],
+    inboxes: [{
+      recipient: 'dana', head_seq: 1, read_seq: 1,
+      messages: [{ seq: 1, sender: 'bot', sent_at_ms: 2000, text: 'Should I prepare the notes?' }],
+    }],
+  };
+  const draftStorage = new Map();
+  const options = { initialView, handle: 'dana', swarms: ['release'], draftStorage, hash: '#swarm=release&target=%23ops' };
+  const h = createWorkspaceHarness(options);
+  const pill = (page, id) => Boolean(page.byId.get(id).querySelector('.question-pill'));
+  const header = (page) => page.byId.get('question-link');
+  const bar = (page) => page.byId.get('composer-context-bar');
+  await h.flush();
+  assert.ok(pill(h, 'primary-nav'));
+  assert.ok(pill(h, 'dm-nav'));
+
+  await bar(h).querySelector('.question-later-btn').click();
+  assert.equal(pill(h, 'primary-nav'), false, 'Not now clears the channel alert before another view arrives');
+  assert.ok(pill(h, 'dm-nav'), 'a different question still needs attention');
+  assert.equal(header(h).querySelector('.question-count-num').textContent, '1');
+  await header(h).click();
+  const mixed = h.byId.get('question-list');
+  assert.match(mixed.textContent, /Saved for later/);
+  await mixed.querySelector('[data-focus-key^="@dana:1:"]').click();
+  await h.byId.get('send-text').dispatch('keydown', { key: 'Escape' });
+  assert.equal(pill(h, 'dm-nav'), false, 'Escape defers the DM as well');
+  assert.equal(h.byId.get('mobile-attention-dot').hidden, true);
+  assert.equal(header(h).getAttribute('aria-label'), 'Saved for later');
+  assert.equal(h.posted.length, 0);
+
+  // If this view has no available person handle, it has no answer status to
+  // reconcile with the saved deferrals. Restore the original person to check.
+  const noPerson = structuredClone(initialView);
+  const takenHandles = ['dana', 'you', 'person', 'you-release', ...Array.from({ length: 8 }, (_, i) => `you-release-${i + 2}`)];
+  noPerson.agents.push(...takenHandles.map((handle) => ({ handle, model: 'test', channels: ['#ops'] })));
+  h.pushLiveView(noPerson, '"no-person"');
+  await h.flush();
+  h.pushLiveView(initialView, '"person-restored"');
+  await h.flush();
+  assert.equal(header(h).getAttribute('aria-label'), 'Saved for later', 'an unresolved viewer cannot clear saved questions');
+  h.window.ChorusUI.state.pollAbort?.abort();
+
+  const reopened = createWorkspaceHarness(options);
+  await reopened.flush();
+  assert.equal(bar(reopened).hidden, true, 'a deferred question stays out of the composer on reload');
+  assert.equal(pill(reopened, 'primary-nav'), false);
+  assert.equal(pill(reopened, 'dm-nav'), false);
+
+  const otherPerson = createWorkspaceHarness({ ...options, handle: 'other' });
+  await otherPerson.flush();
+  assert.ok(pill(otherPerson, 'primary-nav'), 'the same message still asks another person');
+  otherPerson.window.ChorusUI.state.pollAbort?.abort();
+
+  await reopened.byId.get('message-stream').querySelector('[data-focus-key="reply:#ops:1"]').click();
+  assert.match(bar(reopened).textContent, /Release on Friday\?/);
+  assert.equal(reopened.posted.length, 0);
+  reopened.window.ChorusUI.state.pollAbort?.abort();
 });
 
 test('channel and direct-message drafts keep their own text and reply across navigation and tab reload', async () => {
@@ -5737,7 +5805,7 @@ test('B202: clicking sender names and inline @mentions in stream, parent quotes,
   h.window.ChorusUI.state.pollAbort?.abort();
 });
 
-test('question-marked conversations and the header picker reveal deferred or older questions while preserving drafts and replies', async () => {
+test('question navigation reveals waiting and deferred questions while preserving drafts and replies', async () => {
   const baseMs = 1000;
   const catalogNote = '**Catalog note one.** See [the catalog](https://example.com/catalog).';
   const markdownQuestion = [
@@ -5834,7 +5902,7 @@ test('question-marked conversations and the header picker reveal deferred or old
   // 1. Deferring Q1 with "Not now" docks Q2 while keeping Q1 in #question-links; answering Q2 leaves Q1 out of passive polls.
   await bar.querySelector('.question-later-btn').dispatch('click', { detail: 1, pointerType: 'mouse' });
   assert.equal(dockedText(), 'should the library ship on Monday instead?');
-  assert.equal(qLink.getAttribute('aria-label'), '2 questions');
+  assert.equal(qLink.getAttribute('aria-label'), '1 question');
   await qLink.click();
   const preview = qList.querySelector('[data-focus-key^="#library:2:"] .nav-label');
   assert.equal(preview.querySelector('strong')?.textContent, 'Friday');
@@ -5844,12 +5912,13 @@ test('question-marked conversations and the header picker reveal deferred or old
   h.pushLiveView(makeView({ answerSecond: true }), '"second-answered"');
   await h.flush();
   assert.equal(bar.hidden, true);
-  assert.equal(libNav().querySelector('.question-pill')?.textContent, '?');
-  assert.equal(qLink.getAttribute('aria-label'), '2 questions');
+  assert.equal(Boolean(libNav().querySelector('.question-pill')), false);
+  assert.equal(qLink.getAttribute('aria-label'), '1 question');
 
-  // 2. Clicking ?-marked #library in place reveals and docks deferred Q1; touch tap on ?-marked DM docks without focusing #send-text.
+  // 2. The chooser recalls deferred Q1; touch on the marked DM docks without focusing the message box.
   h.scrolledIntoView.length = 0;
-  await libNav().dispatch('click', { detail: 1, pointerType: 'mouse' });
+  await qLink.click();
+  await qList.querySelector('[data-focus-key^="#library:2:"]').dispatch('click', { detail: 1, pointerType: 'mouse' });
   assert.equal(h.scrolledIntoView.at(-1)?.key, '#library:2');
   assert.equal(bar.querySelector('#question-body p')?.textContent, 'should the library ship on Friday?');
   assert.equal(h.document.activeElement, textarea);
@@ -5877,7 +5946,8 @@ test('question-marked conversations and the header picker reveal deferred or old
   await h.byId.get('team-list').querySelector('[data-focus-key="team:bot"]').click();
   state.searchQuery = 'unmatched-query';
   h.scrolledIntoView.length = 0;
-  await libNav().dispatch('click', { detail: 1, pointerType: 'mouse' });
+  await qLink.click();
+  await qList.querySelector('[data-focus-key^="#library:2:"]').dispatch('click', { detail: 1, pointerType: 'mouse' });
   assert.equal(state.memberFilter, '');
   assert.equal(state.searchQuery, '');
   assert.equal(h.scrolledIntoView.at(-1)?.key, '#library:2');
@@ -5897,7 +5967,7 @@ test('question-marked conversations and the header picker reveal deferred or old
   assert.equal(overviewDM.closest('.conversation-row').querySelector('.conversation-preview strong')?.textContent,
     'Freeze archive schema today?');
   await overviewDM.click();
-  assert.equal(h.scrolledIntoView.at(-1)?.key, '@sam:1');
+  assert.equal(h.scrolledIntoView.length, 0, 'a grouped row opens a conversation without recalling its deferred question');
   assert.equal(textarea.value, 'Archive DM draft');
 
   h.pushLiveView(makeView({ answerSecond: true, unseenExtra: true }), '"unseen-extra"');
@@ -5935,7 +6005,7 @@ test('question-marked conversations and the header picker reveal deferred or old
   await textarea.dispatch('keydown', { key: 'Enter' });
   await h.flush();
   assert.equal(dmNav().querySelector('.question-pill'), null, 'accepted cross-view DM answer clears ? marker while views are held');
-  assert.equal(qLink.getAttribute('aria-label'), 'Question from @alder · #library');
+  assert.equal(qLink.getAttribute('aria-label'), 'Saved for later');
   holdDMView();
   await h.flush();
   h.window.ChorusUI.state.pollAbort?.abort();
