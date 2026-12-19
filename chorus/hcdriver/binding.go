@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 type (
@@ -22,6 +25,19 @@ type (
 		start    string
 	}
 
+	// claimDecision is what a claim found for the calling terminal before it
+	// writes anything.
+	claimDecision struct {
+		// assigned is the launcher-assigned program the terminal runs, or nil.
+		assigned *AssignedTerminal
+		// labeled reports that the terminal owns the requested labels once
+		// labels, if any, are written.
+		labeled bool
+		// labels are written to the terminal before the claim holds. Empty when
+		// the terminal already holds every label the claim needs.
+		labels map[string]string
+	}
+
 	// LabelClient reads Herdr's terminal records and atomically sets the given
 	// labels. An empty label value removes that label.
 	LabelClient interface {
@@ -30,8 +46,9 @@ type (
 		SetLabels(ctx context.Context, address string, labels map[string]string) error
 	}
 
-	// Bindings serializes Chorus label changes. Herdr holds the only records of
-	// which terminal and process are assigned to a participant.
+	// Bindings orders Chorus label changes and the checks that read those
+	// labels. Herdr holds the only records of which terminal and process are
+	// assigned to a participant.
 	Bindings struct {
 		// hc owns the terminal inventory and label writes.
 		hc LabelClient
@@ -41,8 +58,11 @@ type (
 		processAlive func(int) bool
 		// processIdentity identifies one lifetime of a local process for recovery.
 		processIdentity func(int) string
-		// changing serializes decisions so claims and cleanup cannot interleave.
-		changing chan struct{}
+		// changing orders label decisions and read-only label checks. A
+		// decision that writes labels holds all of it, so writes cannot
+		// interleave and no check sees one in progress. Each check holds one
+		// unit, so checks for independent terminals do not wait for one another.
+		changing *semaphore.Weighted
 		// changeTimeout bounds a caller's wait for the guard and the Herdr calls.
 		changeTimeout time.Duration
 		// live is the current driver session's inventory, shared with dashboard readers.
@@ -69,6 +89,9 @@ const (
 	// A local get, list, and label exchange measured under 85 ms in total. One
 	// second allows for scheduling delays and leaves time for the watch request.
 	labelChangeTimeout = time.Second
+	// labelDecisionWeight is the guard's whole capacity, which a label decision
+	// holds alone. Checks hold one unit each, so their number is not limited.
+	labelDecisionWeight = math.MaxInt64
 )
 
 // ErrHandleBound means another live terminal already owns this participant.
@@ -93,7 +116,7 @@ func NewBindings(
 		shell:           shellName(shell),
 		processAlive:    processAlive,
 		processIdentity: processIdentity,
-		changing:        make(chan struct{}, 1),
+		changing:        semaphore.NewWeighted(labelDecisionWeight),
 		changeTimeout:   labelChangeTimeout,
 	}
 }
@@ -126,7 +149,10 @@ func (b *Bindings) ClaimCall(ctx context.Context, address, swarm, handle string)
 }
 
 // claim implements Claim and ClaimCall; move says whether the terminal's
-// labels may move to swarm (see bindUnassigned).
+// labels may move to swarm (see decideUnassigned). After a join, a terminal
+// already holds its labels on every call, so claim first decides beside
+// other checks. Only a decision that writes labels takes the decision guard,
+// and it decides again from fresh reads under that guard before writing.
 func (b *Bindings) claim(
 	ctx context.Context, address, swarm, handle string, move bool,
 ) (*AssignedTerminal, bool, error) {
@@ -135,44 +161,75 @@ func (b *Bindings) claim(
 	}
 	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
 	defer cancel()
-	release, err := b.beginChange(ctx)
+	release, err := b.beginCheck(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	decision, err := b.decideClaim(ctx, address, swarm, handle, move)
+	release()
+	if err != nil || len(decision.labels) == 0 {
+		return decision.assigned, decision.labeled, err
+	}
+	release, err = b.beginChange(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	defer release()
-	term, found, err := b.hc.Terminal(ctx, address)
-	if err != nil {
+	decision, err = b.decideClaim(ctx, address, swarm, handle, move)
+	if err != nil || len(decision.labels) == 0 {
+		return decision.assigned, decision.labeled, err
+	}
+	if err := b.hc.SetLabels(ctx, address, decision.labels); err != nil {
 		return nil, false, err
 	}
+	return decision.assigned, decision.labeled, nil
+}
+
+// decideClaim reads the calling terminal and Herdr's running terminals and
+// decides the claim without writing. The caller holds the label guard and
+// bounds the Herdr exchange.
+func (b *Bindings) decideClaim(
+	ctx context.Context, address, swarm, handle string, move bool,
+) (claimDecision, error) {
+	term, found, err := b.hc.Terminal(ctx, address)
+	if err != nil {
+		return claimDecision{}, err
+	}
 	if found && term.Labels[AssignedIdentityLabel] == "true" {
-		if err := b.claimAssignedTerminal(ctx, term, swarm, handle); err != nil {
-			return nil, false, err
+		labels, err := b.decideAssigned(ctx, term, swarm, handle)
+		if err != nil {
+			return claimDecision{}, err
 		}
-		return &AssignedTerminal{
-			bindings: b, address: address, swarm: swarm, handle: handle,
-			pid: *term.PID, start: b.processIdentity(*term.PID),
-		}, true, nil
+		return claimDecision{
+			assigned: &AssignedTerminal{
+				bindings: b, address: address, swarm: swarm, handle: handle,
+				pid: *term.PID, start: b.processIdentity(*term.PID),
+			},
+			labeled: true,
+			labels:  labels,
+		}, nil
 	}
 	terminals, err := b.hc.Terminals(ctx, false)
 	if err != nil {
-		return nil, false, err
+		return claimDecision{}, err
 	}
 	if err := b.checkAssignedPeer(terminals, address, swarm, handle); err != nil {
-		return nil, false, err
+		return claimDecision{}, err
 	}
 	if !found {
-		return nil, false, nil
+		return claimDecision{}, nil
 	}
-	labeled, err := b.bindUnassigned(ctx, term, terminals, swarm, handle, move)
-	return nil, labeled, err
+	labeled, labels, err := b.decideUnassigned(term, terminals, swarm, handle, move)
+	return claimDecision{labeled: labeled, labels: labels}, err
 }
 
-// bindUnassigned reports whether the ordinary terminal owns the requested
-// labels. A subagent can join without taking its parent's binding. move says
-// whether a running program's labels may move to swarm from another swarm.
-func (b *Bindings) bindUnassigned(
-	ctx context.Context, term Terminal, terminals []Terminal, swarm, handle string, move bool,
-) (bool, error) {
+// decideUnassigned reports whether the ordinary terminal owns the requested
+// labels and which labels must be written first. A subagent can join without
+// taking its parent's binding. move says whether a running program's labels
+// may move to swarm from another swarm.
+func (b *Bindings) decideUnassigned(
+	term Terminal, terminals []Terminal, swarm, handle string, move bool,
+) (bool, map[string]string, error) {
 	address := term.Address
 	if labelsMatch(term, swarm, handle) && b.running(term) {
 		// A matching request can establish the missing identity of a PID-only
@@ -180,11 +237,10 @@ func (b *Bindings) bindUnassigned(
 		if pid := boundPID(term); pid > 0 && boundProcessIdentity(term) == "" &&
 			term.Foreground != nil && term.Foreground.PID == pid {
 			if identity := b.processLabel(pid); identity != "" {
-				err := b.hc.SetLabels(ctx, address, map[string]string{processIdentityLabel: identity})
-				return err == nil, err
+				return true, map[string]string{processIdentityLabel: identity}, nil
 			}
 		}
-		return true, nil
+		return true, nil, nil
 	}
 	bound := term.Labels[boundLabel]
 	if strings.HasSuffix(bound, assignedIdentitySuffix) {
@@ -192,34 +248,33 @@ func (b *Bindings) bindUnassigned(
 	}
 	ownerAlive := bound != "" && b.running(term)
 	if !ownerAlive && !b.canBind(term) {
-		return false, nil
+		return false, nil, nil
 	}
 	_, peer := b.liveBinding(terminals, address, swarm, handle)
 	if peer != "" {
-		return false, handleBoundError(swarm, handle, peer)
+		return false, nil, handleBoundError(swarm, handle, peer)
 	}
 	if !move {
 		if err := b.swarmChanged(term, swarm, handle); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	if bound == "" && term.Labels[handleLabel] != "" {
-		return false, nil
+		return false, nil, nil
 	}
 	previousSwarm := term.Labels[swarmLabel]
 	keepSwarm := strings.HasSuffix(bound, borrowedSwarmSuffix) || bound == "" && previousSwarm != ""
 	if keepSwarm && previousSwarm != swarm {
-		return false, nil
+		return false, nil, nil
 	}
 	if ownerAlive {
 		// A join registered the handle in a new swarm after it left or was
 		// forgotten in the earlier one. Keep the original process ID as the
 		// owner.
 		if term.Labels[handleLabel] == handle {
-			err := b.hc.SetLabels(ctx, address, map[string]string{swarmLabel: swarm})
-			return err == nil, err
+			return true, map[string]string{swarmLabel: swarm}, nil
 		}
-		return false, nil
+		return false, nil, nil
 	}
 	labels := map[string]string{
 		handleLabel:          handle,
@@ -231,8 +286,7 @@ func (b *Bindings) bindUnassigned(
 	} else {
 		labels[swarmLabel] = swarm
 	}
-	err := b.hc.SetLabels(ctx, address, labels)
-	return err == nil, err
+	return true, labels, nil
 }
 
 // Ended checks whether the claimed terminal still runs the same assigned
@@ -313,20 +367,21 @@ func (b *Bindings) assignedRunning(term Terminal) bool {
 	return term.PID != nil && roleRunning(term, b.shell) && b.processAlive(*term.PID)
 }
 
-// claimAssignedTerminal gives the first live claimant the same process proof
-// used for ordinary terminal bindings while leaving the launcher labels intact.
-func (b *Bindings) claimAssignedTerminal(ctx context.Context, term Terminal, swarm, handle string) error {
+// decideAssigned returns the labels that give the first live claimant the
+// same process proof used for ordinary terminal bindings while leaving the
+// launcher labels intact. It returns no labels when the claimant holds them.
+func (b *Bindings) decideAssigned(
+	ctx context.Context, term Terminal, swarm, handle string,
+) (map[string]string, error) {
 	if err := b.checkAssignedClaim(ctx, term, swarm, handle); err != nil {
-		return err
+		return nil, err
 	}
 	pid := *term.PID
 	bound := strconv.Itoa(pid) + assignedIdentitySuffix
 	if term.Labels[boundLabel] == bound && b.running(term) {
-		return nil
+		return nil, nil
 	}
-	return b.hc.SetLabels(ctx, term.Address, map[string]string{
-		boundLabel: bound, processIdentityLabel: b.processLabel(pid),
-	})
+	return map[string]string{boundLabel: bound, processIdentityLabel: b.processLabel(pid)}, nil
 }
 
 // CheckLeave allows a live terminal to leave for its own participant, even
@@ -337,7 +392,7 @@ func (b *Bindings) claimAssignedTerminal(ctx context.Context, term Terminal, swa
 func (b *Bindings) CheckLeave(ctx context.Context, address, swarm, handle string) error {
 	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
 	defer cancel()
-	release, err := b.beginChange(ctx)
+	release, err := b.beginCheck(ctx)
 	if err != nil {
 		return err
 	}
@@ -502,15 +557,24 @@ func (b *Bindings) canBind(term Terminal) bool {
 		shellName(term.Foreground.Argv[0]) != "chorus" && b.processAlive(term.Foreground.PID)
 }
 
-// beginChange serializes read-and-write decisions and respects a caller that
-// cancels while another label change is in progress.
+// beginChange serializes read-and-write decisions. A decision waits for the
+// decisions and checks that started or queued before it, and later arrivals
+// wait for it. A caller whose context ends while waiting holds nothing.
 func (b *Bindings) beginChange(ctx context.Context) (func(), error) {
-	select {
-	case b.changing <- struct{}{}:
-		return func() { <-b.changing }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := b.changing.Acquire(ctx, labelDecisionWeight); err != nil {
+		return nil, err
 	}
+	return func() { b.changing.Release(labelDecisionWeight) }, nil
+}
+
+// beginCheck admits a check that reads Herdr and writes nothing. Checks run
+// together, but each waits for a label decision that started or queued
+// before it. A caller whose context ends while waiting holds nothing.
+func (b *Bindings) beginCheck(ctx context.Context) (func(), error) {
+	if err := b.changing.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
+	return func() { b.changing.Release(1) }, nil
 }
 
 // clear removes only the labels managed by this service.

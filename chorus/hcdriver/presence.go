@@ -83,7 +83,7 @@ func (b *Bindings) OwnerIdentity(
 	}
 	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
 	defer cancel()
-	release, err := b.beginChange(ctx)
+	release, err := b.beginCheck(ctx)
 	if err != nil {
 		return "", false, err
 	}
@@ -118,7 +118,7 @@ func (b *Bindings) VerifyPresence(
 ) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, b.changeTimeout)
 	defer cancel()
-	release, err := b.beginChange(ctx)
+	release, err := b.beginCheck(ctx)
 	if err != nil {
 		return false, err
 	}
