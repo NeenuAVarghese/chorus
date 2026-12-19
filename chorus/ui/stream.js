@@ -1411,9 +1411,9 @@
     };
   }
 
-  // targetEntriesForScope collects and orders only the active target's entries:
-  // a single channel or DM touches only its own messages, and All conversations
-  // sorts the matching non-departure feed once.
+  // targetEntriesForScope collects and orders the active target's entries.
+  // A channel includes the inbox messages the server attributed to it. All
+  // conversations sorts the matching feed once.
   function targetEntriesForScope(state) {
     const view = state?.view;
     if (!view) return [];
@@ -1902,7 +1902,7 @@
   // discussionTurns keeps the source address of every plotted message. Both
   // directions of a DM go in the same conversation, but @sam:1 and @bot:1
   // still name different messages.
-  function discussionTurns(state, channel) {
+  function discussionTurns(state, channel, targetEntries) {
     const turns = [];
     const selected = state.selectedTarget;
     const overview = selected?.kind === "conversations";
@@ -1920,10 +1920,10 @@
       }
     }
 
-    // A channel's timeline plots the entries its view shows: the channel's
-    // posts and the direct messages that belong to it.
+    // When the message list is already rendering this channel, use its
+    // ordered entries. Standalone timeline updates build the same entries.
     if (channel) {
-      for (const { target, message } of targetEntriesForScope(state)) {
+      for (const { target, message } of targetEntries ?? targetEntriesForScope(state)) {
         if (message.gone) continue;
         const turn = {
           target,
@@ -2030,7 +2030,7 @@
         isPin: target.startsWith("#") && activePins.get(target) === message.seq,
       }));
     } else {
-      turns = discussionTurns(state, channel);
+      turns = discussionTurns(state, channel, opts.scope?.targetEntries);
     }
     const available = turns.length >= 2 || (turns.length === 1 &&
       (Boolean(state.memberFilter) || state.selectedTarget?.kind === "conversations"));
