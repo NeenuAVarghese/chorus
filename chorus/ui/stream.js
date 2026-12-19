@@ -1353,12 +1353,27 @@
   function sourceBadgeInfo(entry, me) {
     const target = conversationForEntry(entry);
     if (target.kind === "channel") {
-      return { target, label: target.name, navKey: `channel:${target.name}` };
+      return { target, label: target.name, name: target.name, title: `Open ${target.name}`, navKey: `channel:${target.name}` };
     }
     const peer = window.ChorusUI?.dmPeer ? window.ChorusUI.dmPeer(target, me) : (target.a === me ? target.b : target.b === me ? target.a : "");
+    const label = peer ? `DM · @${peer}` : `DM · @${target.a} ↔ @${target.b}`;
+    return { target, label, name: label, title: `Open ${label}`, navKey: `dm:${target.pairKey}` };
+  }
+
+  // directBadgeInfo labels a direct message shown in a channel by its
+  // recipient, as "DM to @nora" or "DM to you", since the row already shows
+  // the sender. Its accessible name starts with those words and names both
+  // handles, and the badge opens that direct message.
+  function directBadgeInfo(entry, me) {
+    const target = conversationForEntry(entry);
+    const sender = `@${entry.message.sender}`;
+    const recipient = entry.target;
+    const label = recipient === `@${me}` ? "DM to you" : `DM to ${recipient}`;
     return {
       target,
-      label: peer ? `DM · @${peer}` : `DM · @${target.a} ↔ @${target.b}`,
+      label,
+      name: recipient === `@${me}` ? `${label} (${recipient}) from ${sender}` : `${label} from ${sender}`,
+      title: `Open the direct message from ${sender} to ${recipient}`,
       navKey: `dm:${target.pairKey}`,
     };
   }
@@ -1449,10 +1464,17 @@
     }
     if (target.kind === "channel") {
       const ch = (view.channels || []).find((c) => c.name === target.name);
-      if (!ch?.messages?.length) return [];
-      return ch.messages
-        .map((message) => ({ target: ch.name, message }))
-        .sort(compareEntries);
+      const out = (ch?.messages || []).map((message) => ({ target: target.name, message }));
+      // The server names the channel a direct message belongs to, so the
+      // channel shows the exchanges about its work beside its posts.
+      for (const inbox of view.inboxes || []) {
+        for (const message of inbox.messages || []) {
+          if (message.channel === target.name) {
+            out.push({ target: `@${inbox.recipient}`, message });
+          }
+        }
+      }
+      return out.sort(compareEntries);
     }
     if (target.kind === "dm") {
       const [pairA = "", pairB = ""] = (target.a && target.b)
@@ -1506,16 +1528,13 @@
     return { targetEntries, visible, tailKey: tail };
   }
 
-  // renderStageHeader updates the single conversation header row, folding the
-  // channel's goal headline into #active-subtitle when pinned and omitting
-  // redundant title text whenever a scope chip right below already names it.
+  // renderStageHeader updates the single conversation header row: its title
+  // names the open conversation, and the channel's goal headline folds into
+  // #active-subtitle when pinned.
   function renderStageHeader(els, state) {
     const target = state.selectedTarget;
     const channels = state.view.channels || [];
-    const chipShowsScope = Boolean(window.ChorusUI?.hasMultiConversationScope?.())
-      && (target?.kind === "channel" || target?.kind === "dm");
     let title = state.activeSwarm || "Chorus";
-    let accessibleTitle = "";
     let subtitle = "";
     let activeChannel = null;
 
@@ -1526,8 +1545,7 @@
         && !state.overviewGrouped;
       title = unfilteredAll ? "All conversations" : "Conversations";
     } else if (target?.kind === "channel") {
-      title = chipShowsScope ? "Channel" : target.name;
-      accessibleTitle = chipShowsScope ? `Channel ${target.name}` : "";
+      title = target.name;
       activeChannel = channels.find((c) => c.name === target.name) || null;
       if (activeChannel?.pin && !state.planOpen) {
         subtitle = cleanPinHeadline(activeChannel.pin.text);
@@ -1538,10 +1556,7 @@
       // The dashboard's dmPeer finds the other participant: in Sam ↔ sam,
       // sam's peer is Sam.
       const peerHandle = window.ChorusUI?.dmPeer?.(target, personHandle(state)) || "";
-      const dmName = peerHandle ? `@${peerHandle}` : `@${target.a} ↔ @${target.b}`;
-      const dmKind = peerHandle ? "Direct message" : "Team DM";
-      title = chipShowsScope ? dmKind : dmName;
-      accessibleTitle = chipShowsScope ? `${dmKind} ${dmName}` : "";
+      title = peerHandle ? `@${peerHandle}` : `@${target.a} ↔ @${target.b}`;
       if (!peerHandle) {
         subtitle = "You are not in this conversation";
       } else {
@@ -1558,9 +1573,7 @@
 
     if (els.titleEl) {
       els.titleEl.textContent = title;
-      els.titleEl.title = accessibleTitle || title;
-      if (accessibleTitle) els.titleEl.setAttribute("aria-label", accessibleTitle);
-      else els.titleEl.removeAttribute("aria-label");
+      els.titleEl.title = title;
     }
     if (els.subtitleEl) {
       els.subtitleEl.textContent = subtitle;
@@ -1907,8 +1920,19 @@
       }
     }
 
+    // A channel's timeline plots the entries its view shows: the channel's
+    // posts and the direct messages that belong to it.
     if (channel) {
-      addConversation(selected, channel.messages, channel.pin?.seq);
+      for (const { target, message } of targetEntriesForScope(state)) {
+        if (message.gone) continue;
+        const turn = {
+          target,
+          message,
+          key: `${target}:${message.seq}`,
+          isPin: target === channel.name && message.seq === channel.pin?.seq,
+        };
+        if (!state.memberFilter || matches(turn, state)) turns.push(turn);
+      }
       return turns;
     }
     if (overview) {
@@ -3197,7 +3221,14 @@
           "Clear the member filter to see the rest of the conversation."));
       } else if (targetEntries.length === 0) {
         if (undecoded > 0) nodes.push(renderUndecodedNote(undecoded));
-        nodes.push(renderColdStart(state, actions));
+        // A new direct message names who reads what the person writes; the
+        // workspace's kickoff card would suggest the message goes to the team.
+        const peer = state.selectedTarget?.kind === "dm"
+          ? window.ChorusUI?.dmPeer?.(state.selectedTarget, personHandle(state)) || ""
+          : "";
+        nodes.push(peer
+          ? empty(`No messages with @${peer} yet`, `What you write below goes only to @${peer}.`)
+          : renderColdStart(state, actions));
       } else {
         nodes.push(empty("No matching messages",
           "Clear the filter box to view the full conversation."));
@@ -3307,7 +3338,9 @@
           ? window.ChorusUI.dmPeer(convForRow, ctx.me)
           : (Boolean(ctx.me) && (convForRow.a === ctx.me || convForRow.b === ctx.me))
       );
-      const sourceInfo = showSource ? sourceBadgeInfo(entry, ctx.me) : null;
+      const sourceInfo = showSource
+        ? sourceBadgeInfo(entry, ctx.me)
+        : entry.target.startsWith("@") && state.selectedTarget?.kind === "channel" ? directBadgeInfo(entry, ctx.me) : null;
       const rawText = String(message.text || "");
       const rowSig = [
         state.activeSwarm || "",
@@ -3525,7 +3558,8 @@
       if (!sourceInfo) return null;
       const btn = element("button", "message-source-btn", sourceInfo.label);
       btn.type = "button";
-      btn.title = `Open ${sourceInfo.label}`;
+      btn.title = sourceInfo.title;
+      btn.setAttribute("aria-label", sourceInfo.name);
       btn.dataset.focusKey = `source:${key}`;
       btn.dataset.navKey = sourceInfo.navKey;
       btn.addEventListener("click", () => actions.openConversation?.(sourceInfo.target));
@@ -3617,16 +3651,26 @@
 
     let primaryRowBtn;
     if (isPeerOnlyTeamDM) {
-      const dmGoal = `Open your direct message with @${message.sender}`;
-      primaryRowBtn = actionButton([svgIcon("direct", "icon icon-xs"), `DM @${message.sender}`], `reply:${key}`, () => {
+      // The sender's name is already on the row, so the action names its
+      // role: "Message sender", shortened to "Message" on a phone. "Reply"
+      // stays for the person's own direct messages.
+      primaryRowBtn = actionButton([
+        svgIcon("direct", "icon icon-xs"),
+        "Message",
+        element("span", "stream-action-more", " sender"),
+      ], `reply:${key}`, () => {
         actions.composeDM?.(message.sender);
       });
-      primaryRowBtn.title = dmGoal;
-      primaryRowBtn.setAttribute("aria-label", dmGoal);
+      primaryRowBtn.title = `Open your direct message with @${message.sender}`;
+      primaryRowBtn.setAttribute("aria-label", `Message @${message.sender}`);
     } else {
       primaryRowBtn = actionButton([svgIcon("reply", "icon icon-xs"), "Reply"], `reply:${key}`, (ev) => {
         if (state.selectedTarget?.kind === "conversations" && actions.replyFromOverview) {
           actions.replyFromOverview(entry, { fromHuman, needsReply, event: ev });
+          return;
+        }
+        if (state.selectedTarget?.kind === "channel" && entry.target.startsWith("@")) {
+          actions.replyInDirectMessage?.(entry, { fromHuman, event: ev });
           return;
         }
         // A question to the person docks in the message box; another direct

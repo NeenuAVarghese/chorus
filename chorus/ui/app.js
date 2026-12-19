@@ -1151,7 +1151,7 @@
       composerRow.hidden = peerOnlyDM;
       readonlyHint.hidden = !peerOnlyDM;
       if (peerOnlyDM) {
-        readonlyHint.textContent = `Direct messages between @${state.selectedTarget.a} and @${state.selectedTarget.b} · Choose DM @sender on a message or select a channel to post.`;
+        readonlyHint.textContent = `Direct messages between @${state.selectedTarget.a} and @${state.selectedTarget.b} · Choose Message on one of their messages to write to its sender, or select a channel to post.`;
         if (hadFocusInside) {
           document.getElementById("active-title")?.focus?.({ preventScroll: true });
         }
@@ -1604,6 +1604,20 @@
     return me && lead && lead[1].toLowerCase() === me.toLowerCase() ? addressed.slice(lead[0].length) : raw;
   }
 
+  // revealSelectedMessage selects (target, seq) in the open conversation,
+  // clears a search or sender filter that would hide msg, and scrolls the
+  // message into view.
+  function revealSelectedMessage(target, seq, msg) {
+    state.selectedMessage = { target, seq };
+    if (msg && !matchesSearch(target, msg, state.searchQuery)) {
+      state.searchQuery = "";
+      const searchEl = document.getElementById("search-input");
+      if (searchEl) searchEl.value = "";
+    }
+    if (msg && !matchesMember(msg, state.memberFilter)) state.memberFilter = "";
+    renderAll({ revealSelection: true });
+  }
+
   // findViewMessage locates a retained message by target ("#channel" or "@recipient") and seq.
   function findViewMessage(view, target, seq) {
     if (!view || !target || !seq) return null;
@@ -1632,14 +1646,6 @@
   function clearComposeDestination() {
     closeSendToPopover(false);
     state.composeDestination = null;
-  }
-
-  // hasMultiConversationScope reports whether the workspace currently offers at
-  // least two conversations (or is already showing the multi-conversation view).
-  function hasMultiConversationScope() {
-    if (!state.view) return false;
-    return navigationChannels().length + (state.pairedDMs?.length || 0) >= 2
-      || state.selectedTarget?.kind === "conversations";
   }
 
   // resetAllConversations returns to the unfiltered chronological stream across
@@ -2093,7 +2099,6 @@
 
     // revealMessage navigates to and highlights a specific parent message coordinate.
     revealMessage(target, seq) {
-      state.selectedMessage = { target, seq };
       const msg = findViewMessage(state.view, target, seq);
       if (target.startsWith("#") && (state.selectedTarget?.kind !== "channel" || state.selectedTarget.name !== target)) {
         state.selectedTarget = { kind: "channel", name: target };
@@ -2105,19 +2110,21 @@
           writeHashState();
         }
       }
-      if (msg && !matchesSearch(target, msg, state.searchQuery)) {
-        state.searchQuery = "";
-        const searchEl = document.getElementById("search-input");
-        if (searchEl) searchEl.value = "";
-      }
-      if (msg && !matchesMember(msg, state.memberFilter)) state.memberFilter = "";
-      renderAll({ revealSelection: true });
+      revealSelectedMessage(target, seq, msg);
     },
 
     // jumpToMessage reveals (target, seq) in place inside All conversations
-    // without leaving the overview or marking unseen messages read, or delegates
-    // to revealMessage inside a single conversation.
+    // without leaving the overview or marking unseen messages read, and inside
+    // a channel that shows it, as it shows the direct messages that belong to
+    // it. Otherwise it delegates to revealMessage.
     jumpToMessage(target, seq) {
+      if (state.selectedTarget?.kind === "channel" && target.startsWith("@")) {
+        const msg = findViewMessage(state.view, target, seq);
+        if (msg?.channel === state.selectedTarget.name) {
+          revealSelectedMessage(target, seq, msg);
+          return;
+        }
+      }
       if (state.selectedTarget?.kind !== "conversations") {
         actions.revealMessage(target, seq);
         return;
@@ -2191,6 +2198,26 @@
       actions.setReplyTo(`@${peer}`, message.seq, message.sender, fromHuman, message.model, {
         source: target,
         viaTouch,
+      });
+    },
+
+    // replyInDirectMessage answers a direct message shown in a channel view in
+    // its own conversation: it opens that direct message, which keeps the
+    // channel's draft saved, reveals the original there and quotes it in the
+    // composer, so the answer visibly goes to the direct message.
+    replyInDirectMessage(entry, { fromHuman = false, event = null } = {}) {
+      const { target, message } = entry;
+      const me = currentUserHandle();
+      const peer = me ? dmPeer(pairForHandles(message.sender, target.slice(1)), me) : "";
+      if (!peer) return;
+      closeSendToPopover(false);
+      state.overviewGrouped = false;
+      openTarget(pairForHandles(me, peer));
+      syncComposerDraft();
+      actions.revealMessage(target, message.seq);
+      actions.setReplyTo(`@${peer}`, message.seq, message.sender, fromHuman, message.model, {
+        source: target,
+        viaTouch: isTouchActivation(event),
       });
     },
 
@@ -2407,47 +2434,84 @@
     ]);
   }
 
-  // renderScopeChips updates the active conversation and search filter chips in
-  // the persistent scope strip so every narrowing filter can be cleared in place.
-  function renderScopeChips(handle, hasMulti) {
-    const convChip = document.getElementById("conversation-chip");
-    if (convChip) {
-      const sel = state.selectedTarget;
-      const showConv = hasMulti && (sel?.kind === "channel" || sel?.kind === "dm");
-      convChip.hidden = !showConv;
-      if (!showConv) {
-        convChip.replaceChildren();
-      } else {
-        const isChannel = sel.kind === "channel";
-        const peer = !isChannel ? dmPeer(sel, handle) : "";
-        const label = isChannel ? sel.name : (peer ? `@${peer}` : `@${sel.a} ↔ @${sel.b}`);
-        const clearLabel = isChannel
-          ? `Clear ${label} channel filter`
-          : `Clear ${label} direct message filter`;
-        const leadIcon = isChannel
-          ? null
-          : svgIcon(peer ? "direct" : "team", "icon icon-xs scope-chip-icon");
-        replaceSidebarKeepingFocus(convChip, [
-          el("span", { className: "scope-chip-label", title: label },
-            leadIcon,
-            el("span", { className: "scope-chip-text", textContent: label })),
-          el("button", {
-            type: "button",
-            className: "icon-btn icon-btn-sm scope-chip-clear",
-            dataset: { focusKey: "conversation-chip-clear" },
-            "aria-label": clearLabel,
-            title: clearLabel,
-            onClick: () => {
-              state.conversationFilter = "all";
-              state.overviewGrouped = false;
-              clearComposeDestination();
-              openTarget({ kind: "conversations" });
-              renderAll({ forceBottom: true });
-              focusConversation();
-            },
-          }, svgIcon("close", "icon icon-xs")),
-        ]);
-      }
+  // openFilterMenu opens the Filter menu and focuses its item at index: 0 for
+  // the first, -1 for the last.
+  function openFilterMenu(index) {
+    const menu = document.getElementById("filter-menu");
+    menu.hidden = false;
+    document.getElementById("filter-button").setAttribute("aria-expanded", "true");
+    [...menu.children].at(index)?.focus();
+  }
+
+  // closeFilterMenu closes an open Filter menu, returning focus to its button
+  // when the person closed it from the keyboard or chose an item.
+  function closeFilterMenu(returnFocus) {
+    const menu = document.getElementById("filter-menu");
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    const button = document.getElementById("filter-button");
+    button.setAttribute("aria-expanded", "false");
+    if (returnFocus) button.focus();
+  }
+
+  // moveInFilterMenu handles the keys of an open Filter menu. Escape stops
+  // there, so it never also dismisses the reply or a question behind it.
+  function moveInFilterMenu(ev) {
+    const items = [...document.getElementById("filter-menu").children];
+    const at = items.indexOf(document.activeElement);
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[ev.key];
+    if (next !== undefined) {
+      ev.preventDefault();
+      items[(next + items.length) % items.length].focus();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeFilterMenu(true);
+    } else if (ev.key === "Tab") {
+      closeFilterMenu(false);
+    }
+  }
+
+  // chooseConversationFilter shows filter's conversations in All
+  // conversations, keeping the sender and search filters and the grouping.
+  // Focus lands on the Filter button, from a menu item or from the chip's ×,
+  // which the new filter removes.
+  function chooseConversationFilter(filter) {
+    closeFilterMenu(false);
+    state.conversationFilter = filter;
+    clearComposeDestination();
+    openTarget({ kind: "conversations" });
+    renderAll({ forceBottom: !state.overviewGrouped });
+    document.getElementById("conversation-list").scrollTop = 0;
+    document.getElementById("filter-button").focus();
+  }
+
+  // renderScopeChips updates the chosen-filter and search chips so every
+  // narrowing filter can be cleared in place. A filter chosen in the Filter
+  // menu shows as one chip, such as "Channels ×"; its × shows every
+  // conversation again.
+  function renderScopeChips() {
+    const filterChip = document.getElementById("filter-chip");
+    const chosen = state.selectedTarget?.kind === "conversations" && state.conversationFilter !== "all"
+      ? conversationFilters[state.conversationFilter] : "";
+    filterChip.hidden = !chosen;
+    if (!chosen) {
+      filterChip.replaceChildren();
+    } else {
+      replaceSidebarKeepingFocus(filterChip, [
+        el("span", { className: "scope-chip-label" },
+          el("span", { className: "scope-chip-text", textContent: chosen })),
+        el("button", {
+          type: "button",
+          className: "icon-btn icon-btn-sm scope-chip-clear",
+          dataset: { focusKey: "filter-chip-clear" },
+          "aria-label": `Clear the ${chosen} filter`,
+          title: `Clear the ${chosen} filter`,
+          onClick: () => {
+            chooseConversationFilter("all");
+          },
+        }, svgIcon("close", "icon icon-xs")),
+      ]);
     }
 
     const searchChip = document.getElementById("search-chip");
@@ -2491,8 +2555,6 @@
     const overview = document.getElementById("conversations");
     const back = document.getElementById("open-conversations");
     const channels = navigationChannels();
-    const hasMulti = Boolean(state.view)
-      && (channels.length + state.pairedDMs.length >= 2 || state.selectedTarget?.kind === "conversations");
     const showing = state.selectedTarget?.kind === "conversations";
     const grouped = showing && Boolean(state.overviewGrouped);
     const unfilteredAll = showing
@@ -2507,23 +2569,19 @@
     else nav.removeAttribute("aria-current");
     back.hidden = unfilteredAll || nav.hidden;
 
+    // The Filter menu and Overview belong to All conversations; the sender
+    // and search chips show wherever those filters apply.
     const filters = document.getElementById("conversation-filters");
-    const showStrip = Boolean(state.view) && (hasMulti || Boolean(state.memberFilter) || Boolean(state.searchQuery));
-    filters.hidden = !showStrip;
-    renderScopeChips(handle, hasMulti);
-    const filter = state.conversationFilter;
-    for (const child of filters.children) {
-      if (child.dataset.filter) {
-        child.hidden = !hasMulti;
-        const pressed = showing && (child.dataset.filter === "all"
-          ? unfilteredAll
-          : child.dataset.filter === filter);
-        child.setAttribute("aria-pressed", String(pressed));
-      } else if (child.dataset.overview === "grouped") {
-        child.hidden = !hasMulti;
-        child.setAttribute("aria-pressed", String(grouped));
-      }
+    filters.hidden = !state.view || !(showing || state.memberFilter || state.searchQuery);
+    renderScopeChips();
+    document.getElementById("filter-anchor").hidden = !showing;
+    if (!showing) closeFilterMenu(false);
+    for (const item of document.getElementById("filter-menu").children) {
+      item.setAttribute("aria-checked", String(item.dataset.filter === state.conversationFilter));
     }
+    const overviewToggle = filters.querySelector('[data-overview="grouped"]');
+    overviewToggle.hidden = !showing;
+    overviewToggle.setAttribute("aria-pressed", String(grouped));
 
     overview.hidden = !grouped;
     const list = document.getElementById("conversation-list");
@@ -2605,7 +2663,7 @@
     // after a team signs off still shows what people last said.
     function add(target, label, messages, question) {
       const group = conversationGroup(target, handle);
-      if (filter !== "all" && filter !== group) return;
+      if (state.conversationFilter !== "all" && state.conversationFilter !== group) return;
       const last = (messages || []).findLast((message) => !message.gone && matchesMember(message, state.memberFilter) &&
         matchesSearch(target.name || message.target, message, state.searchQuery));
       if (!last && (state.searchQuery || state.memberFilter)) return;
@@ -3005,7 +3063,8 @@
   }
 
   // updateJumpLatestButton updates state.pinnedToBottom from real scroll events
-  // and toggles the floating "↓ Latest" / "↓ New messages" pill when scrolled up.
+  // and shows the floating ↓ button when scrolled up, filled when new messages
+  // arrived below.
   function updateJumpLatestButton({ fromScroll = true } = {}) {
     const btn = document.getElementById("btn-jump-latest");
     const streamEl = document.getElementById("message-stream");
@@ -3052,7 +3111,9 @@
     const hasMessages = Boolean(state.lastTailKey);
     streamEl.classList.toggle("is-scrolled-y", (streamEl.scrollTop || 0) > 6);
     btn.hidden = state.pinnedToBottom || !hasMessages;
-    btn.textContent = state.hasNewBelow ? "↓ New messages" : "↓ Latest";
+    const label = state.hasNewBelow ? "Jump to new messages" : "Jump to the latest message";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
     btn.classList.toggle("has-new", Boolean(state.hasNewBelow));
   }
 
@@ -3170,8 +3231,7 @@
       state.view?.channels?.some(channel => channel.name === selected.name && !channel.draft)
       ? selected.name : null;
     window.ChorusAgentLaunch?.render(state.activeSwarm, launchChannel);
-    const chipShowsScope = hasMultiConversationScope() && ["channel", "dm"].includes(selected?.kind);
-    kind.hidden = !state.view || chipShowsScope || !["channel", "dm"].includes(selected?.kind) || Boolean(state.planOpen);
+    kind.hidden = !state.view || !["channel", "dm"].includes(selected?.kind) || Boolean(state.planOpen);
     if (!kind.hidden) {
       kind.textContent = selected.kind === "channel" ? "Channel" : dmPeer(selected, handle) ? "Direct message" : "Team DM";
     }
@@ -3776,20 +3836,36 @@
       });
     }
     const filters = document.getElementById("conversation-filters");
-    const filterButtons = Object.entries(conversationFilters).map(([filter, label]) => el("button", {
-      type: "button", dataset: { filter },
-      onClick: () => {
-        if (filter === "all") {
-          resetAllConversations();
-          return;
-        }
-        state.conversationFilter = filter;
-        clearComposeDestination();
-        openTarget({ kind: "conversations" });
-        renderAll({ forceBottom: !state.overviewGrouped });
-        document.getElementById("conversation-list").scrollTop = 0;
-      },
-    }, label));
+    // The Filter menu button follows the WAI-ARIA menu button pattern: Enter,
+    // Space, Down Arrow or a click opens it on its first item, Up Arrow on its
+    // last; the arrow keys, Home and End move; Escape closes it and returns
+    // focus to the button; Tab or a click elsewhere closes it.
+    const filterAnchor = document.getElementById("filter-anchor");
+    const filterMenu = document.getElementById("filter-menu");
+    filterMenu.replaceChildren(...Object.entries(conversationFilters).map(([filter, label]) => el("button", {
+      type: "button",
+      className: "filter-menu-item",
+      role: "menuitemradio",
+      tabindex: "-1",
+      "aria-checked": "false",
+      dataset: { filter },
+      onClick: () => chooseConversationFilter(filter),
+    }, svgIcon("check", "icon icon-xs filter-menu-check"), label)));
+    filterMenu.addEventListener("keydown", moveInFilterMenu);
+    const filterButton = document.getElementById("filter-button");
+    filterButton.setAttribute("aria-expanded", "false");
+    filterButton.addEventListener("click", () => {
+      if (filterMenu.hidden) openFilterMenu(0);
+      else closeFilterMenu(false);
+    });
+    filterButton.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+      ev.preventDefault();
+      openFilterMenu(ev.key === "ArrowUp" ? -1 : 0);
+    });
+    document.addEventListener("click", (ev) => {
+      if (!filterAnchor.contains(ev.target)) closeFilterMenu(false);
+    });
     const overviewButton = el("button", {
       type: "button",
       className: "conversation-mode-toggle",
@@ -3808,8 +3884,8 @@
       },
     }, "Overview");
     filters.replaceChildren(
-      ...filterButtons,
-      document.getElementById("conversation-chip"),
+      filterAnchor,
+      document.getElementById("filter-chip"),
       document.getElementById("member-filter"),
       document.getElementById("search-chip"),
       overviewButton,
@@ -4295,7 +4371,6 @@
     currentUserHandle,
     dmPeer,
     conversationGroup,
-    hasMultiConversationScope,
     scrollStreamToBottom,
   };
 

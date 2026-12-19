@@ -443,7 +443,8 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     makeId('button', 'open-conversations', { hidden: true }),
     makeId('section', 'conversations', { hidden: true }),
     makeId('div', 'conversation-filters', { hidden: true }),
-    makeId('div', 'conversation-chip', { hidden: true }),
+    makeId('div', 'filter-anchor', { hidden: true }),
+    makeId('div', 'filter-chip', { hidden: true }),
     makeId('div', 'search-chip', { hidden: true }),
     makeId('div', 'conversation-list'),
     makeId('h1', 'active-title'),
@@ -457,6 +458,7 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     makeId('div', 'send-failures'),
     composerDock,
   );
+  byId.get('filter-anchor').append(makeId('button', 'filter-button'), makeId('div', 'filter-menu', { hidden: true }));
   if (agentLaunchFetch) {
     assert.match(workspaceHTML, /<button\b[^>]*\bid="add-channel-agent"[^>]*\bhidden\b/);
     stageColumn.append(makeId('button', 'add-channel-agent', { hidden: true }));
@@ -1148,14 +1150,13 @@ test('attention-first landing picks #passkeys with human blocker, folds goal int
   await h.flush();
 
   // Lands on #passkeys (not alphabetical #benchmarks) because @raphael has an unanswered question there,
-  // folding the goal headline directly into #active-subtitle with zero separate #goal-bar and keeping
-  // #passkeys in the persistent scope chip without repeating #passkeys in #active-title.
+  // folding the goal headline directly into #active-subtitle with zero separate #goal-bar. The title names
+  // the channel, and a channel view has no filter strip: the sidebar already says where the reader is.
   assert.equal(h.window.ChorusUI.state.selectedTarget.name, '#passkeys');
-  assert.equal(h.byId.get('active-title').textContent, 'Channel');
-  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), 'Channel #passkeys');
-  assert.equal(h.byId.get('conversation-kind').hidden, true);
-  assert.equal(h.byId.get('conversation-filters').hidden, false);
-  assert.match(h.byId.get('conversation-chip').textContent, /#passkeys/);
+  assert.equal(h.byId.get('active-title').textContent, '#passkeys');
+  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), null);
+  assert.equal(h.byId.get('conversation-kind').textContent, 'Channel');
+  assert.equal(h.byId.get('conversation-filters').hidden, true);
   assert.equal(h.document.title, '(1) passkey-rollout · Chorus');
   assert.equal(h.byId.get('active-subtitle').textContent, 'Ship WebAuthn passkeys');
   assert.equal(h.byId.get('active-subtitle').classList.contains('is-plan-summary'), true);
@@ -1527,9 +1528,9 @@ test('a delayed direct answer addresses only the selected question', async () =>
   await h.flush();
   assert.equal(h.byId.get('question-links').hidden, true);
   assert.equal(h.byId.get('send-target').value, '@codex');
-  assert.equal(h.byId.get('active-title').textContent, 'Direct message');
-  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), 'Direct message @codex');
-  assert.equal(h.byId.get('conversation-kind').hidden, true);
+  assert.equal(h.byId.get('active-title').textContent, '@codex');
+  assert.equal(h.byId.get('active-title').getAttribute('aria-label'), null);
+  assert.equal(h.byId.get('conversation-kind').textContent, 'Direct message');
   assert.equal(h.posted.length, 0);
   assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I merge?');
 
@@ -2749,12 +2750,13 @@ test('popover omits redundant filter action and light-dismisses, tucked search o
   await h.byId.get('dm-nav').querySelector('[data-nav-key="dm:claude↔codex"]').click();
   assert.equal(h.byId.get('composer-row').hidden, true);
   assert.equal(h.byId.get('composer-readonly-hint').hidden, false);
-  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose DM @sender on a message/);
+  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose Message on one of their messages to write to its sender/);
   assert.equal(h.byId.get('composer-context-bar').hidden, true);
 
   const peerDmRow = h.byId.get('message-stream').querySelector('article.message-row');
   const peerDmAction = peerDmRow.querySelector('[data-focus-key="reply:@claude:1"]');
-  assert.equal(peerDmAction.textContent.trim(), 'DM @codex');
+  assert.equal(peerDmAction.textContent.trim(), 'Message sender');
+  assert.equal(peerDmAction.getAttribute('aria-label'), 'Message @codex');
   await peerDmAction.click();
   assert.equal(h.window.ChorusUI.state.selectedTarget.pairKey, 'codex↔raphael');
   assert.equal(h.byId.get('composer-row').hidden, false);
@@ -2826,7 +2828,7 @@ test('auto-derives human handle without bottom-left footer, orders oldest-to-new
 
   // A Timeline expand or Plan slide shrinks the viewport mid-transition before a queued scroll event
   // runs at the unchanged scrollTop (dist = 900 - 500 - 330 = 70px > 32px): the reader never scrolled up,
-  // so the stream stays pinned and re-anchors to the bottom without showing "↓ Latest".
+  // so the stream stays pinned and re-anchors to the bottom without showing the jump button.
   streamEl.clientHeight = 330;
   await streamEl.dispatch('scroll');
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, true, 'layout shrink beneath a pinned reader must not unpin');
@@ -2847,15 +2849,15 @@ test('auto-derives human handle without bottom-left footer, orders oldest-to-new
   assert.equal(streamEl.scrollTop, 1100, 'auto-scrolls to newest message when user has not scrolled away');
   assert.equal(jumpBtn.hidden, true);
 
-  // User scrolls away from the bottom (scrollTop = 200, distance = 500 > 32px): pill shows "↓ Latest".
+  // User scrolls away from the bottom (scrollTop = 200, distance = 500 > 32px): the jump button appears.
   streamEl.scrollTop = 200;
   await streamEl.dispatch('scroll');
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, false);
   assert.equal(jumpBtn.hidden, false);
-  assert.equal(jumpBtn.textContent, '↓ Latest');
+  assert.equal(jumpBtn.getAttribute('aria-label'), 'Jump to the latest message');
   assert.equal(jumpBtn.classList.contains('has-new'), false);
 
-  // Incoming message #5 while scrolled away preserves reading position (does NOT auto-scroll) and upgrades pill to "↓ New messages".
+  // Incoming message #5 while scrolled away preserves reading position (does NOT auto-scroll) and fills the button for new messages.
   streamEl.scrollHeight = 1300;
   const viewWith5 = structuredClone(viewWith4);
   viewWith5.channels[0].head_seq = 5;
@@ -2864,10 +2866,10 @@ test('auto-derives human handle without bottom-left footer, orders oldest-to-new
   await h.flush();
   assert.equal(streamEl.scrollTop, 200, 'preserves scrollTop when user has scrolled away');
   assert.equal(jumpBtn.hidden, false);
-  assert.equal(jumpBtn.textContent, '↓ New messages');
+  assert.equal(jumpBtn.getAttribute('aria-label'), 'Jump to new messages');
   assert.equal(jumpBtn.classList.contains('has-new'), true);
 
-  // Clicking "↓ New messages" jumps to the bottom, clears has-new, and hides the pill.
+  // Clicking the filled jump button jumps to the bottom, clears has-new, and hides the pill.
   await jumpBtn.click();
   assert.equal(streamEl.scrollTop, 1300);
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, true);
@@ -3067,15 +3069,15 @@ test('smooth scrolling glides on new messages, guards intermediate animation fra
   assert.equal(waitingRow.classList.contains('is-read'), true);
 
   // 4. Manual upward wheel input mid-animation halts smooth scroll in place immediately, unpins auto-scroll,
-  // and reveals "↓ Latest".
+  // and reveals the jump button.
   await streamEl.dispatch('wheel', { deltaY: -30 });
   assert.equal(scrollCalls.at(-1)?.behavior, 'auto', 'manual upward wheel halts in-flight smooth scroll immediately');
   assert.equal(streamEl.scrollTop, 560);
   assert.equal(h.window.ChorusUI.state.pinnedToBottom, false);
   assert.equal(jumpBtn.hidden, false);
-  assert.equal(jumpBtn.textContent, '↓ Latest');
+  assert.equal(jumpBtn.getAttribute('aria-label'), 'Jump to the latest message');
 
-  // 5. While unpinned, a new agent reply does NOT scroll the viewport and updates the pill to "↓ New messages".
+  // 5. While unpinned, a new agent reply does NOT scroll the viewport and fills the button for new messages.
   streamEl.scrollHeight = 1350;
   const viewAfterReply = structuredClone(readPollView);
   viewAfterReply.channels[0].head_seq = 101;
@@ -3087,7 +3089,7 @@ test('smooth scrolling glides on new messages, guards intermediate animation fra
   await h.flush();
   assert.equal(scrollCalls.length, prevCallCount, 'must not smooth-scroll when reader manually scrolled up');
   assert.equal(streamEl.scrollTop, 560);
-  assert.equal(jumpBtn.textContent, '↓ New messages');
+  assert.equal(jumpBtn.getAttribute('aria-label'), 'Jump to new messages');
 
   // 6. Manually scrolling all the way back down (within 32px of bottom: 1350 - 400 = 950) automatically
   // re-enables auto-scroll and hides the pill, so the next agent message glides smoothly again.
@@ -3105,7 +3107,7 @@ test('smooth scrolling glides on new messages, guards intermediate animation fra
   assert.deepEqual({ ...scrollCalls.at(-1) }, { top: 1520, behavior: 'smooth' });
 
   // 6b. Revealing an earlier message mid-glide cancels smoothBottomScroll so trailing scroll frames never
-  // re-pin pinnedToBottom, and clicking "↓ Latest" clears .is-selected and smoothly glides back to bottom.
+  // re-pin pinnedToBottom, and clicking the jump button clears .is-selected and smoothly glides back to bottom.
   h.window.ChorusUI.actions.revealMessage('#passkeys', 2);
   streamEl.scrollTop = 945; // tiny downward ease-in frame that previously would have re-pinned if smoothBottomScroll stayed active
   await streamEl.dispatch('scroll');
@@ -4973,18 +4975,15 @@ test('seen unanswered questions stay visible outside top-5 DMs, question focus r
   await h.byId.get('conversation-filters').querySelector('[data-filter="channels"]').click();
   assert.equal(mapEl.hidden, false, '1-dot overview timeline stays visible for matching filter');
   await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library-catalog-import-plan"]').click();
-  assert.equal(titleEl.textContent, 'Channel');
-  assert.equal(titleEl.getAttribute('aria-label'), 'Channel #library-catalog-import-plan');
-  assert.match(h.byId.get('conversation-chip').textContent, /#library-catalog-import-plan/);
+  assert.equal(titleEl.textContent, '#library-catalog-import-plan');
+  assert.equal(titleEl.title, '#library-catalog-import-plan', 'a long channel name stays readable on hover');
   assert.equal(mapEl.hidden, true, '1-message channel detail hides timeline');
 
   // 5. Touch tap on #question-link opens @zinnia's 1-message DM (hiding timeline) without focusing #send-text;
   // touch tap on "Not now" likewise keeps focus off #send-text so no mobile keyboard opens.
   await qLink.dispatch('click', { detail: 1, pointerType: 'touch' });
   assert.equal(h.window.ChorusUI.state.selectedTarget.pairKey, 'sam↔zinnia');
-  assert.equal(titleEl.textContent, 'Direct message');
-  assert.equal(titleEl.getAttribute('aria-label'), 'Direct message @zinnia');
-  assert.match(h.byId.get('conversation-chip').textContent, /@zinnia/);
+  assert.equal(titleEl.textContent, '@zinnia');
   assert.equal(mapEl.hidden, true, '1-message DM detail hides timeline');
   assert.equal(h.document.activeElement, titleEl, 'touch tap must not summon mobile keyboard');
   await h.byId.get('composer-context-bar').querySelector('.question-later-btn').dispatch('click', { detail: 1, pointerType: 'touch' });
@@ -5103,8 +5102,9 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
   assert.equal(streamEl.querySelector('[data-focus-key="reply:#ops:400"]').textContent.trim(), 'Reply');
   assert.equal(streamEl.querySelector('[data-focus-key="reply:@dana:400"]').textContent.trim(), 'Reply');
   const teamDmAction = streamEl.querySelector('[data-focus-key="reply:@editor:400"]');
-  assert.equal(teamDmAction.textContent.trim(), 'DM @alder', 'Team DM in All labels 1:1 sender action explicitly instead of Reply');
-  assert.equal(teamDmAction.getAttribute('aria-label'), 'Open your direct message with @alder');
+  assert.equal(teamDmAction.textContent.trim(), 'Message sender', 'Team DM in All offers a message to its sender instead of Reply');
+  assert.equal(teamDmAction.getAttribute('aria-label'), 'Message @alder');
+  assert.equal(teamDmAction.title, 'Open your direct message with @alder');
 
   // 2. Clicking Show earlier messages expands window by +150; clicking an early timeline dot (#news:1) slides the bounded window (never mounting all 2,000 rows), reveals exact (source, seq) without marking read, and Jump to Latest returns to the live tail.
   await earlierBtn.click();
@@ -5149,7 +5149,7 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
     assert.equal(streamEl.querySelector('[data-message-key="#ops:400"]'), cachedRow400, 'existing rows reuse cached DOM nodes on incremental arrival');
     assert.equal(state.pinnedToBottom, false, 'scrolled-back reader stays unpinned on live arrival');
     assert.equal(state.hasNewBelow, true);
-    assert.equal(h.byId.get('btn-jump-latest').textContent, '↓ New messages');
+    assert.equal(h.byId.get('btn-jump-latest').getAttribute('aria-label'), 'Jump to new messages');
     assert.deepEqual(h.acknowledged, []);
   } finally {
     VMArray.prototype.sort = origSort;
@@ -5202,7 +5202,7 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
   await h.byId.get('nav-conversations').click();
   await streamEl.querySelector('[data-focus-key="source:@editor:400"]').click();
   assert.equal(state.selectedTarget.pairKey, 'alder↔editor');
-  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose DM @sender on a message/);
+  assert.match(h.byId.get('composer-readonly-hint').textContent, /Choose Message on one of their messages to write to its sender/);
   await h.byId.get('nav-conversations').click();
   await streamEl.querySelector('[data-focus-key="reply:@editor:400"]').click();
   assert.equal(state.selectedTarget.pairKey, 'alder↔dana');
@@ -5277,7 +5277,7 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
   h.pushLiveView(matchedArrival, '"search-matched"');
   await h.flush();
   assert.equal(state.hasNewBelow, true, 'matching arrival raises New messages');
-  assert.equal(h.byId.get('btn-jump-latest').textContent, '↓ New messages');
+  assert.equal(h.byId.get('btn-jump-latest').getAttribute('aria-label'), 'Jump to new messages');
 
   // 9. Member-filter arrivals: unmatched sender does not raise New messages; filtered sender does.
   await h.byId.get('btn-clear-search').click();
@@ -5338,7 +5338,117 @@ test('All conversations renders a bounded chronological feed at 2000-turn scale 
   h.window.ChorusUI.state.pollAbort?.abort();
 });
 
-test('unified scope strip keeps audience pills and active chips visible across views, resets stuck filters on All conversations, avoids repeated header titles, and labels Agents vs Participants truthfully', async () => {
+test('a channel shows the direct messages that belong to it, labeled with sender and recipient, and Reply answers in the direct message while the channel draft stays', async () => {
+  const initialView = {
+    swarm: 'studio',
+    agents: [
+      { handle: 'sam', model: 'human', channels: ['#shipping'], last_seen_unix: 100, watching_on_this_server: false },
+      { handle: 'eli', model: 'gpt-5.4', role: 'Builder', channels: ['#shipping', '#support'], last_seen_unix: 100, watching_on_this_server: true },
+      { handle: 'nora', model: 'claude-opus-4-6', role: 'Reviewer', channels: ['#shipping', '#support'], last_seen_unix: 100, watching_on_this_server: true },
+    ],
+    channels: [
+      {
+        name: '#shipping', head_seq: 2, positions: [], pin: null,
+        messages: [
+          { seq: 1, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 1000, text: 'Starting the release build.' },
+          { seq: 2, sender: 'nora', model: 'claude-opus-4-6', sent_at_ms: 4000, text: 'Release notes are ready.' },
+        ],
+      },
+      {
+        name: '#support', head_seq: 1, positions: [], pin: null,
+        messages: [{ seq: 1, sender: 'nora', model: 'claude-opus-4-6', sent_at_ms: 1500, text: 'Ticket queue is clear.' }],
+      },
+    ],
+    inboxes: [
+      {
+        recipient: 'nora', head_seq: 2, read_seq: 2,
+        messages: [
+          { seq: 1, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 2000, text: 'The build needs your sign-off.', channel: '#shipping' },
+          { seq: 2, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 2500, text: 'Ticket 42 is a duplicate.', channel: '#support' },
+        ],
+      },
+      {
+        recipient: 'sam', head_seq: 2, read_seq: 2,
+        messages: [
+          { seq: 1, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 3000, text: 'Can I tag the release?', channel: '#shipping' },
+          { seq: 2, sender: 'eli', model: 'gpt-5.4', sent_at_ms: 3500, text: 'Unrelated note.' },
+        ],
+      },
+      {
+        recipient: 'eli', head_seq: 1, read_seq: 1,
+        messages: [{ seq: 1, sender: 'nora', model: 'claude-opus-4-6', sent_at_ms: 4500, text: 'Hold the tag until the flag is off.', channel: '#shipping' }],
+      },
+    ],
+  };
+  const h = createWorkspaceHarness({ initialView, swarms: ['studio'], handle: 'sam', hash: '#swarm=studio&target=%23shipping' });
+  await h.flush();
+  const { state } = h.window.ChorusUI;
+  const streamEl = h.byId.get('message-stream');
+  const rows = () => streamEl.querySelectorAll('article.message-row').map((r) => r.dataset.messageKey);
+  const badge = (key) => streamEl.querySelector(`[data-focus-key="source:${key}"]`);
+
+  // #shipping interleaves its posts with the direct messages that belong to it, in the order they were sent.
+  assert.equal(state.selectedTarget.name, '#shipping');
+  assert.deepEqual(rows(), ['#shipping:1', '@nora:1', '@sam:1', '#shipping:2', '@eli:1']);
+  // The row shows the sender, so the label names the recipient; its accessible name names both.
+  assert.equal(badge('@nora:1').textContent, 'DM to @nora');
+  assert.equal(badge('@nora:1').getAttribute('aria-label'), 'DM to @nora from @eli');
+  assert.equal(badge('@sam:1').textContent, 'DM to you');
+  assert.equal(badge('@sam:1').getAttribute('aria-label'), 'DM to you (@sam) from @eli');
+  assert.equal(badge('@sam:1').title, 'Open the direct message from @eli to @sam');
+  assert.equal(badge('#shipping:1'), null, 'a channel post needs no label in its own channel');
+  // The timeline plots the same entries as the view, and a direct message's dot opens its row.
+  const mapEl = h.byId.get('discussion-map');
+  assert.deepEqual(mapEl.querySelectorAll('.map-dot').map((dot) => dot.dataset.focusKey),
+    ['map-dot:#shipping:1', 'map-dot:@nora:1', 'map-dot:@sam:1', 'map-dot:#shipping:2', 'map-dot:@eli:1']);
+  await mapEl.querySelector('[data-focus-key="map-dot:@nora:1"]').click();
+  assert.equal(state.selectedTarget.name, '#shipping', 'the dot of a direct message the channel shows stays in the channel');
+  assert.equal(state.selectedMessage.target, '@nora');
+  assert.equal(state.selectedMessage.seq, 1);
+
+  // A direct message between two other members offers a message to its sender, not Reply;
+  // the person's own direct message offers Reply.
+  assert.equal(streamEl.querySelector('[data-focus-key="reply:@nora:1"]').textContent.trim(), 'Message sender');
+  assert.equal(streamEl.querySelector('[data-focus-key="reply:@nora:1"]').getAttribute('aria-label'), 'Message @eli');
+  assert.equal(streamEl.querySelector('[data-focus-key="reply:@sam:1"]').textContent.trim(), 'Reply');
+
+  // Reply on the person's own direct message answers it there; the #shipping draft stays saved.
+  const textarea = h.byId.get('send-text');
+  textarea.value = 'Draft for the whole channel';
+  await textarea.dispatch('input');
+  await streamEl.querySelector('[data-focus-key="reply:@sam:1"]').click();
+  assert.equal(state.selectedTarget.kind, 'dm');
+  assert.equal(state.selectedTarget.pairKey, 'eli↔sam');
+  assert.equal(h.byId.get('send-target').value, '@eli');
+  assert.equal(state.replyTo?.source, '@sam');
+  assert.equal(state.replyTo?.seq, 1);
+  assert.equal(textarea.value, '');
+  assert.equal(h.posted.length, 0, 'Reply sends nothing on its own');
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#shipping"]').click();
+  assert.equal(textarea.value, 'Draft for the whole channel');
+
+  // The label opens the direct message the row belongs to.
+  await badge('@nora:1').click();
+  assert.equal(state.selectedTarget.pairKey, 'eli↔nora');
+
+  // Message sender opens the person's own direct message with the sender, addressed to it
+  // before anything is sent; an empty one says who reads it instead of the team kickoff card.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#shipping"]').click();
+  await streamEl.querySelector('[data-focus-key="reply:@eli:1"]').click();
+  assert.equal(state.selectedTarget.pairKey, 'nora↔sam');
+  assert.equal(h.document.activeElement, textarea);
+  assert.equal(h.byId.get('send-text-label').textContent, 'Message @nora');
+  assert.equal(streamEl.querySelector('.empty-state h2')?.textContent, 'No messages with @nora yet');
+  assert.equal(streamEl.querySelector('.cold-start-card'), null);
+  assert.equal(h.posted.length, 0);
+
+  // #support shows only its own direct message.
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#support"]').click();
+  assert.deepEqual(rows(), ['#support:1', '@nora:2']);
+  h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('the Filter menu narrows All conversations by audience, channel and DM views name the conversation without a filter strip, and the roster labels Agents vs Participants truthfully', async () => {
   const baseMs = Date.UTC(2026, 11, 16, 10, 0, 0);
   const initialView = {
     swarm: 'studio',
@@ -5393,21 +5503,30 @@ test('unified scope strip keeps audience pills and active chips visible across v
   const titleEl = h.byId.get('active-title');
   const teamHeading = h.byId.get('team-heading');
   const memberChip = h.byId.get('member-filter');
-  const pill = (name) => filtersEl.querySelector(`[data-filter="${name}"]`);
+  const filterButton = h.byId.get('filter-button');
+  const filterMenu = h.byId.get('filter-menu');
+  const filterChip = h.byId.get('filter-chip');
+  const item = (name) => filterMenu.querySelector(`[data-filter="${name}"]`);
+  const checked = () => filterMenu.querySelectorAll('[aria-checked="true"]').map((el) => el.dataset.filter);
   const rows = () => streamEl.querySelectorAll('article.message-row').map((r) => r.dataset.messageKey);
 
-  // 1. Agents-only non-viewer roster labels heading "Agents"; unfiltered All presses only [All].
+  // 1. Unfiltered All conversations offers the Filter menu, closed, with All checked.
   assert.equal(teamHeading.textContent, 'Agents');
   assert.equal(filtersEl.hidden, false);
+  assert.equal(h.byId.get('filter-anchor').hidden, false);
+  assert.equal(filterButton.getAttribute('aria-expanded'), 'false');
+  assert.equal(filterMenu.hidden, true);
+  assert.deepEqual(filterMenu.children.map((el) => el.getAttribute('role')), Array(4).fill('menuitemradio'));
+  assert.deepEqual(checked(), ['all']);
+  assert.equal(filterChip.hidden, true);
   assert.equal(titleEl.textContent, 'All conversations');
-  assert.equal(pill('all').getAttribute('aria-pressed'), 'true');
   assert.equal(rows().length, 6);
 
-  // 2. Seq A: Picking @alder in roster unpresses [All], updates header to "Conversations", and clicking All conversations resets memberFilter.
+  // 2. Seq A: Picking @alder in roster narrows by sender without changing the audience; All conversations resets it.
   state.composeDestination = { kind: 'channel', name: '#library' };
   await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
   assert.equal(state.memberFilter, 'alder');
-  assert.equal(pill('all').getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(checked(), ['all']);
   assert.equal(titleEl.textContent, 'Conversations');
   assert.equal(memberChip.hidden, false);
   assert.deepEqual(state.composeDestination, { kind: 'channel', name: '#library' }, 'member filter never alters composeDestination');
@@ -5416,30 +5535,68 @@ test('unified scope strip keeps audience pills and active chips visible across v
   await h.byId.get('nav-conversations').click();
   assert.equal(state.memberFilter, '', 'All conversations clears stuck member filter');
   assert.equal(state.composeDestination, null, 'All conversations clears stale composeDestination');
-  assert.equal(pill('all').getAttribute('aria-pressed'), 'true');
   assert.equal(titleEl.textContent, 'All conversations');
   assert.equal(rows().length, 6);
 
-  // 3. Seq B: Selecting Team DMs -> #library keeps filter strip visible with #library chip and non-repeated title; returning to All conversations resets conversationFilter to all.
-  await pill('team').click();
+  // 3. Seq B: the keyboard opens the menu on its first item, the arrows move and wrap, and choosing an item
+  // closes it, returns focus to the button, and shows the choice as a chip.
+  filterButton.focus();
+  await filterButton.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(filterMenu.hidden, false);
+  assert.equal(filterButton.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.document.activeElement, item('all'));
+  await filterMenu.dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(h.document.activeElement, item('team'), 'Up Arrow on the first item wraps to the last');
+  await filterMenu.dispatch('keydown', { key: 'Home' });
+  assert.equal(h.document.activeElement, item('all'));
+  await filterMenu.dispatch('keydown', { key: 'End' });
+  await h.document.activeElement.click();
+  assert.equal(filterMenu.hidden, true);
+  assert.equal(filterButton.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.document.activeElement, filterButton);
+  assert.equal(state.conversationFilter, 'team');
+  assert.deepEqual(checked(), ['team']);
+  assert.equal(filterChip.hidden, false);
+  assert.match(filterChip.textContent, /Team DMs/);
   assert.equal(rows().length, 1);
   assert.equal(titleEl.textContent, 'Conversations');
-  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
-  assert.equal(filtersEl.hidden, false, 'audience pills stay visible when a channel is selected');
-  const convChip = h.byId.get('conversation-chip');
-  assert.equal(convChip.hidden, false);
-  assert.match(convChip.textContent, /#library/);
-  assert.equal(titleEl.textContent, 'Channel', 'header avoids repeating #library when chip conveys scope');
-  assert.equal(titleEl.getAttribute('aria-label'), 'Channel #library');
-  assert.equal(pill('all').getAttribute('aria-pressed'), 'false');
-  assert.equal(pill('channels').getAttribute('aria-pressed'), 'false');
 
-  await h.byId.get('nav-conversations').click();
-  assert.equal(state.conversationFilter, 'all', 'All conversations resets stuck Team DMs audience filter');
-  assert.equal(convChip.hidden, true);
+  // Up Arrow opens on the last item; Escape closes and returns focus without leaving the conversation.
+  await filterButton.dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(h.document.activeElement, item('team'));
+  const escape = await filterMenu.dispatch('keydown', { key: 'Escape' });
+  assert.equal(escape.propagationStopped, true, 'Escape stops at the menu');
+  assert.equal(filterMenu.hidden, true);
+  assert.equal(h.document.activeElement, filterButton);
+  assert.equal(state.conversationFilter, 'team');
+
+  // A click elsewhere closes it and leaves focus where the reader put it.
+  await filterButton.click();
+  assert.equal(filterMenu.hidden, false);
+  await h.dispatchDocument('click', { target: streamEl });
+  assert.equal(filterMenu.hidden, true);
+
+  // The chip's × shows every conversation again and keeps the reader on the Filter button.
+  await filterChip.querySelector('.scope-chip-clear').click();
+  assert.equal(state.conversationFilter, 'all');
+  assert.equal(filterChip.hidden, true);
+  assert.equal(h.document.activeElement, filterButton);
   assert.equal(rows().length, 6);
 
-  // 4. Seq C: Draft in #library + @alder filter -> clicking #reviews in left nav clears stale @alder filter so #reviews is not blank, while #library draft stays intact.
+  // A channel view names the channel and has no filter strip.
+  await item('team').click();
+  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
+  assert.equal(filtersEl.hidden, true, 'a channel view has no filter strip');
+  assert.equal(h.byId.get('filter-anchor').hidden, true);
+  assert.equal(titleEl.textContent, '#library');
+  assert.equal(titleEl.getAttribute('aria-label'), null);
+  await h.byId.get('nav-conversations').click();
+  assert.equal(state.conversationFilter, 'all', 'All conversations resets stuck Team DMs audience filter');
+  assert.equal(filterChip.hidden, true);
+  assert.equal(rows().length, 6);
+
+  // 4. Seq C: Draft in #library + @alder filter -> the strip holds only the sender chip; clicking #reviews in left
+  // nav clears the stale @alder filter so #reviews is not blank, while the #library draft stays intact.
   await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
   const textarea = h.byId.get('send-text');
   textarea.value = 'Keep this #library draft safe';
@@ -5447,36 +5604,25 @@ test('unified scope strip keeps audience pills and active chips visible across v
   await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
   assert.equal(state.memberFilter, 'alder');
   assert.deepEqual(rows(), ['#library:1', '#library:2']);
+  assert.equal(filtersEl.hidden, false, 'a sender filter shows its chip in a channel');
+  assert.equal(memberChip.hidden, false);
+  assert.equal(h.byId.get('filter-anchor').hidden, true, 'the Filter menu belongs to All conversations');
 
-  // Clicking × on #library chip widens only conversation scope while keeping @alder filter active.
-  await convChip.querySelector('.scope-chip-clear').click();
-  assert.equal(state.selectedTarget.kind, 'conversations');
-  assert.equal(state.memberFilter, 'alder');
-  assert.equal(rows().length, 4);
-
-  // Reopen #library with @alder filter, then switch via left nav to #reviews (which has 0 @alder posts).
-  await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#library"]').click();
-  assert.equal(textarea.value, 'Keep this #library draft safe');
-  await h.byId.get('team-list').querySelector('[data-focus-key="team:alder"]').click();
   await h.byId.get('primary-nav').querySelector('[data-nav-key="channel:#reviews"]').click();
   assert.equal(state.memberFilter, '', 'left-nav channel switch clears stale memberFilter so #reviews opens unfiltered');
   assert.deepEqual(rows(), ['#reviews:1']);
+  assert.equal(filtersEl.hidden, true);
 
-  // Clicking [Channels] pill while inside #reviews widens to all Channels; clicking [All] pill clears search + filters.
+  // A search in #reviews shows its chip there; All conversations clears it.
   const searchInput = h.byId.get('search-input');
   searchInput.value = 'queue';
   await searchInput.dispatch('input');
   const searchChip = h.byId.get('search-chip');
+  assert.equal(filtersEl.hidden, false);
   assert.equal(searchChip.hidden, false);
   assert.match(searchChip.textContent, /queue/);
-  await pill('channels').click();
-  assert.equal(state.selectedTarget.kind, 'conversations');
-  assert.equal(state.conversationFilter, 'channels');
-  assert.equal(convChip.hidden, true);
-  assert.equal(state.searchQuery, 'queue');
-  await pill('all').click();
-  assert.equal(state.conversationFilter, 'all');
-  assert.equal(state.searchQuery, '', '[All] pill clears active search query');
+  await h.byId.get('nav-conversations').click();
+  assert.equal(state.searchQuery, '', 'All conversations clears the search');
   assert.equal(searchChip.hidden, true);
   assert.equal(rows().length, 6);
 
