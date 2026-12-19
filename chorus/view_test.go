@@ -144,6 +144,8 @@ type (
 		ReplyPosition map[string]string `json:"reply_position"`
 		// SentAtMs is the Redis storage time in Unix milliseconds.
 		SentAtMs int64 `json:"sent_at_ms"`
+		// Channel is, on a direct message, the channel whose view also shows it.
+		Channel *string `json:"channel"`
 		// Human is true when the sender had declared model "human" when the message was sent.
 		Human *bool `json:"human"`
 		// Model is the model the sender had declared when the message was sent.

@@ -666,6 +666,11 @@ type MessageResponseBody struct {
 	// Exact handle of the author this channel reply answers, even if that post has
 	// been trimmed. Absent on direct messages and when the author is unknown.
 	ReplyToSender *string `form:"reply_to_sender,omitempty" json:"reply_to_sender,omitempty" xml:"reply_to_sender,omitempty"`
+	// On a direct message, the channel whose view also shows it: the channel the
+	// sender chose or Chorus assigned, or the channel of the original a dashboard
+	// reply answers. Absent when the message belongs to no channel, and once that
+	// channel has been removed, even if a channel with the same name exists again.
+	Channel *string `form:"channel,omitempty" json:"channel,omitempty" xml:"channel,omitempty"`
 	// Unix time in milliseconds when Redis stored the message, taken from its
 	// stream entry ID.
 	SentAtMs *int64 `form:"sent_at_ms,omitempty" json:"sent_at_ms,omitempty" xml:"sent_at_ms,omitempty"`
@@ -2534,6 +2539,9 @@ func ValidateMessageResponseBody(body *MessageResponseBody) (err error) {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.reply_to", *body.ReplyTo, 1, true))
 		}
 	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
 	if body.Gone != nil {
 		if !(*body.Gone == "expired" || *body.Gone == "left") {
 			err = goa.MergeErrors(err, goa.InvalidEnumValueError("body.gone", *body.Gone, []any{"expired", "left"}))
@@ -2584,6 +2592,9 @@ func validateMessageResponseBody(body *MessageResponseBody, path string) (err er
 		if *body.ReplyTo < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError(path+".reply_to", *body.ReplyTo, 1, true))
 		}
+	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 	}
 	if body.Gone != nil {
 		if !(*body.Gone == "expired" || *body.Gone == "left") {

@@ -347,7 +347,9 @@ func publishDemoMessage(
 		return 0, err
 	}
 	line, _, _ := strings.Cut(ack, "\n")
-	seq, err := strconv.Atoi(strings.TrimPrefix(line, "sent "+post.target+"#"))
+	// A direct message that belongs to a channel adds " (#channel)".
+	number, _, _ := strings.Cut(strings.TrimPrefix(line, "sent "+post.target+"#"), " ")
+	seq, err := strconv.Atoi(number)
 	if err != nil {
 		return 0, fmt.Errorf("read sequence for demo post to %s: %w", post.target, err)
 	}

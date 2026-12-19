@@ -1043,6 +1043,7 @@ func marshalViewMessageToMessageResponseBody(v *view.Message) *MessageResponseBo
 		Standalone:    v.Standalone,
 		ReplyTo:       v.ReplyTo,
 		ReplyToSender: v.ReplyToSender,
+		Channel:       v.Channel,
 		SentAtMs:      v.SentAtMs,
 		Human:         v.Human,
 		Model:         v.Model,

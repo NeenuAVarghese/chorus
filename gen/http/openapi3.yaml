@@ -525,6 +525,7 @@ paths:
                                 $ref: '#/components/schemas/PostMessageResult'
                             example:
                                 message:
+                                    channel: '#h'
                                     departure:
                                         handle: api
                                         request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
@@ -845,7 +846,8 @@ paths:
                                           seq: 40
                                       head_seq: 14
                                       messages:
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -865,7 +867,8 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -885,117 +888,8 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
-                                            handle: api
-                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                            state: requested
-                                          gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                      name: '#arch'
-                                      pin:
-                                        human: true
-                                        lead: lead
-                                        model: human
-                                        sender: lead
-                                        seq: 1
-                                        text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
-                                      positions:
-                                        - behind: 2
-                                          handle: api
-                                          mentioned: true
-                                          read_seq: 12
-                                        - behind: 2
-                                          handle: api
-                                          mentioned: true
-                                          read_seq: 12
-                                      topic: Schema and API contract decisions
-                                      undecoded: 0
-                                    - departures:
-                                        - by: you
-                                          channel: '#docs'
-                                          handle: api
-                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                          reported: false
-                                          requested_unix: 1793467312
-                                          seq: 40
-                                        - by: you
-                                          channel: '#docs'
-                                          handle: api
-                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                          reported: false
-                                          requested_unix: 1793467312
-                                          seq: 40
-                                        - by: you
-                                          channel: '#docs'
-                                          handle: api
-                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                          reported: false
-                                          requested_unix: 1793467312
-                                          seq: 40
-                                        - by: you
-                                          channel: '#docs'
-                                          handle: api
-                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                          reported: false
-                                          requested_unix: 1793467312
-                                          seq: 40
-                                      head_seq: 14
-                                      messages:
-                                        - departure:
-                                            handle: api
-                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                            state: requested
-                                          gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                        - departure:
-                                            handle: api
-                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                            state: requested
-                                          gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1065,7 +959,8 @@ paths:
                                           seq: 40
                                       head_seq: 14
                                       messages:
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1085,7 +980,8 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1105,7 +1001,121 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                      name: '#arch'
+                                      pin:
+                                        human: true
+                                        lead: lead
+                                        model: human
+                                        sender: lead
+                                        seq: 1
+                                        text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
+                                      positions:
+                                        - behind: 2
+                                          handle: api
+                                          mentioned: true
+                                          read_seq: 12
+                                        - behind: 2
+                                          handle: api
+                                          mentioned: true
+                                          read_seq: 12
+                                      topic: Schema and API contract decisions
+                                      undecoded: 0
+                                    - departures:
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                      head_seq: 14
+                                      messages:
+                                        - channel: '#h'
+                                          departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                        - channel: '#h'
+                                          departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1170,7 +1180,8 @@ paths:
                                     - behind: 1
                                       head_seq: 3
                                       messages:
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1190,7 +1201,8 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1210,72 +1222,8 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
-                                            handle: api
-                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                            state: requested
-                                          gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                      read_seq: 2
-                                      recipient: api
-                                    - behind: 1
-                                      head_seq: 3
-                                      messages:
-                                        - departure:
-                                            handle: api
-                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                            state: requested
-                                          gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                        - departure:
-                                            handle: api
-                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                            state: requested
-                                          gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1300,7 +1248,8 @@ paths:
                                     - behind: 1
                                       head_seq: 3
                                       messages:
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1320,7 +1269,8 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1340,7 +1290,8 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1365,7 +1316,8 @@ paths:
                                     - behind: 1
                                       head_seq: 3
                                       messages:
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1385,7 +1337,8 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1405,7 +1358,76 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - departure:
+                                        - channel: '#h'
+                                          departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                      read_seq: 2
+                                      recipient: api
+                                    - behind: 1
+                                      head_seq: 3
+                                      messages:
+                                        - channel: '#h'
+                                          departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                        - channel: '#h'
+                                          departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                        - channel: '#h'
+                                          departure:
                                             handle: api
                                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                             state: requested
@@ -1805,7 +1827,8 @@ components:
                         $ref: '#/components/schemas/Message'
                     description: Every retained message, oldest first. Older messages may have been trimmed.
                     example:
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -1825,7 +1848,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -1845,7 +1869,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -1928,7 +1953,8 @@ components:
                       seq: 40
                 head_seq: 14
                 messages:
-                    - departure:
+                    - channel: '#h'
+                      departure:
                         handle: api
                         request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                         state: requested
@@ -1948,7 +1974,8 @@ components:
                       seq: 14
                       standalone: true
                       text: migration 004 applied
-                    - departure:
+                    - channel: '#h'
+                      departure:
                         handle: api
                         request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                         state: requested
@@ -1968,7 +1995,8 @@ components:
                       seq: 14
                       standalone: true
                       text: migration 004 applied
-                    - departure:
+                    - channel: '#h'
+                      departure:
                         handle: api
                         request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                         state: requested
@@ -2610,7 +2638,8 @@ components:
                         $ref: '#/components/schemas/Message'
                     description: Every retained message, oldest first. Older messages may have been trimmed.
                     example:
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -2630,7 +2659,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -2650,7 +2680,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -2685,7 +2716,8 @@ components:
                 behind: 1
                 head_seq: 3
                 messages:
-                    - departure:
+                    - channel: '#h'
+                      departure:
                         handle: api
                         request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                         state: requested
@@ -2705,7 +2737,8 @@ components:
                       seq: 14
                       standalone: true
                       text: migration 004 applied
-                    - departure:
+                    - channel: '#h'
+                      departure:
                         handle: api
                         request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                         state: requested
@@ -2725,7 +2758,8 @@ components:
                       seq: 14
                       standalone: true
                       text: migration 004 applied
-                    - departure:
+                    - channel: '#h'
+                      departure:
                         handle: api
                         request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                         state: requested
@@ -2756,6 +2790,11 @@ components:
         Message:
             type: object
             properties:
+                channel:
+                    type: string
+                    description: 'On a direct message, the channel whose view also shows it: the channel the sender chose or Chorus assigned, or the channel of the original a dashboard reply answers. Absent when the message belongs to no channel, and once that channel has been removed, even if a channel with the same name exists again.'
+                    example: '#h'
+                    pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
                 departure:
                     $ref: '#/components/schemas/DepartureRequestEvent'
                 gone:
@@ -2816,6 +2855,7 @@ components:
                     example: migration 004 applied
             description: A retained channel post or direct message.
             example:
+                channel: '#h'
                 departure:
                     handle: api
                     request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
@@ -3060,6 +3100,7 @@ components:
                     example: Nihil enim quo ad omnis corporis.
             example:
                 message:
+                    channel: '#h'
                     departure:
                         handle: api
                         request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
@@ -3351,7 +3392,8 @@ components:
                               seq: 40
                           head_seq: 14
                           messages:
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3371,7 +3413,8 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3391,117 +3434,8 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
-                                handle: api
-                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                state: requested
-                              gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                          name: '#arch'
-                          pin:
-                            human: true
-                            lead: lead
-                            model: human
-                            sender: lead
-                            seq: 1
-                            text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
-                          positions:
-                            - behind: 2
-                              handle: api
-                              mentioned: true
-                              read_seq: 12
-                            - behind: 2
-                              handle: api
-                              mentioned: true
-                              read_seq: 12
-                          topic: Schema and API contract decisions
-                          undecoded: 0
-                        - departures:
-                            - by: you
-                              channel: '#docs'
-                              handle: api
-                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                              reported: false
-                              requested_unix: 1793467312
-                              seq: 40
-                            - by: you
-                              channel: '#docs'
-                              handle: api
-                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                              reported: false
-                              requested_unix: 1793467312
-                              seq: 40
-                            - by: you
-                              channel: '#docs'
-                              handle: api
-                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                              reported: false
-                              requested_unix: 1793467312
-                              seq: 40
-                            - by: you
-                              channel: '#docs'
-                              handle: api
-                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                              reported: false
-                              requested_unix: 1793467312
-                              seq: 40
-                          head_seq: 14
-                          messages:
-                            - departure:
-                                handle: api
-                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                state: requested
-                              gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                            - departure:
-                                handle: api
-                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                state: requested
-                              gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3571,7 +3505,8 @@ components:
                               seq: 40
                           head_seq: 14
                           messages:
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3591,7 +3526,8 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3611,7 +3547,121 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                          name: '#arch'
+                          pin:
+                            human: true
+                            lead: lead
+                            model: human
+                            sender: lead
+                            seq: 1
+                            text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
+                          positions:
+                            - behind: 2
+                              handle: api
+                              mentioned: true
+                              read_seq: 12
+                            - behind: 2
+                              handle: api
+                              mentioned: true
+                              read_seq: 12
+                          topic: Schema and API contract decisions
+                          undecoded: 0
+                        - departures:
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                          head_seq: 14
+                          messages:
+                            - channel: '#h'
+                              departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                            - channel: '#h'
+                              departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3686,7 +3736,8 @@ components:
                         - behind: 1
                           head_seq: 3
                           messages:
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3706,7 +3757,8 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3726,72 +3778,8 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
-                                handle: api
-                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                state: requested
-                              gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                          read_seq: 2
-                          recipient: api
-                        - behind: 1
-                          head_seq: 3
-                          messages:
-                            - departure:
-                                handle: api
-                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                state: requested
-                              gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                            - departure:
-                                handle: api
-                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                                state: requested
-                              gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3816,7 +3804,8 @@ components:
                         - behind: 1
                           head_seq: 3
                           messages:
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3836,7 +3825,8 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3856,7 +3846,8 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3881,7 +3872,8 @@ components:
                         - behind: 1
                           head_seq: 3
                           messages:
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3901,7 +3893,8 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -3921,7 +3914,76 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - departure:
+                            - channel: '#h'
+                              departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                          read_seq: 2
+                          recipient: api
+                        - behind: 1
+                          head_seq: 3
+                          messages:
+                            - channel: '#h'
+                              departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                            - channel: '#h'
+                              departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                            - channel: '#h'
+                              departure:
                                 handle: api
                                 request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                                 state: requested
@@ -4055,7 +4117,8 @@ components:
                           seq: 40
                       head_seq: 14
                       messages:
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4075,7 +4138,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4095,117 +4159,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
-                            handle: api
-                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                            state: requested
-                          gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                      name: '#arch'
-                      pin:
-                        human: true
-                        lead: lead
-                        model: human
-                        sender: lead
-                        seq: 1
-                        text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
-                      positions:
-                        - behind: 2
-                          handle: api
-                          mentioned: true
-                          read_seq: 12
-                        - behind: 2
-                          handle: api
-                          mentioned: true
-                          read_seq: 12
-                      topic: Schema and API contract decisions
-                      undecoded: 0
-                    - departures:
-                        - by: you
-                          channel: '#docs'
-                          handle: api
-                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
-                          requested_unix: 1793467312
-                          seq: 40
-                        - by: you
-                          channel: '#docs'
-                          handle: api
-                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
-                          requested_unix: 1793467312
-                          seq: 40
-                        - by: you
-                          channel: '#docs'
-                          handle: api
-                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
-                          requested_unix: 1793467312
-                          seq: 40
-                        - by: you
-                          channel: '#docs'
-                          handle: api
-                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                          reported: false
-                          requested_unix: 1793467312
-                          seq: 40
-                      head_seq: 14
-                      messages:
-                        - departure:
-                            handle: api
-                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                            state: requested
-                          gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                        - departure:
-                            handle: api
-                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                            state: requested
-                          gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4275,7 +4230,8 @@ components:
                           seq: 40
                       head_seq: 14
                       messages:
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4295,7 +4251,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4315,7 +4272,121 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                      name: '#arch'
+                      pin:
+                        human: true
+                        lead: lead
+                        model: human
+                        sender: lead
+                        seq: 1
+                        text: 'Lead: @lead | Goal: single-use passkey challenges | Verify: go test -race ./...'
+                      positions:
+                        - behind: 2
+                          handle: api
+                          mentioned: true
+                          read_seq: 12
+                        - behind: 2
+                          handle: api
+                          mentioned: true
+                          read_seq: 12
+                      topic: Schema and API contract decisions
+                      undecoded: 0
+                    - departures:
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                      head_seq: 14
+                      messages:
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4380,7 +4451,8 @@ components:
                     - behind: 1
                       head_seq: 3
                       messages:
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4400,7 +4472,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4420,72 +4493,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
-                            handle: api
-                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                            state: requested
-                          gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                      read_seq: 2
-                      recipient: api
-                    - behind: 1
-                      head_seq: 3
-                      messages:
-                        - departure:
-                            handle: api
-                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                            state: requested
-                          gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                        - departure:
-                            handle: api
-                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
-                            state: requested
-                          gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4510,7 +4519,8 @@ components:
                     - behind: 1
                       head_seq: 3
                       messages:
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4530,7 +4540,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4550,7 +4561,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4575,7 +4587,8 @@ components:
                     - behind: 1
                       head_seq: 3
                       messages:
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4595,7 +4608,8 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested
@@ -4615,7 +4629,76 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - departure:
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                      read_seq: 2
+                      recipient: api
+                    - behind: 1
+                      head_seq: 3
+                      messages:
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - channel: '#h'
+                          departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - channel: '#h'
+                          departure:
                             handle: api
                             request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
                             state: requested

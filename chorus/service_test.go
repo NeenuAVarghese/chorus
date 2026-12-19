@@ -103,6 +103,8 @@ type (
 		sender string
 		// text is the message body.
 		text string
+		// channel is, on a direct message, the channel it belongs to, or "".
+		channel string
 	}
 
 	// claimedTerminalTransport forwards the request as a local client claiming
@@ -129,7 +131,7 @@ var (
 	channelMsgRegex = regexp.MustCompile(`^(?:pin )?(#[a-zA-Z0-9_-]+)#(\d+)(?:↩#(\d+))? @([a-zA-Z0-9_-]+)(?: \(human\))?: (.*)$`)
 
 	// dmMsgRegex matches "@sender->me#3: text", "@sender->me#3↩#2: text", and "@sender (human)->me#3: text".
-	dmMsgRegex = regexp.MustCompile(`^@([a-zA-Z0-9_-]+)(?: \(human\))?->me#(\d+)(?:↩#(\d+))?: (.*)$`)
+	dmMsgRegex = regexp.MustCompile(`^@([a-zA-Z0-9_-]+)(?: \(human\))?->me#(\d+)(?:↩#(\d+))?(?: \((#[a-zA-Z0-9_-]+)\))?: (.*)$`)
 
 	// departureMsgRegex matches the line Chorus appends when a member is gone:
 	// "#chan#15 ! api became unreachable" and
@@ -906,7 +908,7 @@ func TestMultiSwarmIsolationAndLiveness(t *testing.T) {
 	alphaPeer := c.newAgent(0, "swarm-alpha", "alpha-peer")
 	alphaPeer.call("join", map[string]any{"channels": []string{"#arch"}})
 	alphaPeer.send("@alpha-lead", "dm 1 before leave", 0)
-	if got := alphaLead.call("read", map[string]any{}); !strings.Contains(got, "@alpha-peer->me#1: dm 1 before leave") {
+	if got := alphaLead.call("read", map[string]any{}); !strings.Contains(got, "@alpha-peer->me#1 (#arch): dm 1 before leave") {
 		t.Fatalf("expected @alpha-lead to read dm #1 before leaving, got %q", got)
 	}
 	alphaPeer.call("leave", map[string]any{"channels": []string{"#arch"}})
@@ -982,7 +984,7 @@ func TestMultiSwarmIsolationAndLiveness(t *testing.T) {
 	}
 	alphaObserver.send("@alpha-lead", "dm 2 while not reachable", 0)
 	// The channel line tells the returning member what #arch was told about it.
-	wantReturn := "@observer->me#2: dm 2 while not reachable\n" +
+	wantReturn := "@observer->me#2 (#arch): dm 2 while not reachable\n" +
 		"#arch#2 ! alpha-lead became unreachable"
 	assert.Equal(t, wantReturn, alphaLead.call("read", map[string]any{}))
 	assert.Equal(t, "none", alphaLead.call("read", map[string]any{}))
@@ -1544,7 +1546,8 @@ func parseWireMessages(t *testing.T, raw string) []parsedMessage {
 				seq:     seq,
 				replyTo: replyTo,
 				sender:  m[1],
-				text:    m[4],
+				channel: m[4],
+				text:    m[5],
 			})
 			continue
 		}
@@ -1859,6 +1862,8 @@ func (a *emulatedAgent) send(to, text string, replyTo int) parsedSendResult {
 		a.t.Fatalf("unexpected send header %q in response:\n%s", header, raw)
 	}
 	targetSeq := strings.TrimPrefix(header, "sent ")
+	// A direct message that belongs to a channel ends with " (#channel)".
+	targetSeq, _, _ = strings.Cut(targetSeq, " ")
 	hashIdx := strings.LastIndexByte(targetSeq, '#')
 	if hashIdx <= 0 {
 		a.t.Fatalf("missing #<seq> in send header %q", header)

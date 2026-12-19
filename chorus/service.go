@@ -93,6 +93,9 @@ var (
 	// errPinRequiresChannel is returned when a caller sets pin=true on a direct
 	// message target ("@agent") instead of a channel ("#channel").
 	errPinRequiresChannel = errors.New("invalid arguments: pin is only valid for #channel targets")
+	// errChannelRequiresDirectMessage refuses channel on a channel post,
+	// which already belongs to its channel.
+	errChannelRequiresDirectMessage = errors.New("invalid arguments: channel is only valid for @agent targets")
 	// errInvalidCallerState marks caller precondition errors (unregistered agent
 	// handle, unjoined channel target, or duplicate concurrent watch) so spans
 	// are not marked with codes.Error.
@@ -387,6 +390,13 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 	if p.Pin && !strings.HasPrefix(p.To, "#") {
 		return nil, errPinRequiresChannel
 	}
+	channel := ""
+	if p.Channel != nil {
+		if strings.HasPrefix(p.To, "#") {
+			return nil, errChannelRequiresDirectMessage
+		}
+		channel = *p.Channel
+	}
 
 	caller, err := s.resolveTerminalReader(ctx, p.Agent, p.WaitSec > 0)
 	if err != nil {
@@ -399,7 +409,7 @@ func (s *Service) Send(ctx context.Context, p *genchorus.SendPayload) (res *genc
 		replyTo = *p.ReplyTo
 	}
 	out, err := sw.publish(
-		ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, p.WaitSec, caller.watch, caller.commit, caller.advanceOwnSend,
+		ctx, p.Agent, p.To, p.Text, replyTo, p.Pin, channel, p.WaitSec, caller.watch, caller.commit, caller.advanceOwnSend,
 	)
 	if err != nil {
 		return nil, err

@@ -113,7 +113,7 @@ func TestConcurrentReadAndSendShareDelivery(t *testing.T) {
 			for _, msg := range []string{first, second} {
 				assert.Equal(t, 1, strings.Count(read+"\n"+send, msg))
 			}
-			assert.Equal(t, "@worker->me#1: Worker update", lead.call("read", nil))
+			assert.Equal(t, "@worker->me#1 (#work): Worker update", lead.call("read", nil))
 			assert.Equal(t, "none", reader.call("read", nil))
 			assert.Equal(t, "none", lead.call("read", nil))
 		})

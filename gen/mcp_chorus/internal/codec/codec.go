@@ -503,6 +503,11 @@ type SendPayloadTransport struct {
 	Text *string `json:"text"`
 	// Optional sequence number in the target conversation being replied to.
 	ReplyTo *SendPayloadIntTransport `json:"reply_to,omitempty"`
+	// Only on a direct message: the '#channel' whose view also shows the message,
+	// which must be one you are subscribed to, or 'none'. When omitted, Chorus
+	// shows a direct message between two agents in the one channel they share, and
+	// in no channel view when they share none or several.
+	Channel *string `json:"channel,omitempty"`
 	// When true on a #channel message, pins this message as the channel's active
 	// collaboration manifest (replacing any previous pin) so joining agents always
 	// see it. Pinning adds no wake of its own: the message wakes the same members
@@ -545,6 +550,9 @@ func ValidateSendPayloadTransport(value *SendPayloadTransport) (err error) {
 		if int(*value.ReplyTo) < 1 {
 			err = goa.MergeErrors(err, goa.InvalidRangeError("body.reply_to", int(*value.ReplyTo), 1, true))
 		}
+	}
+	if value.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *value.Channel, "^(none|#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$"))
 	}
 	if value.WaitSec != nil {
 		if int(*value.WaitSec) < 0 {
@@ -1244,9 +1252,10 @@ func DecodeSendPayload(data []byte) (out *chorus.SendPayload, err error) {
 	}
 	{
 		out = &chorus.SendPayload{
-			Agent: *body.Agent,
-			To:    *body.To,
-			Text:  *body.Text,
+			Agent:   *body.Agent,
+			To:      *body.To,
+			Text:    *body.Text,
+			Channel: body.Channel,
 		}
 		if body.ReplyTo != nil {
 			replyTo := int(*body.ReplyTo)
