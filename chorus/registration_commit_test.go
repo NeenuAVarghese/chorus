@@ -36,54 +36,110 @@ func TestRejectedSendPreservesUnread(t *testing.T) {
 	assert.Equal(t, "none", lead.call("read", nil))
 }
 
-// TestSendRejectsStaleSelection lets another request read or replace a
-// channel after Send has selected its messages. The new reader gets every
-// message that selected batch could no longer deliver.
-func TestSendRejectsStaleSelection(t *testing.T) {
-	for _, replace := range []bool{false, true} {
-		name := "read advances position"
-		if replace {
-			name = "channel stream replaced"
-		}
+// TestConcurrentReadAndSendShareDelivery verifies that a same-registration
+// read and send can both finish, whether Read or Send saves the inbox first.
+func TestConcurrentReadAndSendShareDelivery(t *testing.T) {
+	for _, name := range []string{"read first", "send first"} {
 		t.Run(name, func(t *testing.T) {
-			const swarm = "send-stale-selection"
+			const swarm = "read-and-send"
 			c := newTestCluster(t, 2, nil)
 			lead := c.newAgent(1, swarm, "lead")
 			worker := c.newAgent(0, swarm, "worker")
-			other := c.newAgent(1, swarm, "worker")
-			work := map[string]any{"channels": []string{"#work"}}
-			both := map[string]any{"channels": []string{"#stay", "#work"}}
-			lead.call("join", both)
-			worker.call("join", both)
-			lead.send("#work", "First pending message", 0)
-			lead.send("#work", "Second pending message", 0)
-			if replace {
-				lead.call("leave", work)
+			reader := c.newAgent(1, swarm, "worker")
+			join := map[string]any{"channels": []string{"#work"}}
+			lead.call("join", join)
+			worker.call("join", join)
+			const first, second = "First pending message", "Second pending message"
+			lead.send("#work", first, 0)
+			lead.send("#work", second, 0)
+
+			args := map[string]any{"to": "@lead", "text": "Worker update"}
+			var read, send string
+			if name == "read first" {
+				c.advanceClock(2 * time.Minute)
+				readDone := make(chan string, 1)
+				beforeNextRedisCommand(c, "agent:worker", func() {
+					readDone <- reader.call("read", map[string]any{"limit": 1})
+				})
+				send = worker.call("send", args)
+				select {
+				case read = <-readDone:
+				case <-time.After(3 * time.Second):
+					t.Fatal("Read did not finish before Send selected unread messages")
+				}
+				assert.Contains(t, read, first)
+				assert.Contains(t, send, second)
+			} else {
+				selected := make(chan struct{})
+				proceed := make(chan struct{})
+				release := sync.OnceFunc(func() { close(proceed) })
+				defer release()
+				c.rdb.AddHook(&redisFault{
+					arg: "pulse:stream:chorus:" + swarm + ":chan:work:lifecycle",
+					after: func(context.Context) {
+						close(selected)
+						<-proceed
+					},
+				})
+				sendDone, readDone := make(chan string, 1), make(chan string, 1)
+				go func() { sendDone <- worker.call("send", args) }()
+				select {
+				case <-selected:
+				case <-time.After(3 * time.Second):
+					t.Fatal("Send did not reach unread selection")
+				}
+				go func() { readDone <- reader.call("read", map[string]any{"wait_sec": 1}) }()
+				require.Eventually(t, func() bool {
+					return c.rdb.ZCard(t.Context(), "semaphore:chorus:participant:worker:waiters").Val() == 1
+				}, 3*time.Second, 10*time.Millisecond, "Read waits while Send owns the selected messages")
+				release()
+				for _, result := range []struct {
+					from <-chan string
+					into *string
+				}{{sendDone, &send}, {readDone, &read}} {
+					select {
+					case *result.into = <-result.from:
+					case <-time.After(3 * time.Second):
+						t.Fatal("Read and Send did not both finish")
+					}
+				}
+				assert.Contains(t, send, first)
+				assert.Contains(t, send, second)
+				assert.Equal(t, "none", read)
 			}
 
-			c.rdb.AddHook(&redisFault{
-				arg: "pulse:stream:chorus:" + swarm + ":chan:work:lifecycle",
-				after: func(_ context.Context) {
-					if replace {
-						other.call("leave", work)
-						lead.call("join", work)
-						other.call("join", work)
-						lead.send("#work", "Pending on the new stream", 0)
-						return
-					}
-					assert.Equal(t, "#work#1 @lead: First pending message", other.call("read", map[string]any{"limit": 1}))
-				},
-			})
-			worker.callExpectingError("send", map[string]any{"to": "@lead", "text": "Refused outbound"})
-			assert.NotContains(t, lead.call("read", nil), "Refused outbound")
-			want := "#work#2 @lead: Second pending message"
-			if replace {
-				want = "#work#1 @lead: Pending on the new stream"
+			assert.Contains(t, send, "sent @lead#1")
+			assert.NotContains(t, send, "reading unavailable")
+			for _, msg := range []string{first, second} {
+				assert.Equal(t, 1, strings.Count(read+"\n"+send, msg))
 			}
-			assert.Equal(t, want, other.call("read", nil))
-			assert.Equal(t, "none", other.call("read", nil))
+			assert.Equal(t, "@worker->me#1: Worker update", lead.call("read", nil))
+			assert.Equal(t, "none", reader.call("read", nil))
+			assert.Equal(t, "none", lead.call("read", nil))
 		})
 	}
+}
+
+// TestSendRefusesAfterLeavingDestination verifies the destination check when
+// a sender leaves after admission but still owns its registration and inbox.
+func TestSendRefusesAfterLeavingDestination(t *testing.T) {
+	c := newTestCluster(t, 2, nil)
+	lead := c.newAgent(1, "send-left-channel", "lead")
+	worker := c.newAgent(0, "send-left-channel", "worker")
+	other := c.newAgent(1, "send-left-channel", "worker")
+	join := map[string]any{"channels": []string{"#work", "#stay"}}
+	lead.call("join", join)
+	worker.call("join", join)
+	lead.send("@worker", "Keep this unread", 0)
+
+	c.advanceClock(2 * time.Minute)
+	beforeNextRedisCommand(c, "agent:worker", func() {
+		other.call("leave", map[string]any{"channels": []string{"#work"}})
+	})
+	worker.callExpectingError("send", map[string]any{"to": "#work", "text": "Refused outbound"})
+	assert.NotContains(t, lead.call("read", nil), "Refused outbound")
+	assert.Equal(t, "@lead->me#1: Keep this unread", other.call("read", nil))
+	assert.Equal(t, "none", other.call("read", nil))
 }
 
 // TestSendKeepsReceiptOnUncertainReadPosition checks that a cursor write

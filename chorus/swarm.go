@@ -1927,26 +1927,31 @@ func (s *swarmHandle) publish(
 		return "", err
 	}
 
-	// Select before publication can trim the oldest unread message on the
-	// target. Only the registration that admitted Send can publish and advance
-	// the selected positions, and a failed append leaves them untouched.
-	// Publication takes the target lease inside the sender's registration
-	// lease and releases it before saving the sender's positions.
-	pending, readErr := s.collectUnread(ctx, sender, "", defaultReadLimit, false)
+	var readErr error
 	var unread []string
 	var sent *publishedMessage
-	if err := guard(ctx, pending.cursors, func(ctx context.Context) error {
+	if err := guard(ctx, nil, func(ctx context.Context) error {
 		if strings.HasPrefix(target, "#") {
 			if err := s.requireChannelMember(ctx, sender, target); err != nil {
 				return err
 			}
 		}
+		// With the sender's registration held, a concurrent read cannot
+		// advance the positions we select before publication trims the stream.
+		// A failed snapshot or changed stream affects only unread delivery.
+		var pending unreadBatch
+		pending, readErr = s.collectUnread(ctx, sender, "", defaultReadLimit, false)
+		if readErr == nil && len(pending.cursors) > 0 {
+			readErr = s.verifyReadTargets(ctx, sender, pending.cursors)
+		}
+		// Acquire only the destination lease, which append releases before
+		// we save any unread positions. Never hold a recipient registration.
 		var appendErr error
 		sent, appendErr = s.appendUnderSemaphore(ctx, sender, target, text, replyTo, pin, "agent", advanceOwnSend)
 		if appendErr != nil {
 			return appendErr
 		}
-		if len(pending.cursors) > 0 {
+		if readErr == nil && len(pending.cursors) > 0 {
 			// When the selected batch reached the message just before this
 			// post, the ordinary sender can advance over its own post too.
 			if advanceOwnSend {
