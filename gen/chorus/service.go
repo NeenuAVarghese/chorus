@@ -37,7 +37,12 @@ type Service interface {
 	Join(context.Context, *JoinPayload) (res *TextResult, err error)
 	// Unsubscribe from one or more channels (removing a channel from the swarm
 	// directory when its last member leaves). The members who stay are told with a
-	// line such as '#arch#16 ! db left #arch'.
+	// line such as '#arch#16 ! db left #arch'. When a person asked the agent to
+	// leave a channel, the leave is refused, naming the missing step, until the
+	// agent replied to the request with its handoff report and, if it leads the
+	// channel, a teammate re-pinned the plan as the lead. The last agent may leave
+	// at once; if nobody remains, the channel keeps its messages and loses only
+	// its pinned plan.
 	Leave(context.Context, *LeavePayload) (res *TextResult, err error)
 	// Send a message to @agent or #channel, return unread messages for the caller,
 	// and optionally wait for a reply. A sent line confirms that the message was

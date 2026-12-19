@@ -38,6 +38,17 @@ type PostMessageRequestBody struct {
 	Pin *bool `form:"pin,omitempty" json:"pin,omitempty" xml:"pin,omitempty"`
 }
 
+// RequestDepartureRequestBody is the type of the "view" service
+// "request_departure" endpoint HTTP request body.
+type RequestDepartureRequestBody struct {
+	// Channel the agent is asked to leave, including '#'.
+	Channel *string `form:"channel,omitempty" json:"channel,omitempty" xml:"channel,omitempty"`
+	// Agent asked to leave.
+	Handle *string `form:"handle,omitempty" json:"handle,omitempty" xml:"handle,omitempty"`
+	// The agent's registration ID as the dashboard showed it.
+	RegistrationID *string `form:"registration_id,omitempty" json:"registration_id,omitempty" xml:"registration_id,omitempty"`
+}
+
 // SeenRequestBody is the type of the "view" service "seen" endpoint HTTP
 // request body.
 type SeenRequestBody struct {
@@ -87,6 +98,27 @@ type PostMessageResponseBody struct {
 	Message *MessageResponseBody `form:"message" json:"message" xml:"message"`
 }
 
+// RequestDepartureResponseBody is the type of the "view" service
+// "request_departure" endpoint HTTP response body.
+type RequestDepartureResponseBody struct {
+	// Request ID. Withdrawing names it, so a request made later for the same agent
+	// is never affected.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Channel the agent is asked to leave.
+	Channel string `form:"channel" json:"channel" xml:"channel"`
+	// Agent asked to leave.
+	Handle string `form:"handle" json:"handle" xml:"handle"`
+	// Person who asked.
+	By string `form:"by" json:"by" xml:"by"`
+	// Unix time in seconds of the request.
+	RequestedUnix int64 `form:"requested_unix" json:"requested_unix" xml:"requested_unix"`
+	// Sequence number of the channel line that asked the agent. The agent's
+	// handoff report replies to it.
+	Seq int `form:"seq" json:"seq" xml:"seq"`
+	// True once the agent replied to the request line with its handoff report.
+	Reported bool `form:"reported" json:"reported" xml:"reported"`
+}
+
 // ObserveTerminalResponseBody is the type of the "view" service
 // "observe_terminal" endpoint HTTP response body.
 type ObserveTerminalResponseBody struct {
@@ -132,6 +164,82 @@ type PostMessageInvalidReplyResponseBody struct {
 // PostMessageHandleInUseResponseBody is the type of the "view" service
 // "post_message" endpoint HTTP response body for the "handle_in_use" error.
 type PostMessageHandleInUseResponseBody struct {
+	// Name is the name of this class of errors.
+	Name string `form:"name" json:"name" xml:"name"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message string `form:"message" json:"message" xml:"message"`
+	// Is the error temporary?
+	Temporary bool `form:"temporary" json:"temporary" xml:"temporary"`
+	// Is the error a timeout?
+	Timeout bool `form:"timeout" json:"timeout" xml:"timeout"`
+	// Is the error a server-side fault?
+	Fault bool `form:"fault" json:"fault" xml:"fault"`
+}
+
+// RequestDepartureInvalidViewerResponseBody is the type of the "view" service
+// "request_departure" endpoint HTTP response body for the "invalid_viewer"
+// error.
+type RequestDepartureInvalidViewerResponseBody struct {
+	// Name is the name of this class of errors.
+	Name string `form:"name" json:"name" xml:"name"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message string `form:"message" json:"message" xml:"message"`
+	// Is the error temporary?
+	Temporary bool `form:"temporary" json:"temporary" xml:"temporary"`
+	// Is the error a timeout?
+	Timeout bool `form:"timeout" json:"timeout" xml:"timeout"`
+	// Is the error a server-side fault?
+	Fault bool `form:"fault" json:"fault" xml:"fault"`
+}
+
+// RequestDepartureAgentUnavailableResponseBody is the type of the "view"
+// service "request_departure" endpoint HTTP response body for the
+// "agent_unavailable" error.
+type RequestDepartureAgentUnavailableResponseBody struct {
+	// Name is the name of this class of errors.
+	Name string `form:"name" json:"name" xml:"name"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message string `form:"message" json:"message" xml:"message"`
+	// Is the error temporary?
+	Temporary bool `form:"temporary" json:"temporary" xml:"temporary"`
+	// Is the error a timeout?
+	Timeout bool `form:"timeout" json:"timeout" xml:"timeout"`
+	// Is the error a server-side fault?
+	Fault bool `form:"fault" json:"fault" xml:"fault"`
+}
+
+// WithdrawDepartureInvalidViewerResponseBody is the type of the "view" service
+// "withdraw_departure" endpoint HTTP response body for the "invalid_viewer"
+// error.
+type WithdrawDepartureInvalidViewerResponseBody struct {
+	// Name is the name of this class of errors.
+	Name string `form:"name" json:"name" xml:"name"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message string `form:"message" json:"message" xml:"message"`
+	// Is the error temporary?
+	Temporary bool `form:"temporary" json:"temporary" xml:"temporary"`
+	// Is the error a timeout?
+	Timeout bool `form:"timeout" json:"timeout" xml:"timeout"`
+	// Is the error a server-side fault?
+	Fault bool `form:"fault" json:"fault" xml:"fault"`
+}
+
+// WithdrawDepartureRequestEndedResponseBody is the type of the "view" service
+// "withdraw_departure" endpoint HTTP response body for the "request_ended"
+// error.
+type WithdrawDepartureRequestEndedResponseBody struct {
 	// Name is the name of this class of errors.
 	Name string `form:"name" json:"name" xml:"name"`
 	// ID is a unique identifier for this particular occurrence of the problem.
@@ -221,6 +329,10 @@ type AgentResponseBody struct {
 	WatchingOnThisServer bool `form:"watching_on_this_server" json:"watching_on_this_server" xml:"watching_on_this_server"`
 	// True when the dashboard can open the participant's live local Herdr terminal.
 	TerminalAvailable bool `form:"terminal_available" json:"terminal_available" xml:"terminal_available"`
+	// ID of the agent's current registration. A departure request names it, so the
+	// request cannot reach a later session that reuses the handle. Absent for
+	// people, local services, and records written by older servers.
+	RegistrationID *string `form:"registration_id,omitempty" json:"registration_id,omitempty" xml:"registration_id,omitempty"`
 	// Why this agent may miss messages. 'Notified, messages unread' means its
 	// watch printed a notice at least two minutes ago and the agent still has not
 	// read. 'No Chorus watch running' means the agent has no active watch.
@@ -280,6 +392,8 @@ type ChannelResponseBody struct {
 	// missing from messages and have no sequence number; the dashboard says how
 	// many could not be shown.
 	Undecoded int `form:"undecoded" json:"undecoded" xml:"undecoded"`
+	// Pending requests that an agent leave this channel, sorted by handle.
+	Departures []*DepartureRequestResponseBody `form:"departures" json:"departures" xml:"departures"`
 }
 
 // PinResponseBody is used to define fields on response body types.
@@ -366,6 +480,10 @@ type MessageResponseBody struct {
 	// On a departure line, the Unix time in seconds of the departed member's last
 	// call to Chorus.
 	LastSeenUnix *int64 `form:"last_seen_unix,omitempty" json:"last_seen_unix,omitempty" xml:"last_seen_unix,omitempty"`
+	// Present only on a line Chorus appends to a channel about a person's request
+	// that an agent leave it. It is never a member's own words and never answers a
+	// question.
+	Departure *DepartureRequestEventResponseBody `form:"departure,omitempty" json:"departure,omitempty" xml:"departure,omitempty"`
 }
 
 // MessagePositionResponseBody is used to define fields on response body types.
@@ -374,6 +492,41 @@ type MessagePositionResponseBody struct {
 	Generation string `form:"generation" json:"generation" xml:"generation"`
 	// Exact stored entry identifier.
 	Anchor string `form:"anchor" json:"anchor" xml:"anchor"`
+}
+
+// DepartureRequestEventResponseBody is used to define fields on response body
+// types.
+type DepartureRequestEventResponseBody struct {
+	// ID of the request the line is about.
+	RequestID string `form:"request_id" json:"request_id" xml:"request_id"`
+	// Agent asked to leave.
+	Handle string `form:"handle" json:"handle" xml:"handle"`
+	// What happened: 'requested' when a person asked (the line's sender),
+	// 'withdrawn' when a person withdrew the request (the line's sender),
+	// 'dropped' when the request ended because another session registered the
+	// handle or the agent was forgotten, 'completed' on the agent's own departure
+	// line when its leave fulfilled the request.
+	State string `form:"state" json:"state" xml:"state"`
+}
+
+// DepartureRequestResponseBody is used to define fields on response body types.
+type DepartureRequestResponseBody struct {
+	// Request ID. Withdrawing names it, so a request made later for the same agent
+	// is never affected.
+	ID string `form:"id" json:"id" xml:"id"`
+	// Channel the agent is asked to leave.
+	Channel string `form:"channel" json:"channel" xml:"channel"`
+	// Agent asked to leave.
+	Handle string `form:"handle" json:"handle" xml:"handle"`
+	// Person who asked.
+	By string `form:"by" json:"by" xml:"by"`
+	// Unix time in seconds of the request.
+	RequestedUnix int64 `form:"requested_unix" json:"requested_unix" xml:"requested_unix"`
+	// Sequence number of the channel line that asked the agent. The agent's
+	// handoff report replies to it.
+	Seq int `form:"seq" json:"seq" xml:"seq"`
+	// True once the agent replied to the request line with its handoff report.
+	Reported bool `form:"reported" json:"reported" xml:"reported"`
 }
 
 // InboxResponseBody is used to define fields on response body types.
@@ -719,6 +872,21 @@ func NewPostMessageResponseBody(res *view.PostMessageResult) *PostMessageRespons
 	return body
 }
 
+// NewRequestDepartureResponseBody builds the HTTP response body from the
+// result of the "request_departure" endpoint of the "view" service.
+func NewRequestDepartureResponseBody(res *view.DepartureRequest) *RequestDepartureResponseBody {
+	body := &RequestDepartureResponseBody{
+		ID:            res.ID,
+		Channel:       res.Channel,
+		Handle:        res.Handle,
+		By:            res.By,
+		RequestedUnix: res.RequestedUnix,
+		Seq:           res.Seq,
+		Reported:      res.Reported,
+	}
+	return body
+}
+
 // NewObserveTerminalResponseBody builds the HTTP response body from the result
 // of the "observe_terminal" endpoint of the "view" service.
 func NewObserveTerminalResponseBody(res *view.TerminalEvent) *ObserveTerminalResponseBody {
@@ -781,6 +949,63 @@ func NewPostMessageInvalidReplyResponseBody(res *goa.ServiceError) *PostMessageI
 // result of the "post_message" endpoint of the "view" service.
 func NewPostMessageHandleInUseResponseBody(res *goa.ServiceError) *PostMessageHandleInUseResponseBody {
 	body := &PostMessageHandleInUseResponseBody{
+		Name:      res.Name,
+		ID:        res.ID,
+		Message:   res.Message,
+		Temporary: res.Temporary,
+		Timeout:   res.Timeout,
+		Fault:     res.Fault,
+	}
+	return body
+}
+
+// NewRequestDepartureInvalidViewerResponseBody builds the HTTP response body
+// from the result of the "request_departure" endpoint of the "view" service.
+func NewRequestDepartureInvalidViewerResponseBody(res *goa.ServiceError) *RequestDepartureInvalidViewerResponseBody {
+	body := &RequestDepartureInvalidViewerResponseBody{
+		Name:      res.Name,
+		ID:        res.ID,
+		Message:   res.Message,
+		Temporary: res.Temporary,
+		Timeout:   res.Timeout,
+		Fault:     res.Fault,
+	}
+	return body
+}
+
+// NewRequestDepartureAgentUnavailableResponseBody builds the HTTP response
+// body from the result of the "request_departure" endpoint of the "view"
+// service.
+func NewRequestDepartureAgentUnavailableResponseBody(res *goa.ServiceError) *RequestDepartureAgentUnavailableResponseBody {
+	body := &RequestDepartureAgentUnavailableResponseBody{
+		Name:      res.Name,
+		ID:        res.ID,
+		Message:   res.Message,
+		Temporary: res.Temporary,
+		Timeout:   res.Timeout,
+		Fault:     res.Fault,
+	}
+	return body
+}
+
+// NewWithdrawDepartureInvalidViewerResponseBody builds the HTTP response body
+// from the result of the "withdraw_departure" endpoint of the "view" service.
+func NewWithdrawDepartureInvalidViewerResponseBody(res *goa.ServiceError) *WithdrawDepartureInvalidViewerResponseBody {
+	body := &WithdrawDepartureInvalidViewerResponseBody{
+		Name:      res.Name,
+		ID:        res.ID,
+		Message:   res.Message,
+		Temporary: res.Temporary,
+		Timeout:   res.Timeout,
+		Fault:     res.Fault,
+	}
+	return body
+}
+
+// NewWithdrawDepartureRequestEndedResponseBody builds the HTTP response body
+// from the result of the "withdraw_departure" endpoint of the "view" service.
+func NewWithdrawDepartureRequestEndedResponseBody(res *goa.ServiceError) *WithdrawDepartureRequestEndedResponseBody {
+	body := &WithdrawDepartureRequestEndedResponseBody{
 		Name:      res.Name,
 		ID:        res.ID,
 		Message:   res.Message,
@@ -869,6 +1094,31 @@ func NewPostMessagePayload(body *PostMessageRequestBody, swarm string) *view.Pos
 	return v
 }
 
+// NewRequestDeparturePayload builds a view service request_departure endpoint
+// payload.
+func NewRequestDeparturePayload(body *RequestDepartureRequestBody, swarm string, viewer string) *view.RequestDeparturePayload {
+	v := &view.RequestDeparturePayload{
+		Channel:        *body.Channel,
+		Handle:         *body.Handle,
+		RegistrationID: *body.RegistrationID,
+	}
+	v.Swarm = swarm
+	v.Viewer = viewer
+
+	return v
+}
+
+// NewWithdrawDeparturePayload builds a view service withdraw_departure
+// endpoint payload.
+func NewWithdrawDeparturePayload(swarm string, id string, viewer string) *view.WithdrawDeparturePayload {
+	v := &view.WithdrawDeparturePayload{}
+	v.Swarm = swarm
+	v.ID = id
+	v.Viewer = viewer
+
+	return v
+}
+
 // NewSeenPayload builds a view service seen endpoint payload.
 func NewSeenPayload(body *SeenRequestBody, swarm string, viewer string) *view.SeenPayload {
 	v := &view.SeenPayload{}
@@ -953,6 +1203,32 @@ func ValidatePostMessageRequestBody(body *PostMessageRequestBody) (err error) {
 	if body.ReplyPosition != nil {
 		if err2 := validateMessagePositionRequestBody(body.ReplyPosition, "body.reply_position"); err2 != nil {
 			err = goa.MergeErrors(err, err2)
+		}
+	}
+	return
+}
+
+// ValidateRequestDepartureRequestBody runs the validations defined on
+// RequestDepartureRequestBody
+func ValidateRequestDepartureRequestBody(body *RequestDepartureRequestBody) (err error) {
+	if body.Channel == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("channel", "body"))
+	}
+	if body.Handle == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("handle", "body"))
+	}
+	if body.RegistrationID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("registration_id", "body"))
+	}
+	if body.Channel != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", *body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.Handle != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", *body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+	}
+	if body.RegistrationID != nil {
+		if utf8.RuneCountInString(*body.RegistrationID) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.registration_id", *body.RegistrationID, utf8.RuneCountInString(*body.RegistrationID), 1, true))
 		}
 	}
 	return

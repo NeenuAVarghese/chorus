@@ -494,6 +494,11 @@ func (v *viewService) build(
 			WatchingOnThisServer: member.watchRemaining > 0,
 			TerminalAvailable:    member.agent && terminals[member.handle],
 		}
+		// A departure request names the registration the person saw, so it
+		// cannot reach a later session that reuses the handle.
+		if record, _ := parseAgentRecord(snap[agentMapKey(member.handle)]); member.agent && record.RegistrationID != "" {
+			a.RegistrationID = &record.RegistrationID
+		}
 		if member.wakeProblem != "" {
 			a.WakeProblem = &member.wakeProblem
 		}
@@ -671,6 +676,9 @@ func viewChannel(
 		HeadSeq:   head,
 		Positions: []*genview.Position{},
 		Undecoded: undecoded,
+		// Each request is listed only while pending, by the same predicate
+		// read, send, and leave use.
+		Departures: channelDepartures(snap, name),
 	}
 	if topic != "" {
 		ch.Topic = &topic
@@ -750,6 +758,9 @@ func viewMessage(m messageEvent, position messagePosition, sentAt int64) *genvie
 	if m.Gone != "" {
 		msg.Gone = &m.Gone
 		msg.LastSeenUnix = &m.LastSeenUnix
+	}
+	if d := m.Departure; d != nil {
+		msg.Departure = &genview.DepartureRequestEvent{RequestID: d.RequestID, Handle: d.Handle, State: d.State}
 	}
 	return msg
 }

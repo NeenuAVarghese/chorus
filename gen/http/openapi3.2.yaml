@@ -81,6 +81,153 @@ paths:
                 - view
             x-goa-streaming-payload:
                 $ref: '#/components/schemas/ObserveTerminalStreamingBody'
+    /swarms/{swarm}/departures:
+        post:
+            tags:
+                - view
+            summary: request_departure view
+            description: Ask one agent to finish its work in one channel and leave it, as the named person. The person is registered and subscribed to the channel as when they post. Chorus saves the request for the agent's current registration and appends a line to the channel that asks the agent, waking it. The agent's leave of that channel then needs its handoff report and, if it leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same registration returns the pending request.
+            operationId: view#request_departure
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the agent and channel.
+                  required: true
+                  schema:
+                    type: string
+                    description: Swarm containing the agent and channel.
+                    example: q
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                  example: q
+                - name: Chorus-Viewer
+                  in: header
+                  description: Person's handle without '@'. Accepted from a loopback peer.
+                  required: true
+                  schema:
+                    type: string
+                    description: Person's handle without '@'. Accepted from a loopback peer.
+                    example: you
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                  example: you
+            requestBody:
+                description: Request body for request_departure.
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/RequestDepartureRequestBody'
+                        example:
+                            channel: '#docs'
+                            handle: api
+                            registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
+            responses:
+                "201":
+                    description: Created response.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/DepartureRequest'
+                            example:
+                                by: you
+                                channel: '#docs'
+                                handle: api
+                                id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                reported: true
+                                requested_unix: 1793467312
+                                seq: 40
+                "409":
+                    description: |-
+                        invalid_viewer: The viewer handle is reserved or belongs to an active agent or local service.
+
+                        agent_unavailable: The handle is not a present agent subscribed to the channel, or its registration is no longer the one named.
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            examples:
+                                agent_unavailable:
+                                    value:
+                                        fault: false
+                                        id: 123abc
+                                        message: parameter 'p' must be an integer
+                                        name: agent_unavailable
+                                        temporary: false
+                                        timeout: false
+                                invalid_viewer:
+                                    value:
+                                        fault: false
+                                        id: 123abc
+                                        message: parameter 'p' must be an integer
+                                        name: invalid_viewer
+                                        temporary: false
+                                        timeout: false
+    /swarms/{swarm}/departures/{id}:
+        delete:
+            tags:
+                - view
+            summary: withdraw_departure view
+            description: Withdraw one pending departure request by its ID, as the named person. Chorus deletes the request and appends a line to the channel saying it was withdrawn, so the agent stops. A request that already ended is left as it is.
+            operationId: view#withdraw_departure
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the request.
+                  required: true
+                  schema:
+                    type: string
+                    description: Swarm containing the request.
+                    example: Pk
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                  example: Pk
+                - name: id
+                  in: path
+                  description: ID of the request to withdraw.
+                  required: true
+                  schema:
+                    type: string
+                    description: ID of the request to withdraw.
+                    example: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    minLength: 1
+                  example: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                - name: Chorus-Viewer
+                  in: header
+                  description: Person's handle without '@'. Accepted from a loopback peer.
+                  required: true
+                  schema:
+                    type: string
+                    description: Person's handle without '@'. Accepted from a loopback peer.
+                    example: you
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                  example: you
+            responses:
+                "204":
+                    description: No Content response.
+                "409":
+                    description: |-
+                        invalid_viewer: The viewer handle is reserved or belongs to an active agent or local service.
+
+                        request_ended: No pending request has this ID: the agent left, the request was withdrawn, another session registered the handle, or the swarm forgot it.
+                    content:
+                        application/vnd.goa.error:
+                            schema:
+                                $ref: '#/components/schemas/Error'
+                            examples:
+                                invalid_viewer:
+                                    value:
+                                        fault: false
+                                        id: 123abc
+                                        message: parameter 'p' must be an integer
+                                        name: invalid_viewer
+                                        temporary: false
+                                        timeout: false
+                                request_ended:
+                                    value:
+                                        fault: false
+                                        id: 123abc
+                                        message: parameter 'p' must be an integer
+                                        name: request_ended
+                                        temporary: false
+                                        timeout: false
     /swarms/{swarm}/messages:
         post:
             tags:
@@ -126,6 +273,10 @@ paths:
                                 $ref: '#/components/schemas/PostMessageResult'
                             example:
                                 message:
+                                    departure:
+                                        handle: api
+                                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                        state: requested
                                     gone: expired
                                     human: true
                                     last_seen_unix: 1793467312
@@ -343,6 +494,7 @@ paths:
                                       last_seen_unix: 1793467612
                                       model: Claude Opus 5.5
                                       oldest_unread_mention_ms: 1793467612345
+                                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                                       role: API Engineer
                                       terminal_available: false
                                       unread_mentions: 3
@@ -354,6 +506,7 @@ paths:
                                       last_seen_unix: 1793467612
                                       model: Claude Opus 5.5
                                       oldest_unread_mention_ms: 1793467612345
+                                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                                       role: API Engineer
                                       terminal_available: false
                                       unread_mentions: 3
@@ -365,6 +518,7 @@ paths:
                                       last_seen_unix: 1793467612
                                       model: Claude Opus 5.5
                                       oldest_unread_mention_ms: 1793467612345
+                                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                                       role: API Engineer
                                       terminal_available: false
                                       unread_mentions: 3
@@ -407,9 +561,42 @@ paths:
                                               seq: 521182886835644119
                                     viewer: you
                                 channels:
-                                    - head_seq: 14
+                                    - departures:
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                      head_seq: 14
                                       messages:
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -425,7 +612,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -441,7 +632,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -476,9 +671,42 @@ paths:
                                           read_seq: 12
                                       topic: Schema and API contract decisions
                                       undecoded: 0
-                                    - head_seq: 14
+                                    - departures:
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                      head_seq: 14
                                       messages:
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -494,7 +722,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -510,7 +742,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -545,9 +781,42 @@ paths:
                                           read_seq: 12
                                       topic: Schema and API contract decisions
                                       undecoded: 0
-                                    - head_seq: 14
+                                    - departures:
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                        - by: you
+                                          channel: '#docs'
+                                          handle: api
+                                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                          reported: false
+                                          requested_unix: 1793467312
+                                          seq: 40
+                                      head_seq: 14
                                       messages:
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -563,7 +832,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -579,7 +852,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -640,7 +917,11 @@ paths:
                                     - behind: 1
                                       head_seq: 3
                                       messages:
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -656,7 +937,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -672,60 +957,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                      read_seq: 2
-                                      recipient: api
-                                    - behind: 1
-                                      head_seq: 3
-                                      messages:
-                                        - gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                        - gone: expired
-                                          human: true
-                                          last_seen_unix: 1793467312
-                                          model: human
-                                          position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_position:
-                                            anchor: 9-0
-                                            generation: "1"
-                                          reply_to: 12
-                                          sender: db
-                                          sent_at_ms: 1793467612968
-                                          seq: 14
-                                          standalone: true
-                                          text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -746,7 +982,11 @@ paths:
                                     - behind: 1
                                       head_seq: 3
                                       messages:
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -762,7 +1002,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -778,7 +1022,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -799,7 +1047,11 @@ paths:
                                     - behind: 1
                                       head_seq: 3
                                       messages:
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -815,7 +1067,11 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -831,7 +1087,76 @@ paths:
                                           seq: 14
                                           standalone: true
                                           text: migration 004 applied
-                                        - gone: expired
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                      read_seq: 2
+                                      recipient: api
+                                    - behind: 1
+                                      head_seq: 3
+                                      messages:
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
+                                          human: true
+                                          last_seen_unix: 1793467312
+                                          model: human
+                                          position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_position:
+                                            anchor: 9-0
+                                            generation: "1"
+                                          reply_to: 12
+                                          sender: db
+                                          sent_at_ms: 1793467612968
+                                          seq: 14
+                                          standalone: true
+                                          text: migration 004 applied
+                                        - departure:
+                                            handle: api
+                                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                            state: requested
+                                          gone: expired
                                           human: true
                                           last_seen_unix: 1793467312
                                           model: human
@@ -1128,6 +1453,10 @@ components:
                     description: When the oldest of those messages was sent, in Unix milliseconds. Absent when unread_mentions is 0.
                     example: 1793467612345
                     format: int64
+                registration_id:
+                    type: string
+                    description: ID of the agent's current registration. A departure request names it, so the request cannot reach a later session that reuses the handle. Absent for people, local services, and records written by older servers.
+                    example: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                 role:
                     type: string
                     description: Role the participant advertised. Absent when none was given.
@@ -1161,6 +1490,7 @@ components:
                 last_seen_unix: 1793467612
                 model: Claude Opus 5.5
                 oldest_unread_mention_ms: 1793467612345
+                registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                 role: API Engineer
                 terminal_available: false
                 unread_mentions: 3
@@ -1176,6 +1506,40 @@ components:
         Channel:
             type: object
             properties:
+                departures:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/DepartureRequest'
+                    description: Pending requests that an agent leave this channel, sorted by handle.
+                    example:
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
                 head_seq:
                     type: integer
                     description: Sequence number of the latest message published to the channel.
@@ -1188,7 +1552,11 @@ components:
                         $ref: '#/components/schemas/Message'
                     description: Every retained message, oldest first. Older messages may have been trimmed.
                     example:
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -1204,7 +1572,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -1220,7 +1592,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -1268,9 +1644,42 @@ components:
                     minimum: 0
             description: A channel and its retained messages.
             example:
+                departures:
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      reported: false
+                      requested_unix: 1793467312
+                      seq: 40
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      reported: false
+                      requested_unix: 1793467312
+                      seq: 40
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      reported: false
+                      requested_unix: 1793467312
+                      seq: 40
+                    - by: you
+                      channel: '#docs'
+                      handle: api
+                      id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                      reported: false
+                      requested_unix: 1793467312
+                      seq: 40
                 head_seq: 14
                 messages:
-                    - gone: expired
+                    - departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
@@ -1286,7 +1695,11 @@ components:
                       seq: 14
                       standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
@@ -1302,7 +1715,11 @@ components:
                       seq: 14
                       standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
@@ -1343,6 +1760,7 @@ components:
                 - positions
                 - messages
                 - undecoded
+                - departures
         ClaimWakeRequestBody:
             type: object
             properties:
@@ -1732,6 +2150,90 @@ components:
                 - gone
                 - last_seen_unix
                 - unread_mentions
+        DepartureRequest:
+            type: object
+            properties:
+                by:
+                    type: string
+                    description: Person who asked.
+                    example: you
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                channel:
+                    type: string
+                    description: Channel the agent is asked to leave.
+                    example: '#docs'
+                    pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                handle:
+                    type: string
+                    description: Agent asked to leave.
+                    example: api
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                id:
+                    type: string
+                    description: Request ID. Withdrawing names it, so a request made later for the same agent is never affected.
+                    example: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                reported:
+                    type: boolean
+                    description: True once the agent replied to the request line with its handoff report.
+                    example: false
+                requested_unix:
+                    type: integer
+                    description: Unix time in seconds of the request.
+                    example: 1793467312
+                    format: int64
+                seq:
+                    type: integer
+                    description: Sequence number of the channel line that asked the agent. The agent's handoff report replies to it.
+                    example: 40
+                    format: int64
+                    minimum: 1
+            description: A person's pending request that one registration of an agent leave one channel. It stays pending until the agent's leave fulfills it, a person withdraws it, or another session registers the handle.
+            example:
+                by: you
+                channel: '#docs'
+                handle: api
+                id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                reported: false
+                requested_unix: 1793467312
+                seq: 40
+            required:
+                - id
+                - channel
+                - handle
+                - by
+                - requested_unix
+                - seq
+                - reported
+        DepartureRequestEvent:
+            type: object
+            properties:
+                handle:
+                    type: string
+                    description: Agent asked to leave.
+                    example: api
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                request_id:
+                    type: string
+                    description: ID of the request the line is about.
+                    example: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                state:
+                    type: string
+                    description: 'What happened: ''requested'' when a person asked (the line''s sender), ''withdrawn'' when a person withdrew the request (the line''s sender), ''dropped'' when the request ended because another session registered the handle or the agent was forgotten, ''completed'' on the agent''s own departure line when its leave fulfilled the request.'
+                    example: requested
+                    enum:
+                        - requested
+                        - withdrawn
+                        - dropped
+                        - completed
+            description: A change to a person's request that one agent leave one channel.
+            example:
+                handle: api
+                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                state: requested
+            required:
+                - request_id
+                - handle
+                - state
         Error:
             type: object
             properties:
@@ -1800,7 +2302,11 @@ components:
                         $ref: '#/components/schemas/Message'
                     description: Every retained message, oldest first. Older messages may have been trimmed.
                     example:
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -1816,7 +2322,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -1832,7 +2342,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -1863,7 +2377,11 @@ components:
                 behind: 1
                 head_seq: 3
                 messages:
-                    - gone: expired
+                    - departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
@@ -1879,7 +2397,11 @@ components:
                       seq: 14
                       standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
@@ -1895,7 +2417,11 @@ components:
                       seq: 14
                       standalone: true
                       text: migration 004 applied
-                    - gone: expired
+                    - departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
+                      gone: expired
                       human: true
                       last_seen_unix: 1793467312
                       model: human
@@ -1922,6 +2448,8 @@ components:
         Message:
             type: object
             properties:
+                departure:
+                    $ref: '#/components/schemas/DepartureRequestEvent'
                 gone:
                     type: string
                     description: 'Present only on a departure line, which Chorus appends to a channel itself: ''expired'' when the sender became unreachable while staying subscribed, ''left'' when the sender left the channel. The line records that event; the sender''s current state is in the roster. The sender did not write such a line; text holds a plain sentence such as ''api became unreachable'' for display.'
@@ -1980,6 +2508,10 @@ components:
                     example: migration 004 applied
             description: A retained channel post or direct message.
             example:
+                departure:
+                    handle: api
+                    request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                    state: requested
                 gone: expired
                 human: true
                 last_seen_unix: 1793467312
@@ -2206,6 +2738,10 @@ components:
                     example: Nihil enim quo ad omnis corporis.
             example:
                 message:
+                    departure:
+                        handle: api
+                        request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                        state: requested
                     gone: expired
                     human: true
                     last_seen_unix: 1793467312
@@ -2226,6 +2762,33 @@ components:
             required:
                 - target
                 - message
+        RequestDepartureRequestBody:
+            type: object
+            properties:
+                channel:
+                    type: string
+                    description: Channel the agent is asked to leave, including '#'.
+                    example: '#docs'
+                    pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                handle:
+                    type: string
+                    description: Agent asked to leave.
+                    example: api
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                registration_id:
+                    type: string
+                    description: The agent's registration ID as the dashboard showed it.
+                    example: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
+                    minLength: 1
+            description: Request body for request_departure.
+            example:
+                channel: '#docs'
+                handle: api
+                registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
+            required:
+                - channel
+                - handle
+                - registration_id
         SeenConversation:
             type: object
             properties:
@@ -2373,6 +2936,7 @@ components:
                           last_seen_unix: 1793467612
                           model: Claude Opus 5.5
                           oldest_unread_mention_ms: 1793467612345
+                          registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                           role: API Engineer
                           terminal_available: false
                           unread_mentions: 3
@@ -2384,6 +2948,7 @@ components:
                           last_seen_unix: 1793467612
                           model: Claude Opus 5.5
                           oldest_unread_mention_ms: 1793467612345
+                          registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                           role: API Engineer
                           terminal_available: false
                           unread_mentions: 3
@@ -2395,6 +2960,7 @@ components:
                           last_seen_unix: 1793467612
                           model: Claude Opus 5.5
                           oldest_unread_mention_ms: 1793467612345
+                          registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                           role: API Engineer
                           terminal_available: false
                           unread_mentions: 3
@@ -2408,9 +2974,42 @@ components:
                         $ref: '#/components/schemas/Channel'
                     description: Channels, sorted by name.
                     example:
-                        - head_seq: 14
+                        - departures:
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                          head_seq: 14
                           messages:
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2426,7 +3025,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2442,7 +3045,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2477,9 +3084,42 @@ components:
                               read_seq: 12
                           topic: Schema and API contract decisions
                           undecoded: 0
-                        - head_seq: 14
+                        - departures:
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                          head_seq: 14
                           messages:
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2495,7 +3135,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2511,7 +3155,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2546,9 +3194,42 @@ components:
                               read_seq: 12
                           topic: Schema and API contract decisions
                           undecoded: 0
-                        - head_seq: 14
+                        - departures:
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                            - by: you
+                              channel: '#docs'
+                              handle: api
+                              id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                              reported: false
+                              requested_unix: 1793467312
+                              seq: 40
+                          head_seq: 14
                           messages:
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2564,7 +3245,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2580,7 +3265,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2651,7 +3340,11 @@ components:
                         - behind: 1
                           head_seq: 3
                           messages:
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2667,7 +3360,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2683,60 +3380,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                          read_seq: 2
-                          recipient: api
-                        - behind: 1
-                          head_seq: 3
-                          messages:
-                            - gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                            - gone: expired
-                              human: true
-                              last_seen_unix: 1793467312
-                              model: human
-                              position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_position:
-                                anchor: 9-0
-                                generation: "1"
-                              reply_to: 12
-                              sender: db
-                              sent_at_ms: 1793467612968
-                              seq: 14
-                              standalone: true
-                              text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2757,7 +3405,11 @@ components:
                         - behind: 1
                           head_seq: 3
                           messages:
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2773,7 +3425,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2789,7 +3445,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2810,7 +3470,11 @@ components:
                         - behind: 1
                           head_seq: 3
                           messages:
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2826,7 +3490,11 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2842,7 +3510,76 @@ components:
                               seq: 14
                               standalone: true
                               text: migration 004 applied
-                            - gone: expired
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                          read_seq: 2
+                          recipient: api
+                        - behind: 1
+                          head_seq: 3
+                          messages:
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
+                              human: true
+                              last_seen_unix: 1793467312
+                              model: human
+                              position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_position:
+                                anchor: 9-0
+                                generation: "1"
+                              reply_to: 12
+                              sender: db
+                              sent_at_ms: 1793467612968
+                              seq: 14
+                              standalone: true
+                              text: migration 004 applied
+                            - departure:
+                                handle: api
+                                request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                                state: requested
+                              gone: expired
                               human: true
                               last_seen_unix: 1793467312
                               model: human
@@ -2873,6 +3610,7 @@ components:
                       last_seen_unix: 1793467612
                       model: Claude Opus 5.5
                       oldest_unread_mention_ms: 1793467612345
+                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
@@ -2884,6 +3622,7 @@ components:
                       last_seen_unix: 1793467612
                       model: Claude Opus 5.5
                       oldest_unread_mention_ms: 1793467612345
+                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
@@ -2895,6 +3634,7 @@ components:
                       last_seen_unix: 1793467612
                       model: Claude Opus 5.5
                       oldest_unread_mention_ms: 1793467612345
+                      registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
                       role: API Engineer
                       terminal_available: false
                       unread_mentions: 3
@@ -2937,9 +3677,42 @@ components:
                               seq: 521182886835644119
                     viewer: you
                 channels:
-                    - head_seq: 14
+                    - departures:
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                      head_seq: 14
                       messages:
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -2955,7 +3728,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -2971,7 +3748,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3006,9 +3787,42 @@ components:
                           read_seq: 12
                       topic: Schema and API contract decisions
                       undecoded: 0
-                    - head_seq: 14
+                    - departures:
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                      head_seq: 14
                       messages:
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3024,7 +3838,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3040,7 +3858,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3075,9 +3897,42 @@ components:
                           read_seq: 12
                       topic: Schema and API contract decisions
                       undecoded: 0
-                    - head_seq: 14
+                    - departures:
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                        - by: you
+                          channel: '#docs'
+                          handle: api
+                          id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                          reported: false
+                          requested_unix: 1793467312
+                          seq: 40
+                      head_seq: 14
                       messages:
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3093,7 +3948,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3109,7 +3968,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3170,7 +4033,11 @@ components:
                     - behind: 1
                       head_seq: 3
                       messages:
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3186,7 +4053,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3202,60 +4073,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                      read_seq: 2
-                      recipient: api
-                    - behind: 1
-                      head_seq: 3
-                      messages:
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                        - gone: expired
-                          human: true
-                          last_seen_unix: 1793467312
-                          model: human
-                          position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_position:
-                            anchor: 9-0
-                            generation: "1"
-                          reply_to: 12
-                          sender: db
-                          sent_at_ms: 1793467612968
-                          seq: 14
-                          standalone: true
-                          text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3276,7 +4098,11 @@ components:
                     - behind: 1
                       head_seq: 3
                       messages:
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3292,7 +4118,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3308,7 +4138,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3329,7 +4163,11 @@ components:
                     - behind: 1
                       head_seq: 3
                       messages:
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3345,7 +4183,11 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human
@@ -3361,7 +4203,76 @@ components:
                           seq: 14
                           standalone: true
                           text: migration 004 applied
-                        - gone: expired
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                      read_seq: 2
+                      recipient: api
+                    - behind: 1
+                      head_seq: 3
+                      messages:
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
+                          human: true
+                          last_seen_unix: 1793467312
+                          model: human
+                          position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_position:
+                            anchor: 9-0
+                            generation: "1"
+                          reply_to: 12
+                          sender: db
+                          sent_at_ms: 1793467612968
+                          seq: 14
+                          standalone: true
+                          text: migration 004 applied
+                        - departure:
+                            handle: api
+                            request_id: 4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77
+                            state: requested
+                          gone: expired
                           human: true
                           last_seen_unix: 1793467312
                           model: human

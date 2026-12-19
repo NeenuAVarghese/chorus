@@ -15,21 +15,25 @@ import (
 
 // Client is the "view" service client.
 type Client struct {
-	SwarmsEndpoint          goa.Endpoint
-	ViewEndpoint            goa.Endpoint
-	PostMessageEndpoint     goa.Endpoint
-	SeenEndpoint            goa.Endpoint
-	ObserveTerminalEndpoint goa.Endpoint
+	SwarmsEndpoint            goa.Endpoint
+	ViewEndpoint              goa.Endpoint
+	PostMessageEndpoint       goa.Endpoint
+	RequestDepartureEndpoint  goa.Endpoint
+	WithdrawDepartureEndpoint goa.Endpoint
+	SeenEndpoint              goa.Endpoint
+	ObserveTerminalEndpoint   goa.Endpoint
 }
 
 // NewClient initializes a "view" service client given the endpoints.
-func NewClient(swarms, view, postMessage, seen, observeTerminal goa.Endpoint) *Client {
+func NewClient(swarms, view, postMessage, requestDeparture, withdrawDeparture, seen, observeTerminal goa.Endpoint) *Client {
 	return &Client{
-		SwarmsEndpoint:          swarms,
-		ViewEndpoint:            view,
-		PostMessageEndpoint:     postMessage,
-		SeenEndpoint:            seen,
-		ObserveTerminalEndpoint: observeTerminal,
+		SwarmsEndpoint:            swarms,
+		ViewEndpoint:              view,
+		PostMessageEndpoint:       postMessage,
+		RequestDepartureEndpoint:  requestDeparture,
+		WithdrawDepartureEndpoint: withdrawDeparture,
+		SeenEndpoint:              seen,
+		ObserveTerminalEndpoint:   observeTerminal,
 	}
 }
 
@@ -69,6 +73,32 @@ func (c *Client) PostMessage(ctx context.Context, p *PostMessagePayload) (res *P
 		return
 	}
 	return ires.(*PostMessageResult), nil
+}
+
+// RequestDeparture calls the "request_departure" endpoint of the "view"
+// service.
+// RequestDeparture may return the following errors:
+//   - "invalid_viewer" (type *goa.ServiceError): The viewer handle is reserved or belongs to an active agent or local service.
+//   - "agent_unavailable" (type *goa.ServiceError): The handle is not a present agent subscribed to the channel, or its registration is no longer the one named.
+//   - error: internal error
+func (c *Client) RequestDeparture(ctx context.Context, p *RequestDeparturePayload) (res *DepartureRequest, err error) {
+	var ires any
+	ires, err = c.RequestDepartureEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*DepartureRequest), nil
+}
+
+// WithdrawDeparture calls the "withdraw_departure" endpoint of the "view"
+// service.
+// WithdrawDeparture may return the following errors:
+//   - "invalid_viewer" (type *goa.ServiceError): The viewer handle is reserved or belongs to an active agent or local service.
+//   - "request_ended" (type *goa.ServiceError): No pending request has this ID: the agent left, the request was withdrawn, another session registered the handle, or the swarm forgot it.
+//   - error: internal error
+func (c *Client) WithdrawDeparture(ctx context.Context, p *WithdrawDeparturePayload) (err error) {
+	_, err = c.WithdrawDepartureEndpoint(ctx, p)
+	return
 }
 
 // Seen calls the "seen" endpoint of the "view" service.

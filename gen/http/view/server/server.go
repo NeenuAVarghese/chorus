@@ -18,12 +18,14 @@ import (
 
 // Server lists the view service endpoint HTTP handlers.
 type Server struct {
-	Mounts          []*MountPoint
-	Swarms          http.Handler
-	View            http.Handler
-	PostMessage     http.Handler
-	Seen            http.Handler
-	ObserveTerminal http.Handler
+	Mounts            []*MountPoint
+	Swarms            http.Handler
+	View              http.Handler
+	PostMessage       http.Handler
+	RequestDeparture  http.Handler
+	WithdrawDeparture http.Handler
+	Seen              http.Handler
+	ObserveTerminal   http.Handler
 }
 
 // MountPoint holds information about the mounted endpoints.
@@ -61,14 +63,18 @@ func New(
 			{"Swarms", "GET", "/swarms"},
 			{"View", "GET", "/swarms/{swarm}/view"},
 			{"PostMessage", "POST", "/swarms/{swarm}/messages"},
+			{"RequestDeparture", "POST", "/swarms/{swarm}/departures"},
+			{"WithdrawDeparture", "DELETE", "/swarms/{swarm}/departures/{id}"},
 			{"Seen", "POST", "/swarms/{swarm}/seen"},
 			{"ObserveTerminal", "GET", "/swarms/{swarm}/agents/{handle}/terminal"},
 		},
-		Swarms:          NewSwarmsHandler(e.Swarms, mux, decoder, encoder, errhandler, formatter),
-		View:            NewViewHandler(e.View, mux, decoder, encoder, errhandler, formatter),
-		PostMessage:     NewPostMessageHandler(e.PostMessage, mux, decoder, encoder, errhandler, formatter),
-		Seen:            NewSeenHandler(e.Seen, mux, decoder, encoder, errhandler, formatter),
-		ObserveTerminal: NewObserveTerminalHandler(e.ObserveTerminal, mux, decoder, encoder, errhandler, formatter, upgrader, configurer.ObserveTerminalFn),
+		Swarms:            NewSwarmsHandler(e.Swarms, mux, decoder, encoder, errhandler, formatter),
+		View:              NewViewHandler(e.View, mux, decoder, encoder, errhandler, formatter),
+		PostMessage:       NewPostMessageHandler(e.PostMessage, mux, decoder, encoder, errhandler, formatter),
+		RequestDeparture:  NewRequestDepartureHandler(e.RequestDeparture, mux, decoder, encoder, errhandler, formatter),
+		WithdrawDeparture: NewWithdrawDepartureHandler(e.WithdrawDeparture, mux, decoder, encoder, errhandler, formatter),
+		Seen:              NewSeenHandler(e.Seen, mux, decoder, encoder, errhandler, formatter),
+		ObserveTerminal:   NewObserveTerminalHandler(e.ObserveTerminal, mux, decoder, encoder, errhandler, formatter, upgrader, configurer.ObserveTerminalFn),
 	}
 }
 
@@ -80,6 +86,8 @@ func (s *Server) Use(m func(http.Handler) http.Handler) {
 	s.Swarms = m(s.Swarms)
 	s.View = m(s.View)
 	s.PostMessage = m(s.PostMessage)
+	s.RequestDeparture = m(s.RequestDeparture)
+	s.WithdrawDeparture = m(s.WithdrawDeparture)
 	s.Seen = m(s.Seen)
 	s.ObserveTerminal = m(s.ObserveTerminal)
 }
@@ -92,6 +100,8 @@ func Mount(mux goahttp.Muxer, h *Server) {
 	MountSwarmsHandler(mux, h.Swarms)
 	MountViewHandler(mux, h.View)
 	MountPostMessageHandler(mux, h.PostMessage)
+	MountRequestDepartureHandler(mux, h.RequestDeparture)
+	MountWithdrawDepartureHandler(mux, h.WithdrawDeparture)
 	MountSeenHandler(mux, h.Seen)
 	MountObserveTerminalHandler(mux, h.ObserveTerminal)
 }
@@ -230,6 +240,112 @@ func NewPostMessageHandler(
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
 		ctx = context.WithValue(ctx, goa.MethodKey, "post_message")
+		ctx = context.WithValue(ctx, goa.ServiceKey, "view")
+		payload, err := decodeRequest(r)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		res, err := endpoint(ctx, payload)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		if err := encodeResponse(ctx, w, res); err != nil {
+			if errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+		}
+	})
+}
+
+// MountRequestDepartureHandler configures the mux to serve the "view" service
+// "request_departure" endpoint.
+func MountRequestDepartureHandler(mux goahttp.Muxer, h http.Handler) {
+	f, ok := h.(http.HandlerFunc)
+	if !ok {
+		f = func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}
+	}
+	mux.Handle("POST", "/swarms/{swarm}/departures", f)
+}
+
+// NewRequestDepartureHandler creates a HTTP handler which loads the HTTP
+// request and calls the "view" service "request_departure" endpoint.
+func NewRequestDepartureHandler(
+	endpoint goa.Endpoint,
+	mux goahttp.Muxer,
+	decoder func(*http.Request) goahttp.Decoder,
+	encoder func(context.Context, http.ResponseWriter) goahttp.Encoder,
+	errhandler func(context.Context, http.ResponseWriter, error),
+	formatter func(ctx context.Context, err error) goahttp.Statuser,
+) http.Handler {
+	var (
+		decodeRequest  = DecodeRequestDepartureRequest(mux, decoder)
+		encodeResponse = EncodeRequestDepartureResponse(encoder)
+		encodeError    = EncodeRequestDepartureError(encoder, formatter)
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
+		ctx = context.WithValue(ctx, goa.MethodKey, "request_departure")
+		ctx = context.WithValue(ctx, goa.ServiceKey, "view")
+		payload, err := decodeRequest(r)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		res, err := endpoint(ctx, payload)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		if err := encodeResponse(ctx, w, res); err != nil {
+			if errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+		}
+	})
+}
+
+// MountWithdrawDepartureHandler configures the mux to serve the "view" service
+// "withdraw_departure" endpoint.
+func MountWithdrawDepartureHandler(mux goahttp.Muxer, h http.Handler) {
+	f, ok := h.(http.HandlerFunc)
+	if !ok {
+		f = func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}
+	}
+	mux.Handle("DELETE", "/swarms/{swarm}/departures/{id}", f)
+}
+
+// NewWithdrawDepartureHandler creates a HTTP handler which loads the HTTP
+// request and calls the "view" service "withdraw_departure" endpoint.
+func NewWithdrawDepartureHandler(
+	endpoint goa.Endpoint,
+	mux goahttp.Muxer,
+	decoder func(*http.Request) goahttp.Decoder,
+	encoder func(context.Context, http.ResponseWriter) goahttp.Encoder,
+	errhandler func(context.Context, http.ResponseWriter, error),
+	formatter func(ctx context.Context, err error) goahttp.Statuser,
+) http.Handler {
+	var (
+		decodeRequest  = DecodeWithdrawDepartureRequest(mux, decoder)
+		encodeResponse = EncodeWithdrawDepartureResponse(encoder)
+		encodeError    = EncodeWithdrawDepartureError(encoder, formatter)
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
+		ctx = context.WithValue(ctx, goa.MethodKey, "withdraw_departure")
 		ctx = context.WithValue(ctx, goa.ServiceKey, "view")
 		payload, err := decodeRequest(r)
 		if err != nil {

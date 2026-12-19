@@ -1293,7 +1293,7 @@ func (s *swarmHandle) announceDeparture(ctx context.Context, handle, channel, go
 			return nil
 		}
 	}
-	return s.appendDeparture(ctx, handle, channel, gone, lastSeen)
+	return s.appendDeparture(ctx, handle, channel, gone, lastSeen, "")
 }
 
 // appendDeparture tells channel that handle is gone: it appends one departure
@@ -1318,7 +1318,9 @@ func (s *swarmHandle) announceDeparture(ctx context.Context, handle, channel, go
 //
 // The caller holds handle's registration lease and channel's lease, and has
 // synced the swarm state.
-func (s *swarmHandle) appendDeparture(ctx context.Context, handle, channel, gone string, lastSeen int64) error {
+func (s *swarmHandle) appendDeparture(
+	ctx context.Context, handle, channel, gone string, lastSeen int64, requestID string,
+) error {
 	if _, exists := s.state.Get(channelMapKey(channel)); !exists {
 		return nil
 	}
@@ -1366,6 +1368,8 @@ func (s *swarmHandle) appendDeparture(ctx context.Context, handle, channel, gone
 				}
 			}
 			continue
+		case msg.writtenByChorus():
+			continue
 		case msg.Sender == handle:
 			since = true
 		case addressed(extractMentionedHandles(msg.Text), msg.ReplyToSender, handle):
@@ -1397,6 +1401,9 @@ func (s *swarmHandle) appendDeparture(ctx context.Context, handle, channel, gone
 		Text:         formatDepartureText(handle, gone, channel),
 		Gone:         gone,
 		LastSeenUnix: lastSeen,
+	}
+	if requestID != "" {
+		event.Departure = &departureLine{RequestID: requestID, Handle: handle, State: departureCompleted}
 	}
 	if _, _, err := s.storeMessage(ctx, channel, &event); err != nil {
 		return err
@@ -1457,6 +1464,9 @@ func (s *swarmHandle) dropRegistration(ctx context.Context, handle, raw string) 
 			return nil
 		}
 		raw = encoded
+	}
+	if err := s.endDepartures(ctx, handle, handle+" was forgotten"); err != nil {
+		return err
 	}
 	channels, _ := s.state.GetValues(subMapKey(handle))
 	for _, channel := range slices.Sorted(slices.Values(channels)) {
@@ -1608,7 +1618,11 @@ func (s *swarmHandle) leaveChannel(
 	raw, leaving := s.state.Get(leavingMapKey(agent, channel))
 	rec := parseLeaveRecord(raw)
 	if subs, _ := s.state.GetValues(subMapKey(agent)); slices.Contains(subs, channel) {
-		rec, leaving = leaveRecord{LeftUnix: now.Unix()}, true
+		requestID, err := s.checkRequestedLeave(ctx, agent, channel)
+		if err != nil {
+			return nil, err
+		}
+		rec, leaving = leaveRecord{LeftUnix: now.Unix(), RequestID: requestID}, true
 		if err := s.setLeaveRecord(ctx, agent, channel, rec); err != nil {
 			return nil, err
 		}
@@ -1740,7 +1754,25 @@ func (s *swarmHandle) finishLeave(
 		if !pending {
 			return nil
 		}
-		return s.appendDeparture(ctx, agent, channel, goneLeft, rec.LeftUnix)
+		if err := s.appendDeparture(ctx, agent, channel, goneLeft, rec.LeftUnix, rec.RequestID); err != nil {
+			return err
+		}
+		return s.endCompletedDeparture(ctx, agent, channel, rec.RequestID)
+	}
+	if rec.RequestID != "" {
+		// A person asked for this departure, so it removes nobody's history:
+		// the channel keeps its messages and loses only its pin, which can
+		// then no longer direct a member who joins later.
+		if !pending {
+			return nil
+		}
+		if _, err := s.state.Delete(ctx, pinMapKey(channel)); err != nil {
+			return fmt.Errorf("retire the pin of %s: %w", channel, err)
+		}
+		if err := s.appendDeparture(ctx, agent, channel, goneLeft, rec.LeftUnix, rec.RequestID); err != nil {
+			return err
+		}
+		return s.endCompletedDeparture(ctx, agent, channel, rec.RequestID)
 	}
 	if err := s.purgeChannel(ctx, channel, snap); err != nil {
 		return err
@@ -1854,7 +1886,7 @@ func (s *swarmHandle) purgeChannel(ctx context.Context, channel string, snap map
 		case strings.HasSuffix(k, channelSuffix) &&
 			(strings.HasPrefix(k, prefixMention) || strings.HasPrefix(k, prefixCursor) ||
 				strings.HasPrefix(k, prefixAnnounced) ||
-				strings.HasPrefix(k, prefixDashboardSeen)):
+				strings.HasPrefix(k, prefixDashboardSeen) || strings.HasPrefix(k, prefixDeparture)):
 			keys = append(keys, k)
 		case strings.HasSuffix(k, channelSuffix) && strings.HasPrefix(k, prefixLeaving):
 			rec := parseLeaveRecord(snap[k])
@@ -1930,6 +1962,7 @@ func (s *swarmHandle) publish(
 	var readErr error
 	var unread []string
 	var sent *publishedMessage
+	var reportNote string
 	if err := guard(ctx, nil, func(ctx context.Context) error {
 		if strings.HasPrefix(target, "#") {
 			if err := s.requireChannelMember(ctx, sender, target); err != nil {
@@ -1951,6 +1984,13 @@ func (s *swarmHandle) publish(
 		sent, appendErr = s.appendUnderSemaphore(ctx, target, event, nil, pin, "agent", advanceOwnSend)
 		if appendErr != nil {
 			return appendErr
+		}
+		// The message is published, so a failure to record it as a handoff
+		// report changes only that note; the agent can reply again.
+		var reportErr error
+		if reportNote, reportErr = s.recordDepartureReport(ctx, sender, target, sent); reportErr != nil {
+			recordDepartureError(ctx, reportErr)
+			reportNote = fmt.Sprintf("! %s#%d: your handoff report could not be recorded. Reply again.", target, replyTo)
 		}
 		if readErr == nil && len(pending.cursors) > 0 {
 			// When the selected batch reached the message just before this
@@ -1988,6 +2028,9 @@ func (s *swarmHandle) publish(
 	absent, err := s.absentLines(ctx, s.clock(), sender, target, sent.addressed)
 	if err != nil {
 		absent = append(absent, watchStatusUnavailable(ctx, err))
+	}
+	if reportNote != "" {
+		absent = append(absent, reportNote)
 	}
 	if readErr != nil && !errors.Is(readErr, errWatchReplaced) && !errors.Is(readErr, errWatchProgramEnded) {
 		absent = append(absent, readingUnavailableLine(ctx, readErr))
@@ -2755,8 +2798,17 @@ func (s *swarmHandle) collectUnread(
 		if err != nil {
 			return unreadBatch{}, err
 		}
-		targetLines, newSeq, more := formatDeltaLines(ctx, agent, target, curSeq, headSeq, limit, events)
-		batch.lines = append(batch.lines, targetLines...)
+		msgs, newSeq, more := deltaMessages(ctx, agent, target, curSeq, headSeq, 0, limit, events)
+		for _, msg := range msgs {
+			batch.lines = append(batch.lines, formatMessageLine(target, agent, msg))
+			instruction, err := s.departureInstruction(ctx, snap, agent, target, msg)
+			if err != nil {
+				return unreadBatch{}, err
+			}
+			if instruction != "" {
+				batch.lines = append(batch.lines, instruction)
+			}
+		}
 		batch.more = batch.more || more
 		if newSeq > curSeq {
 			batch.cursors = append(batch.cursors, cursorUpdate{

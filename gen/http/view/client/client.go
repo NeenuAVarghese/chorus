@@ -27,6 +27,14 @@ type Client struct {
 	// post_message endpoint.
 	PostMessageDoer goahttp.Doer
 
+	// RequestDeparture Doer is the HTTP client used to make requests to the
+	// request_departure endpoint.
+	RequestDepartureDoer goahttp.Doer
+
+	// WithdrawDeparture Doer is the HTTP client used to make requests to the
+	// withdraw_departure endpoint.
+	WithdrawDepartureDoer goahttp.Doer
+
 	// Seen Doer is the HTTP client used to make requests to the seen endpoint.
 	SeenDoer goahttp.Doer
 
@@ -68,18 +76,20 @@ func NewClient(
 		cfn = &ConnConfigurer{}
 	}
 	return &Client{
-		SwarmsDoer:          doer,
-		ViewDoer:            doer,
-		PostMessageDoer:     doer,
-		SeenDoer:            doer,
-		ObserveTerminalDoer: doer,
-		RestoreResponseBody: restoreBody,
-		scheme:              scheme,
-		host:                host,
-		decoder:             dec,
-		encoder:             enc,
-		dialer:              dialer,
-		configurer:          cfn,
+		SwarmsDoer:            doer,
+		ViewDoer:              doer,
+		PostMessageDoer:       doer,
+		RequestDepartureDoer:  doer,
+		WithdrawDepartureDoer: doer,
+		SeenDoer:              doer,
+		ObserveTerminalDoer:   doer,
+		RestoreResponseBody:   restoreBody,
+		scheme:                scheme,
+		host:                  host,
+		decoder:               dec,
+		encoder:               enc,
+		dialer:                dialer,
+		configurer:            cfn,
 	}
 }
 
@@ -145,6 +155,54 @@ func (c *Client) PostMessage() goa.Endpoint {
 		resp, err := c.PostMessageDoer.Do(req)
 		if err != nil {
 			return nil, goahttp.ErrRequestError("view", "post_message", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// RequestDeparture returns an endpoint that makes HTTP requests to the view
+// service request_departure server.
+func (c *Client) RequestDeparture() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeRequestDepartureRequest(c.encoder)
+		decodeResponse = DecodeRequestDepartureResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildRequestDepartureRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.RequestDepartureDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("view", "request_departure", err)
+		}
+		return decodeResponse(resp)
+	}
+}
+
+// WithdrawDeparture returns an endpoint that makes HTTP requests to the view
+// service withdraw_departure server.
+func (c *Client) WithdrawDeparture() goa.Endpoint {
+	var (
+		encodeRequest  = EncodeWithdrawDepartureRequest(c.encoder)
+		decodeResponse = DecodeWithdrawDepartureResponse(c.decoder, c.RestoreResponseBody)
+	)
+	return func(ctx context.Context, v any) (any, error) {
+		req, err := c.BuildWithdrawDepartureRequest(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		err = encodeRequest(req, v)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.WithdrawDepartureDoer.Do(req)
+		if err != nil {
+			return nil, goahttp.ErrRequestError("view", "withdraw_departure", err)
 		}
 		return decodeResponse(resp)
 	}

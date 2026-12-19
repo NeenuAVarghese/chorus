@@ -97,6 +97,12 @@ func (s *Service) registerParticipant(
 		return nil, err
 	}
 	sw, claim, err := s.claimParticipant(leaseCtx, handle, swarm, model, role)
+	if err == nil {
+		// A request made for an earlier registration of this handle never
+		// reaches the session that registered now. It ends before a join
+		// reads the channel, so the join shows the request with its end.
+		err = sw.endDepartures(leaseCtx, handle, "another session registered "+handle)
+	}
 	if err == nil && enter != nil {
 		err = enter(leaseCtx, sw, claim)
 	}

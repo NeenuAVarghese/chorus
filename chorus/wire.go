@@ -74,6 +74,11 @@ type (
 		// LastSeenUnix is, on a departure line, the Unix time in seconds of
 		// the departed handle's last call. Readers render it as an age.
 		LastSeenUnix int64 `json:"last_seen_unix,omitempty"`
+		// Departure is set only on a line about a person's request that an
+		// agent leave the channel (see departure_request.go): the request,
+		// its withdrawal, its end, or the agent's leave that completed it.
+		// Such a line never answers a question.
+		Departure *departureLine `json:"departure,omitempty"`
 	}
 
 	// messagePosition identifies an entry in the selected stream generation.
@@ -147,6 +152,10 @@ type (
 		// one; the record then only waits for the member's own departure to
 		// be finished.
 		ChannelRemoved bool `json:"channel_removed,omitempty"`
+		// RequestID is the pending departure request this leave completes, if
+		// any. Its departure line names the request, and a channel that the
+		// leave would empty keeps its messages and only loses its pin.
+		RequestID string `json:"request_id,omitempty"`
 	}
 
 	// storedMessage is one retained message of a channel or inbox stream
@@ -414,6 +423,12 @@ func formatMessageLine(target, reader string, msg messageEvent) string {
 			fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, formatDepartureText(msg.Sender, msg.Gone, target))
 			return b.String()
 		}
+		fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, msg.Text)
+		return b.String()
+	}
+	// Chorus writes the line that ends a departure request; its sender only
+	// names the agent the request was for.
+	if msg.Departure != nil && msg.Departure.State == departureDropped {
 		fmt.Fprintf(&b, "%s#%d ! %s", target, msg.Seq, msg.Text)
 		return b.String()
 	}
@@ -1101,7 +1116,7 @@ func channelMessages(
 		if incomplete(msgs[i]) {
 			msgs[i].ReplyToSender = senders[msgs[i].ReplyTo]
 		}
-		if msgs[i].Gone == "" {
+		if !msgs[i].writtenByChorus() {
 			senders[msgs[i].Seq] = msgs[i].Sender
 		}
 	}
@@ -1152,22 +1167,6 @@ func deltaMessages(
 		lastSeq = msg.Seq
 	}
 	return msgs, lastSeq, false
-}
-
-// formatDeltaLines renders the messages deltaMessages selects for agent as
-// delivery lines, with the new read position and whether there are more.
-func formatDeltaLines(
-	ctx context.Context,
-	agent, target string,
-	afterSeq, headSeq, maxMessages int,
-	events []streaming.SnapshotEvent,
-) ([]string, int, bool) {
-	msgs, lastSeq, more := deltaMessages(ctx, agent, target, afterSeq, headSeq, 0, maxMessages, events)
-	lines := make([]string, len(msgs))
-	for i, msg := range msgs {
-		lines[i] = formatMessageLine(target, agent, msg)
-	}
-	return lines, lastSeq, more
 }
 
 // countAddressed returns how many of msgs address handle: every direct
@@ -1245,8 +1244,17 @@ func formatTailLines(
 }
 
 // sentBy reports whether handle wrote the message. Handles are compared
-// without regard to letter case, as they are for mentions. Chorus writes a
-// departure line about its Sender, so nobody sent it.
+// without regard to letter case, as they are for mentions. A line Chorus
+// writes about its Sender was sent by nobody.
 func (m messageEvent) sentBy(handle string) bool {
-	return m.Gone == "" && strings.EqualFold(m.Sender, handle)
+	return !m.writtenByChorus() && strings.EqualFold(m.Sender, handle)
+}
+
+// writtenByChorus reports a line Chorus writes about its Sender rather than a
+// message a participant sent: a departure line, or the line that ends a
+// departure request because the handle got a new registration or was
+// forgotten. Nobody reads such a line as their own, and a reply to it
+// addresses nobody.
+func (m messageEvent) writtenByChorus() bool {
+	return m.Gone != "" || m.Departure != nil && m.Departure.State == departureDropped
 }

@@ -24,6 +24,16 @@ func PostMessageViewPath(swarm string) string {
 	return fmt.Sprintf("/swarms/%v/messages", swarm)
 }
 
+// RequestDepartureViewPath returns the URL path to the view service request_departure HTTP endpoint.
+func RequestDepartureViewPath(swarm string) string {
+	return fmt.Sprintf("/swarms/%v/departures", swarm)
+}
+
+// WithdrawDepartureViewPath returns the URL path to the view service withdraw_departure HTTP endpoint.
+func WithdrawDepartureViewPath(swarm string, id string) string {
+	return fmt.Sprintf("/swarms/%v/departures/%v", swarm, id)
+}
+
 // SeenViewPath returns the URL path to the view service seen HTTP endpoint.
 func SeenViewPath(swarm string) string {
 	return fmt.Sprintf("/swarms/%v/seen", swarm)

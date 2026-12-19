@@ -24,7 +24,7 @@ import (
 //	command (subcommand1|subcommand2|...)
 func UsageCommands() []string {
 	return []string{
-		"view (swarms|view|post-message|seen|observe-terminal)",
+		"view (swarms|view|post-message|request-departure|withdraw-departure|seen|observe-terminal)",
 		"watch (collect|confirm|claim-wake)",
 	}
 }
@@ -81,6 +81,16 @@ func ParseEndpoint(
 		viewPostMessageBodyFlag  = new(cliStringFlag)
 		viewPostMessageSwarmFlag = new(cliStringFlag)
 
+		viewRequestDepartureFlags      = flag.NewFlagSet("request-departure", flag.ExitOnError)
+		viewRequestDepartureBodyFlag   = new(cliStringFlag)
+		viewRequestDepartureSwarmFlag  = new(cliStringFlag)
+		viewRequestDepartureViewerFlag = new(cliStringFlag)
+
+		viewWithdrawDepartureFlags      = flag.NewFlagSet("withdraw-departure", flag.ExitOnError)
+		viewWithdrawDepartureSwarmFlag  = new(cliStringFlag)
+		viewWithdrawDepartureIDFlag     = new(cliStringFlag)
+		viewWithdrawDepartureViewerFlag = new(cliStringFlag)
+
 		viewSeenFlags      = flag.NewFlagSet("seen", flag.ExitOnError)
 		viewSeenBodyFlag   = new(cliStringFlag)
 		viewSeenSwarmFlag  = new(cliStringFlag)
@@ -106,6 +116,12 @@ func ParseEndpoint(
 	viewViewFlags.Var(viewViewViewerFlag, "viewer", "")
 	viewPostMessageFlags.Var(viewPostMessageBodyFlag, "body", "")
 	viewPostMessageFlags.Var(viewPostMessageSwarmFlag, "swarm", "Swarm containing the sender and target.")
+	viewRequestDepartureFlags.Var(viewRequestDepartureBodyFlag, "body", "")
+	viewRequestDepartureFlags.Var(viewRequestDepartureSwarmFlag, "swarm", "Swarm containing the agent and channel.")
+	viewRequestDepartureFlags.Var(viewRequestDepartureViewerFlag, "viewer", "")
+	viewWithdrawDepartureFlags.Var(viewWithdrawDepartureSwarmFlag, "swarm", "Swarm containing the request.")
+	viewWithdrawDepartureFlags.Var(viewWithdrawDepartureIDFlag, "id", "ID of the request to withdraw.")
+	viewWithdrawDepartureFlags.Var(viewWithdrawDepartureViewerFlag, "viewer", "")
 	viewSeenFlags.Var(viewSeenBodyFlag, "body", "")
 	viewSeenFlags.Var(viewSeenSwarmFlag, "swarm", "Swarm containing the conversation.")
 	viewSeenFlags.Var(viewSeenViewerFlag, "viewer", "")
@@ -119,6 +135,8 @@ func ParseEndpoint(
 	viewSwarmsFlags.Usage = viewSwarmsUsage
 	viewViewFlags.Usage = viewViewUsage
 	viewPostMessageFlags.Usage = viewPostMessageUsage
+	viewRequestDepartureFlags.Usage = viewRequestDepartureUsage
+	viewWithdrawDepartureFlags.Usage = viewWithdrawDepartureUsage
 	viewSeenFlags.Usage = viewSeenUsage
 	viewObserveTerminalFlags.Usage = viewObserveTerminalUsage
 
@@ -172,6 +190,12 @@ func ParseEndpoint(
 			case "post-message":
 				epf = viewPostMessageFlags
 
+			case "request-departure":
+				epf = viewRequestDepartureFlags
+
+			case "withdraw-departure":
+				epf = viewWithdrawDepartureFlags
+
 			case "seen":
 				epf = viewSeenFlags
 
@@ -224,6 +248,12 @@ func ParseEndpoint(
 			case "post-message":
 				endpoint = c.PostMessage()
 				data, err = viewc.BuildPostMessagePayload(viewPostMessageBodyFlag.value, viewPostMessageSwarmFlag.value)
+			case "request-departure":
+				endpoint = c.RequestDeparture()
+				data, err = viewc.BuildRequestDeparturePayload(viewRequestDepartureBodyFlag.value, viewRequestDepartureSwarmFlag.value, viewRequestDepartureViewerFlag.value)
+			case "withdraw-departure":
+				endpoint = c.WithdrawDeparture()
+				data, err = viewc.BuildWithdrawDeparturePayload(viewWithdrawDepartureSwarmFlag.value, viewWithdrawDepartureIDFlag.value, viewWithdrawDepartureViewerFlag.value)
 			case "seen":
 				endpoint = c.Seen()
 				data, err = viewc.BuildSeenPayload(viewSeenBodyFlag.value, viewSeenSwarmFlag.value, viewSeenViewerFlag.value)
@@ -261,6 +291,8 @@ func viewUsage() {
 	fmt.Fprintln(os.Stderr, `    swarms: List swarms with at least one participant who is active within the online window or watching, sorted by name.`)
 	fmt.Fprintln(os.Stderr, `    view: Return one swarm's agents, channels, inboxes, and retained messages. A local viewer can request their own unseen addressed message counts. The view omits those counts if the handle is reserved or belongs to an active agent or local service. With If-None-Match and wait, block until the snapshot differs or the wait ends.`)
 	fmt.Fprintln(os.Stderr, `    post-message: Publish as a person or local service and return the saved message. Posting to a channel creates it if needed and subscribes the sender.`)
+	fmt.Fprintln(os.Stderr, `    request-departure: Ask one agent to finish its work in one channel and leave it, as the named person. The person is registered and subscribed to the channel as when they post. Chorus saves the request for the agent's current registration and appends a line to the channel that asks the agent, waking it. The agent's leave of that channel then needs its handoff report and, if it leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same registration returns the pending request.`)
+	fmt.Fprintln(os.Stderr, `    withdraw-departure: Withdraw one pending departure request by its ID, as the named person. Chorus deletes the request and appends a line to the channel saying it was withdrawn, so the agent stops. A request that already ended is left as it is.`)
 	fmt.Fprintln(os.Stderr, `    seen: Acknowledge only the exact messages the local dashboard displayed for the named person. Repeated, trimmed or replaced entries succeed without changing other messages.`)
 	fmt.Fprintln(os.Stderr, `    observe-terminal: Open a read-only view of a participant's local Herdr terminal. The browser acknowledges displayed bytes and receives terminal output until it closes the pane or the terminal's binding changes.`)
 	fmt.Fprintln(os.Stderr)
@@ -325,6 +357,50 @@ func viewPostMessageUsage() {
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
 	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view post-message --body '{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_position\": {\n         \"anchor\": \"9-0\",\n         \"generation\": \"1\"\n      },\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }' --swarm \"v\"")
+}
+
+func viewRequestDepartureUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view request-departure", os.Args[0])
+	fmt.Fprint(os.Stderr, " -body JSON")
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -viewer STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `Ask one agent to finish its work in one channel and leave it, as the named person. The person is registered and subscribed to the channel as when they post. Chorus saves the request for the agent's current registration and appends a line to the channel that asks the agent, waking it. The agent's leave of that channel then needs its handoff report and, if it leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same registration returns the pending request.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -body JSON: `)
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the agent and channel.`)
+	fmt.Fprintln(os.Stderr, `    -viewer STRING: `)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view request-departure --body '{\n      \"channel\": \"#docs\",\n      \"handle\": \"api\",\n      \"registration_id\": \"8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01\"\n   }' --swarm \"q\" --viewer \"you\"")
+}
+
+func viewWithdrawDepartureUsage() {
+	// Header with flags
+	fmt.Fprintf(os.Stderr, "%s [flags] view withdraw-departure", os.Args[0])
+	fmt.Fprint(os.Stderr, " -swarm STRING")
+	fmt.Fprint(os.Stderr, " -id STRING")
+	fmt.Fprint(os.Stderr, " -viewer STRING")
+	fmt.Fprintln(os.Stderr)
+
+	// Description
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, `Withdraw one pending departure request by its ID, as the named person. Chorus deletes the request and appends a line to the channel saying it was withdrawn, so the agent stops. A request that already ended is left as it is.`)
+
+	// Flags list
+	fmt.Fprintln(os.Stderr, `    -swarm STRING: Swarm containing the request.`)
+	fmt.Fprintln(os.Stderr, `    -id STRING: ID of the request to withdraw.`)
+	fmt.Fprintln(os.Stderr, `    -viewer STRING: `)
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Example:")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view withdraw-departure --swarm \"Pk\" --id \"4b8f0c2e-6d1a-4f43-9a51-0d7e9b1c2a77\" --viewer \"you\"")
 }
 
 func viewSeenUsage() {
