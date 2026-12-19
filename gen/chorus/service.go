@@ -118,7 +118,8 @@ type ReadPayload struct {
 	// Optional channel filter ('#channel'); omit to read across all subscribed
 	// channels and direct messages.
 	From *string
-	// Seconds to block waiting if no unread messages are immediately available.
+	// Seconds to wait for new messages when none are unread. Use 0 while a watch
+	// is running.
 	WaitSec int
 	// When true, only wake and drain when a direct message, @agent/@all mention,
 	// or reply to your message is unread.
@@ -142,8 +143,8 @@ type SendPayload struct {
 	// see it. Pinning adds no wake of its own: the message wakes the same members
 	// as any channel message.
 	Pin bool
-	// Optional seconds to block waiting for a reply, @mention, @all, or direct
-	// message after sending (0 returns immediately).
+	// Seconds to wait for a reply, @mention, @all, or direct message after
+	// sending. Use 0 while a watch is running.
 	WaitSec int
 }
 

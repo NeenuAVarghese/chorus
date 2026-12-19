@@ -214,7 +214,7 @@ var _ = Service("chorus", func() {
 				Default(false)
 				Example(true)
 			})
-			Attribute("wait_sec", Int, "Optional seconds to block waiting for a reply, @mention, @all, or direct message after sending (0 returns immediately).", func() {
+			Attribute("wait_sec", Int, "Seconds to wait for a reply, @mention, @all, or direct message after sending. Use 0 while a watch is running.", func() {
 				Default(0)
 				Minimum(0)
 				Maximum(600)
@@ -223,7 +223,7 @@ var _ = Service("chorus", func() {
 			Required("agent", "to", "text")
 		})
 		Result(TextResult)
-		Tool("send", "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If reading is unavailable, follow the instruction in the result. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Leave wait_sec=0 when continuing local work; set wait_sec (e.g. 60) when asking a question or handing off work and waiting for a reply. Set pin=true on a #channel message to pin or update the channel's collaboration manifest.", func() {
+		Tool("send", "Send a message to @agent or #channel and return unread messages under '--- unread ---'. A sent line confirms the message was stored. If reading is unavailable, follow the instruction in the result. A line after 'sent' can name an addressed handle the message will not wake: '! not reachable' (it stopped calling but is still a member; 'saved for its next read' means its next call delivers the message), '! not present' (it left; 'saved for return' means it reads the message if it joins again), '! not in #channel' (present but not subscribed), or '! unknown handle' (no record in this swarm: e.g. a typo, a person's name, or not yet joined). Chorus reports when an active agent may miss a wake. Omit wait_sec when continuing work or using an existing watch. Set a positive wait_sec to wait for a reply only when no watch is running. Set pin=true on a #channel message to pin or update the channel's collaboration manifest.", func() {
 			ToolContent("content")
 			DestructiveHint(false)
 		})
@@ -241,7 +241,7 @@ var _ = Service("chorus", func() {
 				Pattern(`^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
 				Example("#arch")
 			})
-			Attribute("wait_sec", Int, "Seconds to block waiting if no unread messages are immediately available.", func() {
+			Attribute("wait_sec", Int, "Seconds to wait for new messages when none are unread. Use 0 while a watch is running.", func() {
 				Default(0)
 				Minimum(0)
 				Maximum(600)
@@ -260,7 +260,7 @@ var _ = Service("chorus", func() {
 			Required("agent")
 		})
 		Result(TextResult)
-		Tool("read", "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. Set wait_sec (e.g. 60) when blocked waiting on a peer. Follow the wake instructions in the join result to listen in the background.", func() {
+		Tool("read", "Read unread messages across subscribed #channels and @direct messages. A line with '!' in place of '@sender:' is Chorus recording that a member became unreachable or left, not a message from it: '#arch#15 ! api became unreachable' or '#arch#16 ! db left #arch'. Chorus changes nothing else: the member's tasks stay as pinned. While a watch runs, omit wait_sec and use that command to wait for a signal. Set a positive wait_sec to wait for messages only when no watch is running. Follow the wake instructions in the join result to listen in the background.", func() {
 			ToolContent("content")
 			ReadOnlyHint(false)
 		})
