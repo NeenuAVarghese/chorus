@@ -89,6 +89,12 @@ const (
 	departureWithdrawn = "withdrawn"
 	departureDropped   = "dropped"
 	departureCompleted = "completed"
+
+	// What a pending request waits for before the agent's leave completes it
+	// (see departureStep).
+	waitingForReport  = "report"
+	waitingForNewLead = "new_lead"
+	waitingForLeave   = "leave"
 )
 
 var (
@@ -162,11 +168,7 @@ func (v *viewService) requestDeparture(
 	if sw, err = v.svc.registerParticipant(ctx, p.Viewer, p.Swarm, humanModel, nil, nil); err != nil {
 		return nil, err
 	}
-	rec, err := sw.requestDeparture(ctx, p.Viewer, p.Channel, p.Handle, p.RegistrationID)
-	if err != nil {
-		return nil, err
-	}
-	return viewDepartureRequest(p.Handle, p.Channel, rec), nil
+	return sw.requestDeparture(ctx, p.Viewer, p.Channel, p.Handle, p.RegistrationID)
 }
 
 // withdrawDeparture registers the viewer as a person and, under the agent's
@@ -198,42 +200,48 @@ func (v *viewService) withdrawDeparture(ctx context.Context, swarm, viewer, id s
 }
 
 // requestDeparture saves and announces by's request that the registration
-// registrationID of handle leave channel. The caller registered by. Asking
-// again for the same registration returns the pending request, finishing the
-// publication of its line if an earlier attempt stopped before that.
+// registrationID of handle leave channel, and returns it for the dashboard.
+// The caller registered by. Asking again for the same registration returns
+// the pending request, finishing the publication of its line if an earlier
+// attempt stopped before that. Everything the result reports comes from the
+// channel's members read before the line is published, so once the agent is
+// asked, nothing left can fail the request.
 func (s *swarmHandle) requestDeparture(
 	ctx context.Context, by, channel, handle, registrationID string,
-) (departureRecord, error) {
+) (*genview.DepartureRequest, error) {
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
-		return departureRecord{}, err
+		return nil, err
 	}
 	defer release()
 	if err := s.state.Sync(ctx); err != nil {
-		return departureRecord{}, fmt.Errorf("sync swarm before a departure request: %w", err)
+		return nil, fmt.Errorf("sync swarm before a departure request: %w", err)
 	}
 	snap := s.state.Map()
 	if !s.askable(snap, handle, channel, registrationID) {
-		return departureRecord{}, errDepartureAgentUnavailable
+		return nil, errDepartureAgentUnavailable
+	}
+	members, err := s.channelMembers(ctx, snap, channel)
+	if err != nil {
+		return nil, err
 	}
 	key := departureMapKey(handle, channel)
 	if rec, ok := parseDepartureRecord(snap[key]); ok && rec.RegistrationID == registrationID {
-		return rec, s.republishDepartureRequest(ctx, handle, channel, rec)
+		if err := s.republishDepartureRequest(ctx, handle, channel, rec); err != nil {
+			return nil, err
+		}
+		return viewDepartureRequest(snap, handle, channel, rec, members), nil
 	}
 	// A request saved for an earlier registration remains when ending it
 	// failed as the new session registered. End it first, so its channel
 	// says so before the new request replaces it.
 	if err := s.endDepartures(ctx, handle, "another session registered "+handle); err != nil {
-		return departureRecord{}, err
+		return nil, err
 	}
 	// The agent is subscribed and its lease is held, so the channel exists
 	// and cannot be removed while the person subscribes to it.
 	if err := s.subscribePoster(ctx, by, channel); err != nil {
-		return departureRecord{}, err
-	}
-	members, err := s.channelMembers(ctx, snap, channel)
-	if err != nil {
-		return departureRecord{}, err
+		return nil, err
 	}
 	rec := departureRecord{
 		ID:             uuid.NewString(),
@@ -242,7 +250,10 @@ func (s *swarmHandle) requestDeparture(
 		RequestedUnix:  s.clock().Unix(),
 		WasLead:        identifiedLead(snap, channel, members) == handle,
 	}
-	return s.announceDepartureRequest(ctx, key, handle, channel, rec)
+	if rec, err = s.announceDepartureRequest(ctx, key, handle, channel, rec); err != nil {
+		return nil, err
+	}
+	return viewDepartureRequest(snap, handle, channel, rec, members), nil
 }
 
 // announceDepartureRequest stores the line that asks handle to leave channel,
@@ -397,14 +408,11 @@ func (s *swarmHandle) checkRequestedLeave(ctx context.Context, agent, channel st
 	if err != nil {
 		return "", err
 	}
-	if !slices.ContainsFunc(members.agents, func(h string) bool { return h != agent }) {
-		return rec.ID, nil
-	}
-	lead := identifiedLead(snap, channel, members)
-	if rec.ReportSeq == 0 {
+	switch departureStep(snap, channel, agent, rec, members) {
+	case waitingForReport:
+		lead := identifiedLead(snap, channel, members)
 		return "", fmt.Errorf("%w: first %s", errDepartureNotReady, reportStep(channel, rec.Seq, agent, lead))
-	}
-	if needsSuccessor(snap, channel, agent, rec, members) {
+	case waitingForNewLead:
 		return "", fmt.Errorf("%w: you lead %s, so first %s", errDepartureNotReady, channel, successorStep())
 	}
 	return rec.ID, nil
@@ -557,17 +565,7 @@ func (s *swarmHandle) channelMembers(
 	if err != nil {
 		return channelMembers{}, err
 	}
-	var members channelMembers
-	for handle, subs := range s.channelSubscriptions(snap, s.clock(), bindings) {
-		if !slices.Contains(subs, channel) {
-			continue
-		}
-		members.all = append(members.all, handle)
-		if participantKind(snap[modelMapKey(handle)]) == "agent" {
-			members.agents = append(members.agents, handle)
-		}
-	}
-	return members, nil
+	return membersOf(snap, s.channelSubscriptions(snap, s.clock(), bindings), channel), nil
 }
 
 // departureKeyByID returns the key of the pending request with id.
@@ -666,8 +664,11 @@ func successorStep() string {
 	return "ask a teammate to take over as lead and wait until it re-pins the board starting with `Lead: @<its handle>`"
 }
 
-// viewDepartureRequest projects a pending request for the dashboard.
-func viewDepartureRequest(handle, channel string, rec departureRecord) *genview.DepartureRequest {
+// viewDepartureRequest projects handle's pending request rec in channel for
+// the dashboard, with what it waits for among members.
+func viewDepartureRequest(
+	snap map[string]string, handle, channel string, rec departureRecord, members channelMembers,
+) *genview.DepartureRequest {
 	return &genview.DepartureRequest{
 		ID:            rec.ID,
 		Channel:       channel,
@@ -675,29 +676,81 @@ func viewDepartureRequest(handle, channel string, rec departureRecord) *genview.
 		By:            rec.By,
 		RequestedUnix: rec.RequestedUnix,
 		Seq:           rec.Seq,
-		Reported:      rec.ReportSeq > 0,
+		WaitingFor:    departureStep(snap, channel, handle, rec, members),
 	}
 }
 
 // channelDepartures lists channel's pending requests for the dashboard,
-// sorted by handle.
-func channelDepartures(snap map[string]string, channel string) []*genview.DepartureRequest {
-	suffix := ":" + channel
+// sorted by handle, from the handles with a stored request in it, each with
+// what it waits for among members.
+func channelDepartures(
+	snap map[string]string, channel string, requested []string, members channelMembers,
+) []*genview.DepartureRequest {
 	res := []*genview.DepartureRequest{}
-	for key := range snap {
-		if !strings.HasPrefix(key, prefixDeparture) || !strings.HasSuffix(key, suffix) {
-			continue
-		}
-		handle, ch, ok := parseDepartureMapKey(key)
-		if !ok || ch != channel {
-			continue
-		}
+	for _, handle := range requested {
 		if rec, pending := pendingDeparture(snap, handle, channel); pending {
-			res = append(res, viewDepartureRequest(handle, channel, rec))
+			res = append(res, viewDepartureRequest(snap, handle, channel, rec, members))
 		}
 	}
 	slices.SortFunc(res, func(a, b *genview.DepartureRequest) int { return strings.Compare(a.Handle, b.Handle) })
 	return res
+}
+
+// membersOf lists channel's registered subscribers, and the agents among them,
+// from subsByAgent, the subscriptions channelSubscriptions counts.
+func membersOf(snap map[string]string, subsByAgent map[string][]string, channel string) channelMembers {
+	var members channelMembers
+	for handle, subs := range subsByAgent {
+		if slices.Contains(subs, channel) {
+			members.add(snap, handle)
+		}
+	}
+	return members
+}
+
+// add counts handle, a registered subscriber, among m, and among its agents
+// unless it declared the model of a person or a local service.
+func (m *channelMembers) add(snap map[string]string, handle string) {
+	m.all = append(m.all, handle)
+	if participantKind(snap[modelMapKey(handle)]) == "agent" {
+		m.agents = append(m.agents, handle)
+	}
+}
+
+// hasOtherAgent reports whether an agent other than agent is among m.
+func (m channelMembers) hasOtherAgent(agent string) bool {
+	return slices.ContainsFunc(m.agents, func(h string) bool { return h != agent })
+}
+
+// leadWithTeam returns the agent channel's pin identifies as its lead when
+// another agent is among members, or "" otherwise: the agent that, asked to
+// leave, waits for a teammate to re-pin the board (see departureStep).
+func leadWithTeam(snap map[string]string, channel string, members channelMembers) string {
+	if lead := identifiedLead(snap, channel, members); lead != "" && members.hasOtherAgent(lead) {
+		return lead
+	}
+	return ""
+}
+
+// departureStep returns what agent's pending request rec in channel waits for
+// before the agent's leave can complete it: the agent's handoff report, then,
+// when the agent leads the channel, a teammate that re-pinned the board as the
+// lead, and otherwise only the leave. The last agent in a channel has nobody
+// to hand off to, so only its leave remains. The leave refusal and the
+// dashboard read the same answer.
+func departureStep(
+	snap map[string]string, channel, agent string, rec departureRecord, members channelMembers,
+) string {
+	if !members.hasOtherAgent(agent) {
+		return waitingForLeave
+	}
+	if rec.ReportSeq == 0 {
+		return waitingForReport
+	}
+	if needsSuccessor(snap, channel, agent, rec, members) {
+		return waitingForNewLead
+	}
+	return waitingForLeave
 }
 
 // departureMapKey returns the rmap key of handle's pending request to leave

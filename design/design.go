@@ -379,8 +379,11 @@ var DepartureRequest = Type("DepartureRequest", func() {
 		Minimum(1)
 		Example(40)
 	})
-	Attribute("reported", Boolean, "True once the agent replied to the request line with its handoff report.")
-	Required("id", "channel", "handle", "by", "requested_unix", "seq", "reported")
+	Attribute("waiting_for", String, "What the agent's leave of the channel still waits for: 'report' until the agent replies to the request line with its handoff report, 'new_lead' when the agent leads the channel and waits for a teammate to re-pin the board as the lead, and 'leave' when nothing else is needed, including for the channel's last agent. The agent's leave is refused until it is 'leave'.", func() {
+		Enum("report", "new_lead", "leave")
+		Example("report")
+	})
+	Required("id", "channel", "handle", "by", "requested_unix", "seq", "waiting_for")
 })
 
 // Pin is a channel's active pinned message. Chorus stores the pinned message
@@ -543,6 +546,10 @@ var Channel = Type("Channel", func() {
 		Example(0)
 	})
 	Attribute("departures", ArrayOf(DepartureRequest), "Pending requests that an agent leave this channel, sorted by handle.")
+	Attribute("lead_with_team", String, "The agent the pin identifies as the channel's lead, as described for the pin's lead, when the channel has at least one other agent. Asked to leave, this agent first waits for a teammate to re-pin the board as the lead. Absent when the pin identifies no agent, and when the lead is the channel's only agent.", func() {
+		Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+		Example("lead")
+	})
 	Required("name", "head_seq", "positions", "messages", "undecoded", "departures")
 })
 
