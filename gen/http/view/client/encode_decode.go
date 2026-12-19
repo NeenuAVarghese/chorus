@@ -516,6 +516,102 @@ func DecodeSeenResponse(decoder func(*http.Response) goahttp.Decoder, restoreBod
 	}
 }
 
+// BuildForgetRequest instantiates a HTTP request object with method and path
+// set to call the "view" service "forget" endpoint
+func (c *Client) BuildForgetRequest(ctx context.Context, v any) (*http.Request, error) {
+	var (
+		swarm string
+	)
+	{
+		p, ok := v.(*view.ForgetPayload)
+		if !ok {
+			return nil, goahttp.ErrInvalidType("view", "forget", "*view.ForgetPayload", v)
+		}
+		swarm = p.Swarm
+	}
+
+	rawPath := fmt.Sprintf("/swarms/%v/forget", url.PathEscape(fmt.Sprint(swarm)))
+	u := &url.URL{Scheme: c.scheme, Host: c.host, Path: ForgetViewPath(swarm), RawPath: rawPath}
+	if prefix := path.Join("/", c.BasePath); prefix != "/" {
+		u.Path = prefix + u.Path
+		u.RawPath = (&url.URL{Path: prefix}).EscapedPath() + u.RawPath
+	}
+	req, err := http.NewRequest("POST", u.String(), nil)
+	if err != nil {
+		return nil, goahttp.ErrInvalidURL("view", "forget", u.String(), err)
+	}
+	if ctx != nil {
+		req = req.WithContext(ctx)
+	}
+
+	return req, nil
+}
+
+// EncodeForgetRequest returns an encoder for requests sent to the view forget
+// server.
+func EncodeForgetRequest(encoder func(*http.Request) goahttp.Encoder) func(*http.Request, any) error {
+	return func(req *http.Request, v any) error {
+		p, ok := v.(*view.ForgetPayload)
+		if !ok {
+			return goahttp.ErrInvalidType("view", "forget", "*view.ForgetPayload", v)
+		}
+		body := NewForgetRequestBody(p)
+		if err := encoder(req).Encode(&body); err != nil {
+			return goahttp.ErrEncodingError("view", "forget", err)
+		}
+		return nil
+	}
+}
+
+// DecodeForgetResponse returns a decoder for responses returned by the view
+// forget endpoint. restoreBody controls whether the response body should be
+// restored after having been read.
+func DecodeForgetResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
+	return func(resp *http.Response) (result any, decodeErr error) {
+		responseBody := resp.Body
+		if restoreBody {
+			b, readErr := io.ReadAll(responseBody)
+			closeErr := responseBody.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, goahttp.ErrDecodingError("view", "forget", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			defer func() {
+				resp.Body = io.NopCloser(bytes.NewBuffer(b))
+			}()
+		} else {
+			defer func() {
+				if err := responseBody.Close(); err != nil {
+					decodeErr = errors.Join(decodeErr, goahttp.ErrDecodingError("view", "forget", err))
+				}
+			}()
+		}
+		switch resp.StatusCode {
+		case http.StatusOK:
+			var (
+				body ForgetResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "forget", err)
+			}
+			err = ValidateForgetResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "forget", err)
+			}
+			res := NewForgetResultOK(&body)
+			return res, nil
+		default:
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "forget", err)
+			}
+			return nil, goahttp.ErrInvalidResponse("view", "forget", resp.StatusCode, string(body))
+		}
+	}
+}
+
 // BuildObserveTerminalRequest instantiates a HTTP request object with method
 // and path set to call the "view" service "observe_terminal" endpoint
 func (c *Client) BuildObserveTerminalRequest(ctx context.Context, v any) (*http.Request, error) {

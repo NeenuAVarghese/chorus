@@ -114,6 +114,13 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   let currentView = initialView;
   let currentEtag = '"v1"';
   const posted = [];
+  // forgetRequests lists the body of each forget request, and confirmations
+  // the questions the page asked before sending one. forgetReply decides the
+  // server's answer, and confirmAnswer the person's.
+  const forgetRequests = [];
+  const confirmations = [];
+  let forgetReply = (handles) => ({ ok: true, status: 200, async json() { return { forgotten: handles }; } });
+  let confirmAnswer = true;
   const acknowledged = [];
   const viewRequests = [];
   // scrolledIntoView lists, in order, the message rows the page scrolled to:
@@ -414,6 +421,8 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     makeId('nav', 'primary-nav'),
     dmSection,
     makeId('h2', 'team-heading'),
+    makeId('button', 'btn-forget-inactive', { hidden: true }),
+    makeId('p', 'team-forget-status', { hidden: true }),
     makeId('ul', 'team-list'),
     makeId('button', 'theme-toggle'),
   );
@@ -501,6 +510,10 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
   const location = { hash };
   const mediaQueries = new Set();
   const window = {
+    confirm(question) {
+      confirmations.push(question);
+      return confirmAnswer;
+    },
     innerWidth: 1280,
     innerHeight: 820,
     location,
@@ -613,6 +626,11 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
         }
       }
       return { ok: true, status: 204 };
+    }
+    if (url.endsWith('/forget') && opts.method === 'POST') {
+      const { handles } = JSON.parse(opts.body);
+      forgetRequests.push({ url, handles });
+      return forgetReply(handles);
     }
     if (url.includes('/messages') && opts.method === 'POST') {
       if (heldPost) await heldPost;
@@ -739,6 +757,12 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
     document,
     byId,
     posted,
+    forgetRequests,
+    confirmations,
+    // answerForget replaces the server's answer to the next forget requests.
+    answerForget(reply) { forgetReply = reply; },
+    // answerConfirm sets what the person answers when the page asks.
+    answerConfirm(answer) { confirmAnswer = answer; },
     acknowledged,
     viewRequests,
     scrolledIntoView,
@@ -5939,4 +5963,54 @@ test('question-marked conversations and the header picker reveal deferred or old
   holdDMView();
   await h.flush();
   h.window.ChorusUI.state.pollAbort?.abort();
+});
+
+test('forget inactive asks first, sends the listed inactive agents, and reports agents that came back', async () => {
+  const initialView = {
+    swarm: 'passkey-rollout',
+    agents: [{ handle: 'lead', model: 'Muse', channels: ['#passkeys'], last_seen_unix: 900, watching_on_this_server: true }],
+    departed: [
+      { handle: 'qa', gone: 'left', last_seen_unix: 100, unread_mentions: 0 },
+      { handle: 'api', gone: 'expired', last_seen_unix: 200, unread_mentions: 0 },
+    ],
+    channels: [{ name: '#passkeys', head_seq: 0, positions: [], messages: [] }],
+    inboxes: [],
+  };
+  const h = createWorkspaceHarness({ initialView });
+  await h.flush();
+
+  const button = h.byId.get('btn-forget-inactive');
+  const status = h.byId.get('team-forget-status');
+  assert.equal(button.hidden, false);
+  assert.equal(button.textContent, 'Forget inactive (2)');
+
+  // Declining sends nothing.
+  h.answerConfirm(false);
+  await button.click();
+  await h.flush();
+  assert.equal(h.confirmations.length, 1);
+  assert.match(h.confirmations[0], /Forget 2 inactive agents in passkey-rollout\?/);
+  assert.match(h.confirmations[0], /@api, @qa/);
+  assert.equal(h.forgetRequests.length, 0);
+
+  // Confirming sends exactly the listed handles; one came back meanwhile.
+  h.answerConfirm(true);
+  h.answerForget(() => ({ ok: true, status: 200, async json() { return { forgotten: ['qa'] }; } }));
+  await button.click();
+  await h.flush();
+  assert.deepEqual(h.forgetRequests, [{ url: '/swarms/passkey-rollout/forget', handles: ['api', 'qa'] }]);
+  assert.equal(status.hidden, false);
+  assert.equal(status.textContent, 'Forgot 1 of 2 inactive agents. 1 became active again.');
+  assert.equal(button.disabled, false);
+
+  // A failure is reported in the same line.
+  h.answerForget(() => ({ ok: false, status: 403, async json() { return null; } }));
+  await button.click();
+  await h.flush();
+  assert.equal(status.textContent, 'Could not forget inactive agents: HTTP 403');
+
+  // Once the server's view lists nobody inactive, the button goes away.
+  h.pushLiveView({ ...initialView, departed: [] }, '"forgotten"');
+  await h.flush();
+  assert.equal(button.hidden, true);
 });

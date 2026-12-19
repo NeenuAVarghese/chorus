@@ -215,6 +215,57 @@ func BuildSeenPayload(viewSeenBody *string, viewSeenSwarm *string, viewSeenViewe
 	return v, nil
 }
 
+// BuildForgetPayload builds the payload for the view forget endpoint from CLI
+// flags.
+func BuildForgetPayload(viewForgetBody *string, viewForgetSwarm *string) (*view.ForgetPayload, error) {
+	var err error
+	var body ForgetRequestBody
+	{
+		if viewForgetBody == nil {
+			return nil, fmt.Errorf("missing required flag --body")
+		}
+		err = json.Unmarshal([]byte(*viewForgetBody), &body)
+		if err != nil {
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"handles\": [\n         \"qa\"\n      ]\n   }'")
+		}
+		if body.Handles == nil {
+			err = goa.MergeErrors(err, goa.MissingFieldError("handles", "body"))
+		}
+		if len(body.Handles) < 1 {
+			err = goa.MergeErrors(err, goa.InvalidLengthError("body.handles", body.Handles, len(body.Handles), 1, true))
+		}
+		for _, e := range body.Handles {
+			err = goa.MergeErrors(err, goa.ValidatePattern("body.handles[*]", e, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var swarm string
+	{
+		if viewForgetSwarm == nil {
+			return nil, fmt.Errorf("missing required flag --swarm")
+		}
+		swarm = *viewForgetSwarm
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	v := &view.ForgetPayload{}
+	if body.Handles != nil {
+		v.Handles = make([]string, len(body.Handles))
+		for i, val := range body.Handles {
+			v.Handles[i] = val
+		}
+	} else {
+		v.Handles = []string{}
+	}
+	v.Swarm = swarm
+
+	return v, nil
+}
+
 // BuildObserveTerminalPayload builds the payload for the view observe_terminal
 // endpoint from CLI flags.
 func BuildObserveTerminalPayload(viewObserveTerminalSwarm *string, viewObserveTerminalHandle *string) (*view.ObserveTerminalPayload, error) {

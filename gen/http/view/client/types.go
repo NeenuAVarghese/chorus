@@ -42,6 +42,13 @@ type SeenRequestBody struct {
 	Conversations []*SeenConversationRequestBody `form:"conversations" json:"conversations" xml:"conversations"`
 }
 
+// ForgetRequestBody is the type of the "view" service "forget" endpoint HTTP
+// request body.
+type ForgetRequestBody struct {
+	// Handles of the inactive agents the dashboard showed, without '@'.
+	Handles []string `form:"handles" json:"handles" xml:"handles"`
+}
+
 // ObserveTerminalStreamingBody is the type of the "view" service
 // "observe_terminal" endpoint HTTP request body.
 type ObserveTerminalStreamingBody TerminalCreditStreamingBody
@@ -62,9 +69,9 @@ type ViewResponseBody struct {
 	// registered and reachable.
 	Agents []*AgentResponseBody `form:"agents,omitempty" json:"agents,omitempty" xml:"agents,omitempty"`
 	// Agents that are dormant or left, sorted by handle. Each stays listed until
-	// the swarm's retention period has passed since it was last seen, or until it
-	// calls again. People and local services are never listed: they are registered
-	// only while they post.
+	// the swarm's retention period has passed since it was last seen, until it
+	// calls again, or until the dashboard forgets it. People and local services
+	// are never listed: they are registered only while they post.
 	Departed []*DepartedResponseBody `form:"departed,omitempty" json:"departed,omitempty" xml:"departed,omitempty"`
 	// Channels, sorted by name.
 	Channels []*ChannelResponseBody `form:"channels,omitempty" json:"channels,omitempty" xml:"channels,omitempty"`
@@ -82,6 +89,13 @@ type PostMessageResponseBody struct {
 	Target *string `form:"target,omitempty" json:"target,omitempty" xml:"target,omitempty"`
 	// The published message.
 	Message *MessageResponseBody `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+}
+
+// ForgetResponseBody is the type of the "view" service "forget" endpoint HTTP
+// response body.
+type ForgetResponseBody struct {
+	// Handles that were forgotten, sorted. Skipped handles are absent.
+	Forgotten []string `form:"forgotten,omitempty" json:"forgotten,omitempty" xml:"forgotten,omitempty"`
 }
 
 // ObserveTerminalResponseBody is the type of the "view" service
@@ -615,6 +629,21 @@ func NewSeenRequestBody(p *view.SeenPayload) *SeenRequestBody {
 	return body
 }
 
+// NewForgetRequestBody builds the HTTP request body from the payload of the
+// "forget" endpoint of the "view" service.
+func NewForgetRequestBody(p *view.ForgetPayload) *ForgetRequestBody {
+	body := &ForgetRequestBody{}
+	if p.Handles != nil {
+		body.Handles = make([]string, len(p.Handles))
+		for i, val := range p.Handles {
+			body.Handles[i] = val
+		}
+	} else {
+		body.Handles = []string{}
+	}
+	return body
+}
+
 // NewObserveTerminalStreamingBody builds the HTTP request body from the
 // payload of the "observe_terminal" endpoint of the "view" service.
 func NewObserveTerminalStreamingBody(p *view.TerminalCredit) *ObserveTerminalStreamingBody {
@@ -766,6 +795,18 @@ func NewSeenInvalidPosition(body *SeenInvalidPositionResponseBody) *goa.ServiceE
 	return v
 }
 
+// NewForgetResultOK builds a "view" service "forget" endpoint result from a
+// HTTP "OK" response.
+func NewForgetResultOK(body *ForgetResponseBody) *view.ForgetResult {
+	v := &view.ForgetResult{}
+	v.Forgotten = make([]string, len(body.Forgotten))
+	for i, val := range body.Forgotten {
+		v.Forgotten[i] = val
+	}
+
+	return v
+}
+
 // NewObserveTerminalTerminalEventOK builds a "view" service "observe_terminal"
 // endpoint result from a HTTP "OK" response.
 func NewObserveTerminalTerminalEventOK(body *ObserveTerminalResponseBody) *view.TerminalEvent {
@@ -884,6 +925,14 @@ func ValidatePostMessageResponseBody(body *PostMessageResponseBody) (err error) 
 		if err2 := validateMessageResponseBody(body.Message, "body.message"); err2 != nil {
 			err = goa.MergeErrors(err, err2)
 		}
+	}
+	return
+}
+
+// ValidateForgetResponseBody runs the validations defined on ForgetResponseBody
+func ValidateForgetResponseBody(body *ForgetResponseBody) (err error) {
+	if body.Forgotten == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("forgotten", "body"))
 	}
 	return
 }

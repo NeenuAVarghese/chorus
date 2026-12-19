@@ -23,6 +23,7 @@ type Server struct {
 	View            http.Handler
 	PostMessage     http.Handler
 	Seen            http.Handler
+	Forget          http.Handler
 	ObserveTerminal http.Handler
 }
 
@@ -62,12 +63,14 @@ func New(
 			{"View", "GET", "/swarms/{swarm}/view"},
 			{"PostMessage", "POST", "/swarms/{swarm}/messages"},
 			{"Seen", "POST", "/swarms/{swarm}/seen"},
+			{"Forget", "POST", "/swarms/{swarm}/forget"},
 			{"ObserveTerminal", "GET", "/swarms/{swarm}/agents/{handle}/terminal"},
 		},
 		Swarms:          NewSwarmsHandler(e.Swarms, mux, decoder, encoder, errhandler, formatter),
 		View:            NewViewHandler(e.View, mux, decoder, encoder, errhandler, formatter),
 		PostMessage:     NewPostMessageHandler(e.PostMessage, mux, decoder, encoder, errhandler, formatter),
 		Seen:            NewSeenHandler(e.Seen, mux, decoder, encoder, errhandler, formatter),
+		Forget:          NewForgetHandler(e.Forget, mux, decoder, encoder, errhandler, formatter),
 		ObserveTerminal: NewObserveTerminalHandler(e.ObserveTerminal, mux, decoder, encoder, errhandler, formatter, upgrader, configurer.ObserveTerminalFn),
 	}
 }
@@ -81,6 +84,7 @@ func (s *Server) Use(m func(http.Handler) http.Handler) {
 	s.View = m(s.View)
 	s.PostMessage = m(s.PostMessage)
 	s.Seen = m(s.Seen)
+	s.Forget = m(s.Forget)
 	s.ObserveTerminal = m(s.ObserveTerminal)
 }
 
@@ -93,6 +97,7 @@ func Mount(mux goahttp.Muxer, h *Server) {
 	MountViewHandler(mux, h.View)
 	MountPostMessageHandler(mux, h.PostMessage)
 	MountSeenHandler(mux, h.Seen)
+	MountForgetHandler(mux, h.Forget)
 	MountObserveTerminalHandler(mux, h.ObserveTerminal)
 }
 
@@ -283,6 +288,59 @@ func NewSeenHandler(
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
 		ctx = context.WithValue(ctx, goa.MethodKey, "seen")
+		ctx = context.WithValue(ctx, goa.ServiceKey, "view")
+		payload, err := decodeRequest(r)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		res, err := endpoint(ctx, payload)
+		if err != nil {
+			if err := encodeError(ctx, w, err); err != nil && errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+			return
+		}
+		if err := encodeResponse(ctx, w, res); err != nil {
+			if errhandler != nil {
+				errhandler(ctx, w, err)
+			}
+		}
+	})
+}
+
+// MountForgetHandler configures the mux to serve the "view" service "forget"
+// endpoint.
+func MountForgetHandler(mux goahttp.Muxer, h http.Handler) {
+	f, ok := h.(http.HandlerFunc)
+	if !ok {
+		f = func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r)
+		}
+	}
+	mux.Handle("POST", "/swarms/{swarm}/forget", f)
+}
+
+// NewForgetHandler creates a HTTP handler which loads the HTTP request and
+// calls the "view" service "forget" endpoint.
+func NewForgetHandler(
+	endpoint goa.Endpoint,
+	mux goahttp.Muxer,
+	decoder func(*http.Request) goahttp.Decoder,
+	encoder func(context.Context, http.ResponseWriter) goahttp.Encoder,
+	errhandler func(context.Context, http.ResponseWriter, error),
+	formatter func(ctx context.Context, err error) goahttp.Statuser,
+) http.Handler {
+	var (
+		decodeRequest  = DecodeForgetRequest(mux, decoder)
+		encodeResponse = EncodeForgetResponse(encoder)
+		encodeError    = goahttp.ErrorEncoder(encoder, formatter)
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), goahttp.AcceptTypeKey, r.Header.Get("Accept"))
+		ctx = context.WithValue(ctx, goa.MethodKey, "forget")
 		ctx = context.WithValue(ctx, goa.ServiceKey, "view")
 		payload, err := decodeRequest(r)
 		if err != nil {

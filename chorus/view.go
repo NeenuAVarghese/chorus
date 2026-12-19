@@ -105,6 +105,30 @@ func (v *viewService) PostMessage(
 	}
 }
 
+// Forget forgets the inactive agents in p.Handles now (see
+// swarmHandle.forgetInactive) and returns the handles it forgot. A swarm no
+// agent is bound to holds nobody to forget and is not opened. Open dashboards
+// see the forgotten agents disappear through their usual view wait.
+func (v *viewService) Forget(ctx context.Context, p *genview.ForgetPayload) (*genview.ForgetResult, error) {
+	ctx, span := v.svc.tracer.Start(ctx, "chorus.view.forget", trace.WithAttributes(
+		attribute.String("chorus.swarm", p.Swarm),
+		attribute.Int("chorus.forget.requested", len(p.Handles)),
+	))
+	forgotten := []string{}
+	sw, err := v.openBoundSwarm(ctx, p.Swarm)
+	if err == nil && sw != nil {
+		var dropped []string
+		dropped, err = sw.forgetInactive(ctx, p.Handles, v.svc.clock())
+		forgotten = append(forgotten, dropped...)
+	}
+	span.SetAttributes(attribute.Int("chorus.forget.forgotten", len(forgotten)))
+	finishSpan(span, err)
+	if err != nil {
+		return nil, err
+	}
+	return &genview.ForgetResult{Forgotten: forgotten}, nil
+}
+
 // LocalOnly returns middleware that rejects requests a DNS-rebinding page or
 // another website could send, answering them with 403 Forbidden. The Host
 // header must name a loopback address (localhost, 127.0.0.1, or ::1), because a

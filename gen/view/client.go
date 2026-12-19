@@ -19,16 +19,18 @@ type Client struct {
 	ViewEndpoint            goa.Endpoint
 	PostMessageEndpoint     goa.Endpoint
 	SeenEndpoint            goa.Endpoint
+	ForgetEndpoint          goa.Endpoint
 	ObserveTerminalEndpoint goa.Endpoint
 }
 
 // NewClient initializes a "view" service client given the endpoints.
-func NewClient(swarms, view, postMessage, seen, observeTerminal goa.Endpoint) *Client {
+func NewClient(swarms, view, postMessage, seen, forget, observeTerminal goa.Endpoint) *Client {
 	return &Client{
 		SwarmsEndpoint:          swarms,
 		ViewEndpoint:            view,
 		PostMessageEndpoint:     postMessage,
 		SeenEndpoint:            seen,
+		ForgetEndpoint:          forget,
 		ObserveTerminalEndpoint: observeTerminal,
 	}
 }
@@ -78,6 +80,16 @@ func (c *Client) PostMessage(ctx context.Context, p *PostMessagePayload) (res *P
 func (c *Client) Seen(ctx context.Context, p *SeenPayload) (err error) {
 	_, err = c.SeenEndpoint(ctx, p)
 	return
+}
+
+// Forget calls the "forget" endpoint of the "view" service.
+func (c *Client) Forget(ctx context.Context, p *ForgetPayload) (res *ForgetResult, err error) {
+	var ires any
+	ires, err = c.ForgetEndpoint(ctx, p)
+	if err != nil {
+		return
+	}
+	return ires.(*ForgetResult), nil
 }
 
 // ObserveTerminal calls the "observe_terminal" endpoint of the "view" service.

@@ -329,6 +329,59 @@ func EncodeSeenError(encoder func(context.Context, http.ResponseWriter) goahttp.
 	}
 }
 
+// EncodeForgetResponse returns an encoder for responses returned by the view
+// forget endpoint.
+func EncodeForgetResponse(encoder func(context.Context, http.ResponseWriter) goahttp.Encoder) func(context.Context, http.ResponseWriter, any) error {
+	return func(ctx context.Context, w http.ResponseWriter, v any) error {
+		res, _ := v.(*view.ForgetResult)
+		enc := encoder(ctx, w)
+		body := NewForgetResponseBody(res)
+		w.WriteHeader(http.StatusOK)
+		return enc.Encode(body)
+	}
+}
+
+// DecodeForgetRequest returns a decoder for requests sent to the view forget
+// endpoint.
+func DecodeForgetRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*view.ForgetPayload, error) {
+	return func(r *http.Request) (*view.ForgetPayload, error) {
+		var payload *view.ForgetPayload
+		var (
+			body ForgetRequestBody
+			err  error
+		)
+		err = decoder(r).Decode(&body)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return payload, goa.MissingPayloadError()
+			}
+			var gerr *goa.ServiceError
+			if errors.As(err, &gerr) {
+				return payload, gerr
+			}
+			return payload, goa.DecodePayloadError(err.Error())
+		}
+		err = ValidateForgetRequestBody(&body)
+		if err != nil {
+			return payload, err
+		}
+
+		var (
+			swarm string
+
+			params = mux.Vars(r)
+		)
+		swarm = params["swarm"]
+		err = goa.MergeErrors(err, goa.ValidatePattern("swarm", swarm, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"))
+		if err != nil {
+			return payload, err
+		}
+		payload = NewForgetPayload(&body, swarm)
+
+		return payload, nil
+	}
+}
+
 // DecodeObserveTerminalRequest returns a decoder for requests sent to the view
 // observe_terminal endpoint.
 func DecodeObserveTerminalRequest(mux goahttp.Muxer, decoder func(*http.Request) goahttp.Decoder) func(*http.Request) (*view.ObserveTerminalPayload, error) {

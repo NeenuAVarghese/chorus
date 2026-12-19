@@ -564,7 +564,7 @@ var SwarmView = Type("SwarmView", func() {
 		Example("chorus")
 	})
 	Attribute("agents", ArrayOf(AgentType), "Present participants, sorted by handle. Present means the participant is registered and reachable.")
-	Attribute("departed", ArrayOf(Departed), "Agents that are dormant or left, sorted by handle. Each stays listed until the swarm's retention period has passed since it was last seen, or until it calls again. People and local services are never listed: they are registered only while they post.")
+	Attribute("departed", ArrayOf(Departed), "Agents that are dormant or left, sorted by handle. Each stays listed until the swarm's retention period has passed since it was last seen, until it calls again, or until the dashboard forgets it. People and local services are never listed: they are registered only while they post.")
 	Attribute("channels", ArrayOf(Channel), "Channels, sorted by name.")
 	Attribute("inboxes", ArrayOf(Inbox), "Direct-message inboxes that hold at least one message, sorted by recipient.")
 	Attribute("attention", DashboardAttention, "Unseen counts for the person named in Chorus-Viewer, present only on that person's local view request.")
@@ -696,6 +696,35 @@ var _ = Service("view", func() {
 			Response(StatusNoContent)
 			Response("invalid_viewer", StatusConflict)
 			Response("invalid_position", StatusBadRequest)
+		})
+	})
+
+	Method("forget", func() {
+		Description("Forget the named agents now instead of waiting for the swarm's retention period. Each handle is forgotten only if it is still an agent that is dormant or left; a handle that resumed, is unknown, or belongs to a person or local service is skipped. Forgetting removes the agent's subscriptions, role, model, and channel read positions, and any channel only it kept. If the agent calls again, it must join again.")
+		Payload(func() {
+			Attribute("swarm", String, "Swarm containing the agents.", func() {
+				Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+				Example("chorus")
+			})
+			Attribute("handles", ArrayOf(String), "Handles of the inactive agents the dashboard showed, without '@'.", func() {
+				MinLength(1)
+				Elem(func() {
+					Pattern(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+					Example("qa")
+				})
+				Example([]string{"qa"})
+			})
+			Required("swarm", "handles")
+		})
+		Result(func() {
+			Attribute("forgotten", ArrayOf(String), "Handles that were forgotten, sorted. Skipped handles are absent.", func() {
+				Example([]string{"qa"})
+			})
+			Required("forgotten")
+		})
+		HTTP(func() {
+			POST("/swarms/{swarm}/forget")
+			Response(StatusOK)
 		})
 	})
 

@@ -81,6 +81,44 @@ paths:
                 - view
             x-goa-streaming-payload:
                 $ref: '#/components/schemas/ObserveTerminalStreamingBody'
+    /swarms/{swarm}/forget:
+        post:
+            tags:
+                - view
+            summary: forget view
+            description: Forget the named agents now instead of waiting for the swarm's retention period. Each handle is forgotten only if it is still an agent that is dormant or left; a handle that resumed, is unknown, or belongs to a person or local service is skipped. Forgetting removes the agent's subscriptions, role, model, and channel read positions, and any channel only it kept. If the agent calls again, it must join again.
+            operationId: view#forget
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the agents.
+                  required: true
+                  schema:
+                    type: string
+                    description: Swarm containing the agents.
+                    example: chorus
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                  example: chorus
+            requestBody:
+                description: Request body for forget.
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/ForgetRequestBody'
+                        example:
+                            handles:
+                                - qa
+            responses:
+                "200":
+                    description: OK response.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ForgetResponseBody'
+                            example:
+                                forgotten:
+                                    - qa
     /swarms/{swarm}/messages:
         post:
             tags:
@@ -1563,6 +1601,41 @@ components:
             description: Base64-encoded terminal bytes.
             example: Q3VtIGVsaWdlbmRpLg==
             format: binary
+        ForgetRequestBody:
+            type: object
+            properties:
+                handles:
+                    type: array
+                    items:
+                        type: string
+                        example: qa
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                    description: Handles of the inactive agents the dashboard showed, without '@'.
+                    example:
+                        - qa
+                    minItems: 1
+            description: Request body for forget.
+            example:
+                handles:
+                    - qa
+            required:
+                - handles
+        ForgetResponseBody:
+            type: object
+            properties:
+                forgotten:
+                    type: array
+                    items:
+                        type: string
+                        example: Exercitationem quisquam molestiae molestias aliquam quo.
+                    description: Handles that were forgotten, sorted. Skipped handles are absent.
+                    example:
+                        - qa
+            example:
+                forgotten:
+                    - qa
+            required:
+                - forgotten
         Inbox:
             type: object
             properties:
@@ -2240,7 +2313,7 @@ components:
                     type: array
                     items:
                         $ref: '#/components/schemas/Departed'
-                    description: 'Agents that are dormant or left, sorted by handle. Each stays listed until the swarm''s retention period has passed since it was last seen, or until it calls again. People and local services are never listed: they are registered only while they post.'
+                    description: 'Agents that are dormant or left, sorted by handle. Each stays listed until the swarm''s retention period has passed since it was last seen, until it calls again, or until the dashboard forgets it. People and local services are never listed: they are registered only while they post.'
                     example:
                         - gone: expired
                           handle: qa

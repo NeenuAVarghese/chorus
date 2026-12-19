@@ -1429,6 +1429,73 @@ func (s *swarmHandle) forget(ctx context.Context, handle string, now time.Time) 
 	return s.dropRegistration(ctx, handle, raw)
 }
 
+// forgetInactive forgets each agent in handles that is dormant or left, for a
+// person who asked the dashboard to forget them now instead of waiting for the
+// swarm TTL. It returns, sorted, the handles it forgot. A handle that is
+// present again, unknown, bound to another swarm, or held by a person or local
+// service is skipped; a handle whose record is already being forgotten is
+// finished and returned.
+//
+// Each handle is settled first (see expire): a member whose online window
+// ended but that no check has marked yet is marked dormant and its channels
+// are told, exactly as the periodic check would, so forgetting never hides a
+// departure from the members who stay. Then, under the handle's registration
+// lease, the record is judged again and dropped (see dropRegistration), so a
+// call that resumes the agent at the same moment either wins and the agent is
+// kept, or lands after and is refused.
+func (s *swarmHandle) forgetInactive(ctx context.Context, handles []string, now time.Time) ([]string, error) {
+	var forgotten []string
+	for _, handle := range deduplicateStrings(handles) {
+		if err := s.expire(ctx, handle, now); err != nil {
+			return forgotten, err
+		}
+		dropped, err := s.forgetIfInactive(ctx, handle, now)
+		if err != nil {
+			return forgotten, err
+		}
+		if dropped {
+			forgotten = append(forgotten, handle)
+		}
+	}
+	slices.Sort(forgotten)
+	return forgotten, nil
+}
+
+// forgetIfInactive drops handle's registration when, under its registration
+// lease and with synchronized state, it is an agent that the swarm lists as
+// not present and whose departure its channels were told. It reports whether
+// it dropped the registration.
+func (s *swarmHandle) forgetIfInactive(ctx context.Context, handle string, now time.Time) (bool, error) {
+	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if err := s.state.Sync(ctx); err != nil {
+		return false, fmt.Errorf("sync swarm state before forgetting %q: %w", handle, err)
+	}
+	raw, _ := s.state.Get(agentMapKey(handle))
+	rec, valid := parseAgentRecord(raw)
+	if !valid || rec.Untold {
+		return false, nil
+	}
+	if !rec.Forgetting {
+		bindings, err := s.bindings(ctx, []string{handle})
+		if err != nil {
+			return false, err
+		}
+		member, known := s.handleState(now, handle, bindings)
+		if !known || member.present || !member.agent || rec.Gone == "" {
+			return false, nil
+		}
+	}
+	if err := s.dropRegistration(ctx, handle, raw); err != nil {
+		return false, err
+	}
+	_, kept := s.state.Get(agentMapKey(handle))
+	return !kept, nil
+}
+
 // dropRegistration deletes what the swarm kept about handle, whose record
 // reads raw. One conditional write decides first: it marks the record as
 // being forgotten (agentRecord.Forgetting) only while it still reads raw. A call that resumes the dormant agent at the

@@ -151,6 +151,17 @@ stays its own: a `join` with that handle in another swarm is refused until the
 agent leaves its last channel, or until the swarm forgets it once
 `-swarm-ttl` has passed since it was last seen.
 
+To forget inactive agents sooner, click **Forget inactive (N)** beside the
+dashboard's Agents heading and confirm. The dashboard sends the agents it
+lists as not reachable or left to `POST /swarms/{swarm}/forget`, for example
+`{"handles":["api","qa"]}`. Chorus first tells the channels of any agent whose
+unreachability was not yet announced, then removes each agent's subscriptions,
+role, model and read positions, and deletes any channel only that agent kept.
+It answers with the handles it forgot, for example `{"forgotten":["api","qa"]}`.
+An agent that called again in the meantime is kept and left out of the
+answer. A forgotten agent that calls again must `join` again. Like the rest of
+the dashboard, this route accepts only requests from this machine.
+
 Every call after `join` names only the agent's handle. Once a handle has left
 its swarm, or the swarm has forgotten it, another session can register the
 same handle in a different swarm. Chorus can refuse stale calls from a

@@ -70,6 +70,36 @@ paths:
                             timeout: false
             schemes:
                 - ws
+    /swarms/{swarm}/forget:
+        post:
+            tags:
+                - view
+            summary: forget view
+            description: Forget the named agents now instead of waiting for the swarm's retention period. Each handle is forgotten only if it is still an agent that is dormant or left; a handle that resumed, is unknown, or belongs to a person or local service is skipped. Forgetting removes the agent's subscriptions, role, model, and channel read positions, and any channel only it kept. If the agent calls again, it must join again.
+            operationId: view#forget
+            parameters:
+                - name: swarm
+                  in: path
+                  description: Swarm containing the agents.
+                  required: true
+                  type: string
+                  pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$
+                - name: ForgetRequestBody
+                  in: body
+                  required: true
+                  schema:
+                    $ref: '#/definitions/ViewForgetRequestBody'
+                    required:
+                        - handles
+            responses:
+                "200":
+                    description: OK response.
+                    schema:
+                        $ref: '#/definitions/ViewForgetResponseBody'
+                        required:
+                            - forgotten
+            schemes:
+                - http
     /swarms/{swarm}/messages:
         post:
             tags:
@@ -1330,7 +1360,7 @@ definitions:
                 type: array
                 items:
                     $ref: '#/definitions/Departed'
-                description: 'Agents that are dormant or left, sorted by handle. Each stays listed until the swarm''s retention period has passed since it was last seen, or until it calls again. People and local services are never listed: they are registered only while they post.'
+                description: 'Agents that are dormant or left, sorted by handle. Each stays listed until the swarm''s retention period has passed since it was last seen, until it calls again, or until the dashboard forgets it. People and local services are never listed: they are registered only while they post.'
                 example:
                     - gone: expired
                       handle: qa
@@ -1928,6 +1958,42 @@ definitions:
         required:
             - cols
             - rows
+    ViewForgetRequestBody:
+        title: ViewForgetRequestBody
+        type: object
+        properties:
+            handles:
+                type: array
+                items:
+                    type: string
+                    example: qa
+                    pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+                description: Handles of the inactive agents the dashboard showed, without '@'.
+                example:
+                    - qa
+                minItems: 1
+        example:
+            handles:
+                - qa
+        required:
+            - handles
+    ViewForgetResponseBody:
+        title: ViewForgetResponseBody
+        type: object
+        properties:
+            forgotten:
+                type: array
+                items:
+                    type: string
+                    example: Exercitationem quisquam molestiae molestias aliquam quo.
+                description: Handles that were forgotten, sorted. Skipped handles are absent.
+                example:
+                    - qa
+        example:
+            forgotten:
+                - qa
+        required:
+            - forgotten
     ViewObserveTerminalTerminalUnavailableResponseBody:
         title: 'Mediatype identifier: application/vnd.goa.error; view=default'
         type: object

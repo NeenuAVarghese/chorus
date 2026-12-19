@@ -2676,6 +2676,7 @@
       teamHeading.textContent = hasOtherHumans ? "Participants" : "Agents";
     }
     if (teamList) renderTeam(teamList, rosterAgents, departed);
+    renderForgetInactive(departed);
 
     // 3. Direct Messages (shown when DMs exist or when a DM conversation is open)
     const dmSection = document.getElementById("dm-section");
@@ -2785,6 +2786,62 @@
     }
     if (rows.length === 0) rows.push(el("li", { className: "team-empty" }, "No agents connected yet"));
     replaceSidebarKeepingFocus(list, rows);
+  }
+
+  // renderForgetInactive shows "Forget inactive (N)" beside the roster heading
+  // while the roster lists N agents that are not reachable or that left, and
+  // hides it when there are none.
+  function renderForgetInactive(departed) {
+    const button = document.getElementById("btn-forget-inactive");
+    if (!button) return;
+    button.hidden = departed.length === 0;
+    button.textContent = `Forget inactive (${departed.length})`;
+    button.title = "Remove inactive agents from this workspace now instead of after the retention period";
+  }
+
+  // forgetInactiveAgents asks the person to confirm, then sends the inactive
+  // agents the roster lists right now to POST /swarms/{swarm}/forget. The
+  // server forgets only those still inactive, so an agent that came back in
+  // the meantime is kept; the status line then says how many were kept. The
+  // roster updates through the usual view wait once the server has forgotten
+  // them. Example: three inactive agents, one of which resumed before the
+  // click landed, show "Forgot 2 of 3 inactive agents. 1 became active again."
+  async function forgetInactiveAgents() {
+    const button = document.getElementById("btn-forget-inactive");
+    const status = document.getElementById("team-forget-status");
+    const swarm = state.view?.swarm;
+    const handles = (state.view?.departed || []).map((d) => d.handle).sort();
+    if (!swarm || handles.length === 0) return;
+    const names = handles.map((h) => `@${h}`).join(", ");
+    const question = `Forget ${handles.length} inactive ${handles.length === 1 ? "agent" : "agents"} in ${swarm}?\n\n${names}\n\n` +
+      "Their subscriptions and read positions are removed, and any channel only they kept is deleted. " +
+      "An agent that calls again must join again.";
+    if (!window.confirm(question)) return;
+    const showStatus = (text) => {
+      if (!status) return;
+      status.textContent = text;
+      status.hidden = !text;
+    };
+    showStatus("");
+    if (button) button.disabled = true;
+    try {
+      const res = await fetch(`/swarms/${encodeURIComponent(swarm)}/forget`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ handles }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(payload?.message || `HTTP ${res.status}`);
+      const forgotten = payload?.forgotten?.length || 0;
+      const kept = handles.length - forgotten;
+      showStatus(kept > 0
+        ? `Forgot ${forgotten} of ${handles.length} inactive agents. ${kept} became active again.`
+        : "");
+    } catch (err) {
+      showStatus(`Could not forget inactive agents: ${err.message}`);
+    } finally {
+      if (button) button.disabled = false;
+    }
   }
 
   // teamRow builds one roster row. A present member shows its role, or its
@@ -3814,6 +3871,9 @@
 
     document.getElementById("btn-toggle-map")?.addEventListener("click", () => {
       actions.toggleMap();
+    });
+    document.getElementById("btn-forget-inactive")?.addEventListener("click", () => {
+      forgetInactiveAgents();
     });
     document.getElementById("btn-toggle-plan")?.addEventListener("click", (ev) => {
       actions.togglePlan(undefined, { viaKeyboard: ev.detail === 0 });

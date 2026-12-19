@@ -29,6 +29,11 @@ func SeenViewPath(swarm string) string {
 	return fmt.Sprintf("/swarms/%v/seen", swarm)
 }
 
+// ForgetViewPath returns the URL path to the view service forget HTTP endpoint.
+func ForgetViewPath(swarm string) string {
+	return fmt.Sprintf("/swarms/%v/forget", swarm)
+}
+
 // ObserveTerminalViewPath returns the URL path to the view service observe_terminal HTTP endpoint.
 func ObserveTerminalViewPath(swarm string, handle string) string {
 	return fmt.Sprintf("/swarms/%v/agents/%v/terminal", swarm, handle)
