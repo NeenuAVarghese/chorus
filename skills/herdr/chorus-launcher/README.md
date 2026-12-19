@@ -359,13 +359,13 @@ Herdr's `herdr-app` and `herdr-core` CLI links, Python 3 (standard library
 only), and `/bin/zsh`. The `chorus` CLI must be installed and its server running
 (`chorus up`) before opening a team. When Herdr's app directory
 (`$HERDR_APP_HOME` or `~/.config/herdr-app`) already exists on the machine,
-`chorus up` and `chorus setup -global` install the runtime mod files
-(`mod.json`, `main.js`, and `launch.py`) into `<herdrHome>/mods/chorus-launcher`.
+`chorus up` and `chorus setup -global` install the bundled launcher into
+`<herdrHome>/mods/chorus-launcher`.
 
 Run checks from the source directory containing the test files:
 
 ```sh
-CI=true python3 -B -m unittest -v test_launch.py </dev/null
+CI=true python3 -B -m unittest discover -v </dev/null
 CI=true node --test test_ui.mjs </dev/null
 CI=true herdr-app check "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/chorus-launcher" </dev/null
 ```
