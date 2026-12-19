@@ -773,6 +773,35 @@ func extractMentionedHandles(text string) []string {
 	return handles
 }
 
+// declaredLead returns the handle a pinned message's text declares as its
+// channel's lead, and whether it declares one. The text declares a lead only
+// when it starts with "Lead: @" and a valid handle that ends the text or is
+// followed by a byte that cannot continue a handle, as in "Lead: @api | Goal:
+// ...". Anything else declares none: a declaration later in the text, one in
+// Markdown emphasis, a lowercase "lead:", a name longer than a handle, or "all"
+// in any letter case, which mentions every member rather than one agent. The
+// handle keeps the text's exact spelling. Handles that differ only in letter
+// case are distinct agents, although a mention of either spelling addresses all
+// of them, so a caller uses the lead only when exactly one subscribed agent's
+// handle matches it without regard to case and is spelled exactly as declared.
+// This is the only reader of the declaration. A declaration only names a
+// handle: it never shows that the agent is present or accepted the role, and
+// never establishes who the agent is.
+func declaredLead(text string) (string, bool) {
+	rest, ok := strings.CutPrefix(text, "Lead: @")
+	if !ok || rest == "" || !isAlnumByte(rest[0]) {
+		return "", false
+	}
+	end := 1
+	for end < len(rest) && isHandleChar(rest[end]) {
+		end++
+	}
+	if end > 32 || strings.EqualFold(rest[:end], "all") {
+		return "", false
+	}
+	return rest[:end], true
+}
+
 // isAlnumByte reports whether b is an ASCII letter or digit ([a-zA-Z0-9]).
 func isAlnumByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') ||
