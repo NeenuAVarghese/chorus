@@ -339,7 +339,7 @@ func viewUsage() {
 	fmt.Fprintln(os.Stderr, `    swarms: List swarms with at least one participant who is active within the online window or watching, sorted by name.`)
 	fmt.Fprintln(os.Stderr, `    view: Return one swarm's agents, channels, inboxes, and retained messages. A local viewer can request their own unseen addressed message counts. The view omits those counts if the handle is reserved or belongs to an active agent or local service. With If-None-Match and wait, block until the snapshot differs or the wait ends.`)
 	fmt.Fprintln(os.Stderr, `    post-message: Publish as a person or local service and return the saved message. Posting to a channel creates it if needed and subscribes the sender.`)
-	fmt.Fprintln(os.Stderr, `    request-departure: Ask one agent to finish its work in one channel and leave it, as the named person. The person is registered and subscribed to the channel as when they post. Chorus saves the request for the agent's current registration and appends a line to the channel that asks the agent, waking it. The agent's leave of that channel then needs its handoff report and, if it leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same registration returns the pending request.`)
+	fmt.Fprintln(os.Stderr, `    request-departure: Ask one agent to finish its work in the channel shown and leave it, as the named person. Chorus checks that the channel and agent registration match the confirmation before subscribing the person, saving the request, and publishing the line that wakes the agent. Leaving then needs a handoff report and, if the agent leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same channel and registration returns the pending request.`)
 	fmt.Fprintln(os.Stderr, `    withdraw-departure: Withdraw one pending departure request by its ID, as the named person. Chorus deletes the request and appends a line to the channel saying it was withdrawn, so the agent stops. A request that already ended is left as it is.`)
 	fmt.Fprintln(os.Stderr, `    seen: Acknowledge only the exact messages the local dashboard displayed for the named person. Repeated, trimmed or replaced entries succeed without changing other messages.`)
 	fmt.Fprintln(os.Stderr, `    observe-terminal: Open a read-only view of a participant's local Herdr terminal. The browser acknowledges displayed bytes and receives terminal output until it closes the pane or the terminal's binding changes.`)
@@ -483,7 +483,7 @@ func viewRequestDepartureUsage() {
 
 	// Description
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, `Ask one agent to finish its work in one channel and leave it, as the named person. The person is registered and subscribed to the channel as when they post. Chorus saves the request for the agent's current registration and appends a line to the channel that asks the agent, waking it. The agent's leave of that channel then needs its handoff report and, if it leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same registration returns the pending request.`)
+	fmt.Fprintln(os.Stderr, `Ask one agent to finish its work in the channel shown and leave it, as the named person. Chorus checks that the channel and agent registration match the confirmation before subscribing the person, saving the request, and publishing the line that wakes the agent. Leaving then needs a handoff report and, if the agent leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same channel and registration returns the pending request.`)
 
 	// Flags list
 	fmt.Fprintln(os.Stderr, `    -body JSON: `)
@@ -492,7 +492,7 @@ func viewRequestDepartureUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view request-departure --body '{\n      \"channel\": \"#docs\",\n      \"handle\": \"api\",\n      \"registration_id\": \"8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01\"\n   }' --swarm \"q\" --viewer \"you\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view request-departure --body '{\n      \"channel\": \"#docs\",\n      \"generation\": \"4\",\n      \"handle\": \"api\",\n      \"registration_id\": \"8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01\"\n   }' --swarm \"q\" --viewer \"you\"")
 }
 
 func viewWithdrawDepartureUsage() {

@@ -309,9 +309,10 @@ func BuildRequestDeparturePayload(viewRequestDepartureBody *string, viewRequestD
 		}
 		err = json.Unmarshal([]byte(*viewRequestDepartureBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"channel\": \"#docs\",\n      \"handle\": \"api\",\n      \"registration_id\": \"8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01\"\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"channel\": \"#docs\",\n      \"generation\": \"4\",\n      \"handle\": \"api\",\n      \"registration_id\": \"8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01\"\n   }'")
 		}
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.channel", body.Channel, "^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", body.Generation, "^[1-9][0-9]*$"))
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.handle", body.Handle, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 		if utf8.RuneCountInString(body.RegistrationID) < 1 {
 			err = goa.MergeErrors(err, goa.InvalidLengthError("body.registration_id", body.RegistrationID, utf8.RuneCountInString(body.RegistrationID), 1, true))
@@ -344,6 +345,7 @@ func BuildRequestDeparturePayload(viewRequestDepartureBody *string, viewRequestD
 	}
 	v := &view.RequestDeparturePayload{
 		Channel:        body.Channel,
+		Generation:     body.Generation,
 		Handle:         body.Handle,
 		RegistrationID: body.RegistrationID,
 	}

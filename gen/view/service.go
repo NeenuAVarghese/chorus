@@ -46,13 +46,13 @@ type Service interface {
 	// Publish as a person or local service and return the saved message. Posting
 	// to a channel creates it if needed and subscribes the sender.
 	PostMessage(context.Context, *PostMessagePayload) (res *PostMessageResult, err error)
-	// Ask one agent to finish its work in one channel and leave it, as the named
-	// person. The person is registered and subscribed to the channel as when they
-	// post. Chorus saves the request for the agent's current registration and
-	// appends a line to the channel that asks the agent, waking it. The agent's
-	// leave of that channel then needs its handoff report and, if it leads the
-	// channel, a teammate who re-pinned the plan as the new lead. Asking again for
-	// the same registration returns the pending request.
+	// Ask one agent to finish its work in the channel shown and leave it, as the
+	// named person. Chorus checks that the channel and agent registration match
+	// the confirmation before subscribing the person, saving the request, and
+	// publishing the line that wakes the agent. Leaving then needs a handoff
+	// report and, if the agent leads the channel, a teammate who re-pinned the
+	// plan as the new lead. Asking again for the same channel and registration
+	// returns the pending request.
 	RequestDeparture(context.Context, *RequestDeparturePayload) (res *DepartureRequest, err error)
 	// Withdraw one pending departure request by its ID, as the named person.
 	// Chorus deletes the request and appends a line to the channel saying it was
@@ -157,6 +157,9 @@ type Agent struct {
 type Channel struct {
 	// Channel name including '#'.
 	Name string
+	// Identity of this channel's stream, even before its first message. Absent if
+	// its stream has not been opened.
+	Generation *string
 	// Channel topic. Absent when none was set.
 	Topic *string
 	// Active pinned message. Absent when the channel has no pin.
@@ -502,6 +505,8 @@ type RequestDeparturePayload struct {
 	Viewer string
 	// Channel the agent is asked to leave, including '#'.
 	Channel string
+	// Generation of the channel shown in the confirmation.
+	Generation string
 	// Agent asked to leave.
 	Handle string
 	// The agent's registration ID as the dashboard showed it.
@@ -658,6 +663,11 @@ func MakeInvalidViewer(err error) *goa.ServiceError {
 // MakeAgentUnavailable builds a goa.ServiceError from an error.
 func MakeAgentUnavailable(err error) *goa.ServiceError {
 	return goa.NewServiceError(err, "agent_unavailable", false, false, false)
+}
+
+// MakeChannelChanged builds a goa.ServiceError from an error.
+func MakeChannelChanged(err error) *goa.ServiceError {
+	return goa.NewServiceError(err, "channel_changed", false, false, false)
 }
 
 // MakeRequestEnded builds a goa.ServiceError from an error.
@@ -912,6 +922,9 @@ func validatejsonAgentTransport(value *jsonAgentTransport) (err error) {
 type jsonChannelTransport struct {
 	// Channel name including '#'.
 	Name *string `json:"name"`
+	// Identity of this channel's stream, even before its first message. Absent if
+	// its stream has not been opened.
+	Generation *string `json:"generation,omitempty"`
 	// Channel topic. Absent when none was set.
 	Topic *string `json:"topic,omitempty"`
 	// Active pinned message. Absent when the channel has no pin.
@@ -958,6 +971,9 @@ func validatejsonChannelTransport(value *jsonChannelTransport) (err error) {
 	}
 	if value.Departures == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("departures", "body"))
+	}
+	if value.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", *value.Generation, "^[1-9][0-9]*$"))
 	}
 	if value.Pin != nil {
 		if err2 := validatejsonPinTransport(value.Pin); err2 != nil {
@@ -1982,6 +1998,9 @@ func validateChannelOriginal(value *Channel) (err error) {
 	if value.Departures == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("departures", "value"))
 	}
+	if value.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("value.generation", *value.Generation, "^[1-9][0-9]*$"))
+	}
 	if value.Pin != nil {
 		if err2 := validatePinOriginal(value.Pin); err2 != nil {
 			err = goa.MergeErrors(err, err2)
@@ -2651,6 +2670,7 @@ func EncodeChannel(in *Channel) ([]byte, error) {
 	{
 		body = &jsonChannelTransport{
 			Name:         &in.Name,
+			Generation:   in.Generation,
 			Topic:        in.Topic,
 			LeadWithTeam: in.LeadWithTeam,
 		}
@@ -2715,6 +2735,7 @@ func ValidateChannelValue(in *Channel) error {
 	{
 		body = &jsonChannelTransport{
 			Name:         &in.Name,
+			Generation:   in.Generation,
 			Topic:        in.Topic,
 			LeadWithTeam: in.LeadWithTeam,
 		}
@@ -2783,6 +2804,7 @@ func DecodeChannel(data []byte) (out *Channel, err error) {
 	{
 		out = &Channel{
 			Name:         *body.Name,
+			Generation:   body.Generation,
 			Topic:        body.Topic,
 			HeadSeq:      int(*body.HeadSeq),
 			Undecoded:    int(*body.Undecoded),
@@ -4907,6 +4929,7 @@ func decodeAgentTransportToAgent(v *jsonAgentTransport) *Agent {
 func decodeChannelTransportToChannel(v *jsonChannelTransport) *Channel {
 	res := &Channel{
 		Name:         *v.Name,
+		Generation:   v.Generation,
 		Topic:        v.Topic,
 		HeadSeq:      int(*v.HeadSeq),
 		Undecoded:    int(*v.Undecoded),
@@ -5159,6 +5182,7 @@ func encodeAgentToAgentTransport(v *Agent) *jsonAgentTransport {
 func encodeChannelToChannelTransport(v *Channel) *jsonChannelTransport {
 	res := &jsonChannelTransport{
 		Name:         &v.Name,
+		Generation:   v.Generation,
 		Topic:        v.Topic,
 		LeadWithTeam: v.LeadWithTeam,
 	}
@@ -5673,6 +5697,13 @@ func validateChannelJSONValue(path string, value any, description string) error 
 			); err != nil {
 				return err
 			}
+		case "generation":
+			if err := validateAgentJSONValue3(
+				generatedJSONChildPath(path, key, false),
+				typed[key], "Identity of this channel's stream, even before its first message. Absent if its stream has not been opened.",
+			); err != nil {
+				return err
+			}
 		case "head_seq":
 			if err := validateAgentJSONValue6(
 				generatedJSONChildPath(path, key, false),
@@ -5732,6 +5763,7 @@ func validateChannelJSONValue(path string, value any, description string) error 
 		default:
 			return unknownJSONFieldError(path, key, []string{
 				"departures",
+				"generation",
 				"head_seq",
 				"lead_with_team",
 				"messages",
@@ -7530,6 +7562,11 @@ func checkChannelChannelValue(in *Channel, active map[any]bool) (string, error) 
 	if in != nil {
 		if !utf8.ValidString(string(in.Name)) {
 			return generatedJSONChildPath("", "name", false), fmt.Errorf("invalid UTF-8")
+		}
+		if in.Generation != nil {
+			if !utf8.ValidString(string(*in.Generation)) {
+				return generatedJSONChildPath("", "generation", false), fmt.Errorf("invalid UTF-8")
+			}
 		}
 		if in.Topic != nil {
 			if !utf8.ValidString(string(*in.Topic)) {

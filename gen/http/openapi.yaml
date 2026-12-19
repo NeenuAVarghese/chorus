@@ -285,7 +285,7 @@ paths:
             tags:
                 - view
             summary: request_departure view
-            description: Ask one agent to finish its work in one channel and leave it, as the named person. The person is registered and subscribed to the channel as when they post. Chorus saves the request for the agent's current registration and appends a line to the channel that asks the agent, waking it. The agent's leave of that channel then needs its handoff report and, if it leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same registration returns the pending request.
+            description: Ask one agent to finish its work in the channel shown and leave it, as the named person. Chorus checks that the channel and agent registration match the confirmation before subscribing the person, saving the request, and publishing the line that wakes the agent. Leaving then needs a handoff report and, if the agent leads the channel, a teammate who re-pinned the plan as the new lead. Asking again for the same channel and registration returns the pending request.
             operationId: view#request_departure
             parameters:
                 - name: swarm
@@ -307,6 +307,7 @@ paths:
                     $ref: '#/definitions/ViewRequestDepartureRequestBody'
                     required:
                         - channel
+                        - generation
                         - handle
                         - registration_id
             responses:
@@ -327,6 +328,8 @@ paths:
                         invalid_viewer: The viewer handle is reserved or belongs to an active agent or local service.
 
                         agent_unavailable: The handle is not a present agent subscribed to the channel, or its registration is no longer the one named.
+
+                        channel_changed: The confirmed channel was replaced. Open the current channel before asking the agent again.
                     schema:
                         $ref: '#/definitions/ViewRequestDepartureInvalidViewerResponseBody'
                     examples:
@@ -835,6 +838,11 @@ definitions:
                       requested_unix: 1793467312
                       seq: 40
                       waiting_for: report
+            generation:
+                type: string
+                description: Identity of this channel's stream, even before its first message. Absent if its stream has not been opened.
+                example: "5"
+                pattern: ^[1-9][0-9]*$
             head_seq:
                 type: integer
                 description: Sequence number of the latest message published to the channel.
@@ -976,6 +984,7 @@ definitions:
                   requested_unix: 1793467312
                   seq: 40
                   waiting_for: report
+            generation: "5"
             head_seq: 14
             lead_with_team: lead
             messages:
@@ -1951,6 +1960,7 @@ definitions:
                           requested_unix: 1793467312
                           seq: 40
                           waiting_for: report
+                      generation: "5"
                       head_seq: 14
                       lead_with_team: lead
                       messages:
@@ -2065,6 +2075,7 @@ definitions:
                           requested_unix: 1793467312
                           seq: 40
                           waiting_for: report
+                      generation: "5"
                       head_seq: 14
                       lead_with_team: lead
                       messages:
@@ -2179,6 +2190,7 @@ definitions:
                           requested_unix: 1793467312
                           seq: 40
                           waiting_for: report
+                      generation: "5"
                       head_seq: 14
                       lead_with_team: lead
                       messages:
@@ -2679,6 +2691,7 @@ definitions:
                       requested_unix: 1793467312
                       seq: 40
                       waiting_for: report
+                  generation: "5"
                   head_seq: 14
                   lead_with_team: lead
                   messages:
@@ -2793,6 +2806,7 @@ definitions:
                       requested_unix: 1793467312
                       seq: 40
                       waiting_for: report
+                  generation: "5"
                   head_seq: 14
                   lead_with_team: lead
                   messages:
@@ -2907,6 +2921,7 @@ definitions:
                       requested_unix: 1793467312
                       seq: 40
                       waiting_for: report
+                  generation: "5"
                   head_seq: 14
                   lead_with_team: lead
                   messages:
@@ -4095,6 +4110,49 @@ definitions:
             - temporary
             - timeout
             - fault
+    ViewRequestDepartureChannelChangedResponseBody:
+        title: 'Mediatype identifier: application/vnd.goa.error; view=default'
+        type: object
+        properties:
+            fault:
+                type: boolean
+                description: Is the error a server-side fault?
+                example: true
+            id:
+                type: string
+                description: ID is a unique identifier for this particular occurrence of the problem.
+                example: 123abc
+            message:
+                type: string
+                description: Message is a human-readable explanation specific to this occurrence of the problem.
+                example: parameter 'p' must be an integer
+            name:
+                type: string
+                description: Name is the name of this class of errors.
+                example: bad_request
+            temporary:
+                type: boolean
+                description: Is the error temporary?
+                example: false
+            timeout:
+                type: boolean
+                description: Is the error a timeout?
+                example: true
+        description: Error response result type (default view)
+        example:
+            fault: true
+            id: 123abc
+            message: parameter 'p' must be an integer
+            name: bad_request
+            temporary: false
+            timeout: true
+        required:
+            - name
+            - id
+            - message
+            - temporary
+            - timeout
+            - fault
     ViewRequestDepartureInvalidViewerResponseBody:
         title: 'Mediatype identifier: application/vnd.goa.error; view=default'
         type: object
@@ -4147,6 +4205,11 @@ definitions:
                 description: Channel the agent is asked to leave, including '#'.
                 example: '#docs'
                 pattern: ^#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$
+            generation:
+                type: string
+                description: Generation of the channel shown in the confirmation.
+                example: "4"
+                pattern: ^[1-9][0-9]*$
             handle:
                 type: string
                 description: Agent asked to leave.
@@ -4159,10 +4222,12 @@ definitions:
                 minLength: 1
         example:
             channel: '#docs'
+            generation: "4"
             handle: api
             registration_id: 8d3f6a10-2c4b-4e7a-b1f9-5a6c7d8e9f01
         required:
             - channel
+            - generation
             - handle
             - registration_id
     ViewSeenInvalidPositionResponseBody:

@@ -63,6 +63,8 @@ type PostMessageRequestBody struct {
 type RequestDepartureRequestBody struct {
 	// Channel the agent is asked to leave, including '#'.
 	Channel string `form:"channel" json:"channel" xml:"channel"`
+	// Generation of the channel shown in the confirmation.
+	Generation string `form:"generation" json:"generation" xml:"generation"`
 	// Agent asked to leave.
 	Handle string `form:"handle" json:"handle" xml:"handle"`
 	// The agent's registration ID as the dashboard showed it.
@@ -416,6 +418,25 @@ type RequestDepartureAgentUnavailableResponseBody struct {
 	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
 }
 
+// RequestDepartureChannelChangedResponseBody is the type of the "view" service
+// "request_departure" endpoint HTTP response body for the "channel_changed"
+// error.
+type RequestDepartureChannelChangedResponseBody struct {
+	// Name is the name of this class of errors.
+	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// ID is a unique identifier for this particular occurrence of the problem.
+	ID *string `form:"id,omitempty" json:"id,omitempty" xml:"id,omitempty"`
+	// Message is a human-readable explanation specific to this occurrence of the
+	// problem.
+	Message *string `form:"message,omitempty" json:"message,omitempty" xml:"message,omitempty"`
+	// Is the error temporary?
+	Temporary *bool `form:"temporary,omitempty" json:"temporary,omitempty" xml:"temporary,omitempty"`
+	// Is the error a timeout?
+	Timeout *bool `form:"timeout,omitempty" json:"timeout,omitempty" xml:"timeout,omitempty"`
+	// Is the error a server-side fault?
+	Fault *bool `form:"fault,omitempty" json:"fault,omitempty" xml:"fault,omitempty"`
+}
+
 // WithdrawDepartureInvalidViewerResponseBody is the type of the "view" service
 // "withdraw_departure" endpoint HTTP response body for the "invalid_viewer"
 // error.
@@ -587,6 +608,9 @@ type DepartedResponseBody struct {
 type ChannelResponseBody struct {
 	// Channel name including '#'.
 	Name *string `form:"name,omitempty" json:"name,omitempty" xml:"name,omitempty"`
+	// Identity of this channel's stream, even before its first message. Absent if
+	// its stream has not been opened.
+	Generation *string `form:"generation,omitempty" json:"generation,omitempty" xml:"generation,omitempty"`
 	// Channel topic. Absent when none was set.
 	Topic *string `form:"topic,omitempty" json:"topic,omitempty" xml:"topic,omitempty"`
 	// Active pinned message. Absent when the channel has no pin.
@@ -1058,6 +1082,7 @@ func NewPostMessageRequestBody(p *view.PostMessagePayload) *PostMessageRequestBo
 func NewRequestDepartureRequestBody(p *view.RequestDeparturePayload) *RequestDepartureRequestBody {
 	body := &RequestDepartureRequestBody{
 		Channel:        p.Channel,
+		Generation:     p.Generation,
 		Handle:         p.Handle,
 		RegistrationID: p.RegistrationID,
 	}
@@ -1407,6 +1432,21 @@ func NewRequestDepartureInvalidViewer(body *RequestDepartureInvalidViewerRespons
 // NewRequestDepartureAgentUnavailable builds a view service request_departure
 // endpoint agent_unavailable error.
 func NewRequestDepartureAgentUnavailable(body *RequestDepartureAgentUnavailableResponseBody) *goa.ServiceError {
+	v := &goa.ServiceError{
+		Name:      *body.Name,
+		ID:        *body.ID,
+		Message:   *body.Message,
+		Temporary: *body.Temporary,
+		Timeout:   *body.Timeout,
+		Fault:     *body.Fault,
+	}
+
+	return v
+}
+
+// NewRequestDepartureChannelChanged builds a view service request_departure
+// endpoint channel_changed error.
+func NewRequestDepartureChannelChanged(body *RequestDepartureChannelChangedResponseBody) *goa.ServiceError {
 	v := &goa.ServiceError{
 		Name:      *body.Name,
 		ID:        *body.ID,
@@ -2031,6 +2071,30 @@ func ValidateRequestDepartureAgentUnavailableResponseBody(body *RequestDeparture
 	return
 }
 
+// ValidateRequestDepartureChannelChangedResponseBody runs the validations
+// defined on RequestDepartureChannelChangedResponseBody
+func ValidateRequestDepartureChannelChangedResponseBody(body *RequestDepartureChannelChangedResponseBody) (err error) {
+	if body.Name == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("name", "body"))
+	}
+	if body.ID == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("id", "body"))
+	}
+	if body.Message == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("message", "body"))
+	}
+	if body.Temporary == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("temporary", "body"))
+	}
+	if body.Timeout == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("timeout", "body"))
+	}
+	if body.Fault == nil {
+		err = goa.MergeErrors(err, goa.MissingFieldError("fault", "body"))
+	}
+	return
+}
+
 // ValidateWithdrawDepartureInvalidViewerResponseBody runs the validations
 // defined on WithdrawDepartureInvalidViewerResponseBody
 func ValidateWithdrawDepartureInvalidViewerResponseBody(body *WithdrawDepartureInvalidViewerResponseBody) (err error) {
@@ -2322,6 +2386,9 @@ func ValidateChannelResponseBody(body *ChannelResponseBody) (err error) {
 	if body.Departures == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("departures", "body"))
 	}
+	if body.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern("body.generation", *body.Generation, "^[1-9][0-9]*$"))
+	}
 	if body.Pin != nil {
 		if err2 := validatePinResponseBody(body.Pin, "body.pin"); err2 != nil {
 			err = goa.MergeErrors(err, err2)
@@ -2384,6 +2451,9 @@ func validateChannelResponseBody(body *ChannelResponseBody, path string) (err er
 	}
 	if body.Departures == nil {
 		err = goa.MergeErrors(err, goa.MissingFieldError("departures", path))
+	}
+	if body.Generation != nil {
+		err = goa.MergeErrors(err, goa.ValidatePattern(path+".generation", *body.Generation, "^[1-9][0-9]*$"))
 	}
 	if body.Pin != nil {
 		if err2 := validatePinResponseBody(body.Pin, path+".pin"); err2 != nil {

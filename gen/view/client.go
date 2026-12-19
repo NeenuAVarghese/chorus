@@ -125,6 +125,7 @@ func (c *Client) PostMessage(ctx context.Context, p *PostMessagePayload) (res *P
 // RequestDeparture may return the following errors:
 //   - "invalid_viewer" (type *goa.ServiceError): The viewer handle is reserved or belongs to an active agent or local service.
 //   - "agent_unavailable" (type *goa.ServiceError): The handle is not a present agent subscribed to the channel, or its registration is no longer the one named.
+//   - "channel_changed" (type *goa.ServiceError): The confirmed channel was replaced. Open the current channel before asking the agent again.
 //   - error: internal error
 func (c *Client) RequestDeparture(ctx context.Context, p *RequestDeparturePayload) (res *DepartureRequest, err error) {
 	var ires any

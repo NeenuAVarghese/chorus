@@ -3960,15 +3960,18 @@
   // so O(1) popover checks never walk the entire document unless a poll replaced the node.
   const agentAnchorByDetails = new WeakMap();
 
+  // Agent card controls keep their DOM identity for as long as their action
+  // and target are valid, independently of the card's changing status text.
+  const agentCardParts = new WeakMap();
+
   // leaveUI holds the details card's own progress in asking an agent to leave
-  // a channel, keyed by "<registration_id>:<#channel>". A registration ID
-  // names one session of one agent in one swarm, so nothing carries over to
-  // another swarm, to another agent with the same handle, or to a later
-  // session of the agent. confirming is the open confirmation, busy marks
-  // channels with a call in progress, and refusals holds the last refusal for
+  // a channel, keyed by registration and channel lifetime. Nothing carries
+  // over to a replacement channel or a new agent session. confirming is the
+  // open confirmation, busy marks channels with a call in progress, and
+  // refusals holds the last refusal for
   // each. The view and the latest accepted call for a channel determine
   // whether it has a pending request.
-  const leaveUI = { confirming: "", busy: new Set(), refusals: new Map() };
+  const leaveUI = { confirming: null, busy: new Set(), refusals: new Map() };
 
   // LEAVE_WAITING says what a pending request waits for, by the view's
   // waiting_for value.
@@ -4042,7 +4045,7 @@
     if (preview) direct?.removeAttribute("aria-describedby");
     agentAnchorByDetails.delete(detailsEl);
     const returnKey = detailsEl.dataset.returnFocusKey || "";
-    leaveUI.confirming = "";
+    leaveUI.confirming = null;
     leaveUI.refusals.clear();
     delete detailsEl.dataset.agent;
     delete detailsEl.dataset.returnFocusKey;
@@ -4217,8 +4220,15 @@
     root.replaceChildren(...nodes);
   }
 
-  // showAgent renders human-friendly participant status without server jargon.
+  // showAgent updates the participant's facts and keeps actions attached
+  // during ordinary live updates so native pointer and keyboard input finish.
   function showAgent(root, agent, state, actions, latest) {
+    const me = personHandle(state);
+    const scope = [state.activeSwarm, me, agent.handle, agent.registration_id, agent.registered !== false];
+    const part = (node, kind, { target = "", section = false } = {}) => {
+      agentCardParts.set(node, { key: JSON.stringify([...scope, kind, target]), section });
+      return node;
+    };
     const closeDrawer = () => closeAgentDrawer(root, true);
     root.onkeydown = (ev) => {
       if (ev.key === "Escape") {
@@ -4226,7 +4236,7 @@
         closeDrawer();
       }
     };
-    const close = iconButton("close", "Close", "close-agent", closeDrawer);
+    const close = part(iconButton("close", "Close", "close-agent", closeDrawer), "close");
     const { isHuman, statusText } = participantPresence(agent, latest);
 
     const channelNotes = [];
@@ -4255,11 +4265,11 @@
 
     const modelHint = agent.model || "";
     const nodes = [
-      element("div", "details-heading",
+      part(element("div", "details-heading",
         element("h3", "details-agent-title",
           avatarNode(agent.handle, state, modelHint, isHuman),
           `@${agent.handle}`),
-        close),
+        close), "heading", { section: true }),
     ];
     if (agent.role) {
       const roleP = element("p", "agent-role");
@@ -4268,7 +4278,7 @@
         count: 0,
         onInspect: (h, el) => actions?.inspectAgent?.(h, el),
       });
-      nodes.push(roleP);
+      nodes.push(part(roleP, "role", { target: agent.role }));
     }
     nodes.push(facts);
     if (agent.wake_problem === "no_wake_route") {
@@ -4279,33 +4289,68 @@
       ));
     }
 
-    const me = personHandle(state);
     const actionRow = element("div", "detail-actions");
     if (agent.terminal_available) {
-      actionRow.append(actionButton("Terminal", `terminal:${agent.handle}`, () => {
+      const terminal = actionButton("Terminal", `terminal:${agent.handle}`, () => {
         closeAgentDrawer(root, false);
         actions.openTerminal(agent.handle);
-      }, "btn-tonal"));
+      }, "btn-tonal");
+      actionRow.append(part(terminal, "terminal"));
     }
     // Sam can message sam: only the person's exact handle has no action.
     if (agent.handle !== me) {
-      actionRow.append(
-        actionButton(["Direct message ", handleBadgeNode(agent.handle, state, "", isHuman, modelHint)], `dm:${agent.handle}`, () => {
-          closeAgentDrawer(root, false);
-          actions.composeDM?.(agent.handle);
-        }, "btn-tonal"));
+      const badge = part(handleBadgeNode(agent.handle, state, "", isHuman, modelHint),
+        "dm-badge", { target: modelHint });
+      const dm = actionButton(["Direct message ", badge], `dm:${agent.handle}`, () => {
+        closeAgentDrawer(root, false);
+        actions.composeDM?.(agent.handle);
+      }, "btn-tonal");
+      actionRow.append(part(dm, "dm", { section: true }));
     }
-    const leave = leaveControls(root, agent, state, actions);
+    const leave = leaveControls(root, agent, state, actions, part);
     actionRow.append(...leave.actions);
     // An open confirmation takes the place of the card's actions, so the
     // only thing to act on beside it is the one channel it names.
     if (leave.confirmation) {
       nodes.push(leave.confirmation);
     } else if (actionRow.children.length) {
-      nodes.push(actionRow);
+      nodes.push(part(actionRow, "actions", { section: true }));
     }
     nodes.push(...leave.pending);
-    replaceKeepingFocus(root, nodes);
+    const active = document.activeElement;
+    const focusKey = root.contains(active) ? active.dataset.focusKey : null;
+    syncAgentCardParts(root, nodes);
+    if (focusKey && !root.contains(active)) {
+      [...root.querySelectorAll("[data-focus-key]")]
+        .find((node) => node.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
+    }
+  }
+
+  // syncAgentCardParts replaces changing facts and obsolete actions. Keep
+  // each matched section and control in place, including its listeners.
+  function syncAgentCardParts(parent, next) {
+    const previous = [...parent.children];
+    const byKey = new Map();
+    for (const node of previous) {
+      const part = agentCardParts.get(node);
+      if (part) byKey.set(part.key, node);
+    }
+    const children = next.map((node) => {
+      const part = agentCardParts.get(node);
+      const current = part && byKey.get(part.key);
+      if (!current) return node;
+      if (node.tagName === "BUTTON") current.disabled = node.disabled;
+      if (part.section) syncAgentCardParts(current, [...node.children]);
+      return current;
+    });
+    const retained = new Set(children);
+    for (const node of previous) {
+      if (!retained.has(node)) node.remove();
+    }
+    for (const [index, child] of children.entries()) {
+      const atIndex = parent.children[index];
+      if (child !== atIndex) parent.insertBefore(child, atIndex || null);
+    }
   }
 
   // leaveControls lets the person ask agent to hand off its work and leave
@@ -4314,13 +4359,13 @@
   // and a block for each pending request: what the request waits for, and a
   // way to withdraw it. Only a present agent in the registration the view
   // shows can be asked, and never by itself.
-  function leaveControls(root, agent, state, actions) {
+  function leaveControls(root, agent, state, actions, part) {
     const result = { actions: [], confirmation: null, pending: [] };
     // A confirmation stays open only while this render shows it: one for a
     // session, channel or agent the card no longer offers, or for a channel
     // with a request made meanwhile, closes for good.
     const confirming = leaveUI.confirming;
-    leaveUI.confirming = "";
+    leaveUI.confirming = null;
     const me = personHandle(state);
     if (!isAgentParticipant(agent) || agent.registered === false || agent.gone ||
       !agent.registration_id || !me || agent.handle === me) {
@@ -4331,7 +4376,15 @@
     for (const name of channels) {
       const channel = (state.view.channels || []).find((ch) => ch.name === name);
       if (!channel) continue;
-      const key = `${agent.registration_id}:${name}`;
+      const generation = channel.generation;
+      if (!generation) {
+        const note = element("p", "agent-leave-status",
+          `Ask to leave ${name} after the agent rejoins or someone posts in the channel.`);
+        result.pending.push(part(note, "channel-without-stream", { target: name }));
+        continue;
+      }
+      const target = [name, generation];
+      const key = JSON.stringify([agent.registration_id, ...target]);
       const focusKey = `${agent.handle}:${name}`;
       const pending = pendingLeaveRequest(channel, agent, state.acceptedLeaveCalls);
       const refusal = leaveUI.refusals.has(key) ? leaveRefusal(leaveUI.refusals.get(key)) : null;
@@ -4356,23 +4409,25 @@
         withdraw.dataset.focusKey = `leave-withdraw:${focusKey}`;
         withdraw.disabled = busy;
         withdraw.addEventListener("click", () => {
-          run(() => actions.withdrawLeaveRequest(pending, agent.registration_id), () => {});
+          run(() => actions.withdrawLeaveRequest(pending, agent.registration_id, generation), () => {});
         });
-        result.pending.push(element("div", "agent-leave",
+        const request = [...target, pending.id];
+        const buttons = part(element("div", "agent-leave-actions", part(withdraw, "withdraw", { target: request })),
+          "pending-buttons", { target: request, section: true });
+        result.pending.push(part(element("div", "agent-leave",
           element("p", "agent-leave-status", `Asked to leave ${name} · ${LEAVE_WAITING[pending.waiting_for]}`),
-          ...(refusal ? [refusal] : []),
-          element("div", "agent-leave-actions", withdraw)));
+          ...(refusal ? [refusal] : []), buttons), "pending", { target: request, section: true }));
         continue;
       }
       const askAction = actionButton(`Ask to leave ${name}`, `leave:${focusKey}`, () => {
-        leaveUI.confirming = key;
+        leaveUI.confirming = { key };
         leaveUI.refusals.delete(key);
         rerender();
       }, "btn-tonal");
       askAction.disabled = busy;
-      result.actions.push(askAction);
-      if (confirming !== key) continue;
-      leaveUI.confirming = key;
+      result.actions.push(part(askAction, "ask-to-leave", { target }));
+      if (confirming?.key !== key) continue;
+      leaveUI.confirming = confirming;
       // Cancel takes over the focus key of the action it hides, so focus
       // moves to Cancel and returns to the action.
       const cancel = element("button", "btn-tonal btn-sm", "Cancel");
@@ -4380,7 +4435,7 @@
       cancel.dataset.focusKey = `leave:${focusKey}`;
       cancel.disabled = busy;
       cancel.addEventListener("click", () => {
-        leaveUI.confirming = "";
+        leaveUI.confirming = null;
         rerender();
       });
       const ask = element("button", "btn-primary btn-sm", `Ask to leave ${name}`);
@@ -4388,8 +4443,8 @@
       ask.dataset.focusKey = `leave-confirm:${focusKey}`;
       ask.disabled = busy;
       ask.addEventListener("click", () => {
-        run(() => actions.askToLeave(agent.handle, name, agent.registration_id), () => {
-          if (leaveUI.confirming === key) leaveUI.confirming = "";
+        run(() => actions.askToLeave(agent.handle, name, agent.registration_id, generation), () => {
+          if (leaveUI.confirming === confirming) leaveUI.confirming = null;
         });
       });
       // Chorus names the lead that waits for a teammate to re-pin the
@@ -4399,14 +4454,16 @@
         : "";
       const stays = channels.length > 1 ? "Its other channels and its terminal stay open." : "Its terminal stays open.";
       const title = `Ask @${agent.handle} to leave ${name}?`;
+      const buttons = part(element("div", "agent-leave-actions",
+        part(ask, "confirm-leave", { target }), part(cancel, "cancel-leave", { target })),
+        "confirmation-buttons", { target, section: true });
       const confirmation = element("div", "agent-leave is-confirming",
         element("p", "agent-leave-title", title),
         element("p", "agent-leave-status", `@${agent.handle} will finish or hand off its work.${lead} ${stays}`),
-        ...(refusal ? [refusal] : []),
-        element("div", "agent-leave-actions", ask, cancel));
+        ...(refusal ? [refusal] : []), buttons);
       confirmation.setAttribute("role", "group");
       confirmation.setAttribute("aria-label", title);
-      result.confirmation = confirmation;
+      result.confirmation = part(confirmation, "confirmation", { target, section: true });
     }
     return result;
   }
@@ -4417,7 +4474,7 @@
   // this session and channel stands until the next view replaces them all.
   function pendingLeaveRequest(channel, agent, accepted) {
     const call = (accepted || []).find((c) =>
-      c.registration === agent.registration_id && c.channel === channel.name);
+      c.registration === agent.registration_id && c.channel === channel.name && c.generation === channel.generation);
     if (call) return call.request;
     return (channel.departures || []).find((d) => d.handle === agent.handle) || null;
   }

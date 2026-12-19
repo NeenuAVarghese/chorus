@@ -102,6 +102,9 @@ var (
 	// a registered agent subscribed to the channel under the registration the
 	// dashboard showed.
 	errDepartureAgentUnavailable = fmt.Errorf("%w: the agent is not in this channel under the registration shown", errInvalidCallerState)
+	// errDepartureChannelChanged refuses a confirmation after the channel
+	// was removed or replaced under the same name.
+	errDepartureChannelChanged = fmt.Errorf("%w: the channel changed; reopen the current channel and ask again", errInvalidCallerState)
 	// errDepartureRequestEnded refuses a withdrawal of a request that is no
 	// longer pending.
 	errDepartureRequestEnded = fmt.Errorf("%w: the departure request is no longer pending", errInvalidCallerState)
@@ -124,6 +127,8 @@ func (v *viewService) RequestDeparture(
 		return nil, genview.MakeInvalidViewer(err)
 	case errors.Is(err, errDepartureAgentUnavailable):
 		return nil, genview.MakeAgentUnavailable(err)
+	case errors.Is(err, errDepartureChannelChanged):
+		return nil, genview.MakeChannelChanged(err)
 	default:
 		return res, err
 	}
@@ -168,7 +173,8 @@ func (v *viewService) requestDeparture(
 	if sw, err = v.svc.registerParticipant(ctx, p.Viewer, p.Swarm, humanModel, nil, nil); err != nil {
 		return nil, err
 	}
-	return sw.requestDeparture(ctx, p.Viewer, p.Channel, p.Handle, p.RegistrationID)
+	lifetime := ChannelLifetime{Name: p.Channel, Generation: p.Generation}
+	return sw.requestDeparture(ctx, p.Viewer, p.Handle, p.RegistrationID, lifetime)
 }
 
 // withdrawDeparture registers the viewer as a person and, under the agent's
@@ -199,15 +205,15 @@ func (v *viewService) withdrawDeparture(ctx context.Context, swarm, viewer, id s
 	return sw.withdrawDeparture(ctx, viewer, key, id)
 }
 
-// requestDeparture saves and announces by's request that the registration
-// registrationID of handle leave channel, and returns it for the dashboard.
+// requestDeparture checks that the registration and channel lifetime shown in
+// the confirmation are current, then saves and announces by's request.
 // The caller registered by. Asking again for the same registration returns
 // the pending request, finishing the publication of its line if an earlier
 // attempt stopped before that. Everything the result reports comes from the
 // channel's members read before the line is published, so once the agent is
 // asked, nothing left can fail the request.
 func (s *swarmHandle) requestDeparture(
-	ctx context.Context, by, channel, handle, registrationID string,
+	ctx context.Context, by, handle, registrationID string, lifetime ChannelLifetime,
 ) (*genview.DepartureRequest, error) {
 	ctx, release, err := acquireHandleLease(ctx, s.rdb, handle)
 	if err != nil {
@@ -218,8 +224,18 @@ func (s *swarmHandle) requestDeparture(
 		return nil, fmt.Errorf("sync swarm before a departure request: %w", err)
 	}
 	snap := s.state.Map()
+	channel := lifetime.Name
 	if !s.askable(snap, handle, channel, registrationID) {
 		return nil, errDepartureAgentUnavailable
+	}
+	// This subscriber cannot leave while its registration lease is held,
+	// so the channel cannot disappear between this check and the request.
+	generation, err := s.currentChannelGeneration(ctx, channel)
+	if err != nil {
+		return nil, err
+	}
+	if generation != lifetime.Generation {
+		return nil, errDepartureChannelChanged
 	}
 	members, err := s.channelMembers(ctx, snap, channel)
 	if err != nil {
