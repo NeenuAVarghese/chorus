@@ -2437,28 +2437,35 @@ func (s *swarmHandle) readOrWait(
 		}()
 		if lease != nil {
 			*lease, err = s.startWatchLease(ctx, agent)
-			if err != nil {
+			if err != nil && !watchInterruptedByShutdown(ctx, err) {
 				return unreadBatch{}, err
 			}
 			defer func() {
 				outcome, closeErr := lease.close(ctx)
-				err = errors.Join(err, closeErr)
-				// The daemon ended this request. Once its lease is gone, the
-				// client can start a new wait against the replacement daemon.
-				if closeErr == nil && (outcome == leaseChanged || outcome == leaseLost) &&
-					errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), ErrServerStopping) {
-					err = fmt.Errorf("%w: %w", errWatchLeaseLost, ErrServerStopping)
-				}
-				if len(batch.lines) == 0 || err != nil {
+				if closeErr != nil {
+					err = errors.Join(err, closeErr)
 					return
 				}
-				switch outcome {
-				case leaseHeldElsewhere:
-					err = errWatchReplaced
-				case leaseLost:
-					err = lease.lost(ctx)
+				if len(batch.lines) > 0 && err == nil {
+					switch outcome {
+					case leaseHeldElsewhere:
+						err = errWatchReplaced
+					case leaseLost:
+						err = lease.lost(ctx)
+					}
+				}
+				// Report a restart only after this request's lease is gone.
+				if watchInterruptedByShutdown(ctx, err) {
+					if outcome == leaseHeldElsewhere {
+						err = errWatchReplaced
+					} else {
+						err = errWatchServerStopped
+					}
 				}
 			}()
+			if err != nil {
+				return unreadBatch{}, err
+			}
 		}
 	}
 	if err := s.touchAgent(ctx, agent, s.clock(), false); err != nil {

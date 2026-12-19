@@ -42,9 +42,13 @@ func (w *watchService) Collect(
 	ctx context.Context, p *genwatch.CollectPayload,
 ) (result *genwatch.CollectResult, err error) {
 	ctx, span := startToolSpan(ctx, w.svc.tracer, "watch.collect", "", p.Agent)
+	var lease *watchLease
+	if p.WaitSec > 0 {
+		lease = new(watchLease)
+	}
 	defer func() {
 		finishSpan(span, err)
-		err = watchCallerError(err)
+		err = watchWaitError(ctx, lease, err)
 	}()
 
 	caller, err := w.svc.resolveTerminalAgent(ctx, p.Agent, p.WaitSec > 0)
@@ -57,7 +61,6 @@ func (w *watchService) Collect(
 	if p.From != nil {
 		from = *p.From
 	}
-	var lease watchLease
 	fresh := p.Fresh && p.WaitSec > 0
 	collect := func(ctx context.Context, agent, from string, limit int, mentionsOnly bool) (unreadBatch, error) {
 		if fresh {
@@ -69,7 +72,7 @@ func (w *watchService) Collect(
 		fresh = false
 		return batch, err
 	}
-	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, collect, caller.watch, &lease)
+	batch, err := sw.readOrWait(ctx, p.Agent, from, p.WaitSec, p.Limit, p.MentionsOnly, collect, caller.watch, lease)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +89,7 @@ func (w *watchService) Collect(
 		}
 	}
 	confirmation := &genwatch.WatchConfirmation{Swarm: sw.name, Positions: positions}
-	if lease.token != "" {
+	if lease != nil {
 		confirmation.WatchToken = &lease.token
 	}
 	return &genwatch.CollectResult{
@@ -129,6 +132,15 @@ func (w *watchService) Confirm(ctx context.Context, p *genwatch.ConfirmPayload) 
 		}
 	}
 	return nil
+}
+
+// watchWaitError maps a daemon shutdown before a blocking request attempts to
+// acquire a lease. Once attempted, the wait's owner decides after cleanup.
+func watchWaitError(ctx context.Context, lease *watchLease, err error) error {
+	if lease != nil && lease.token == "" && watchInterruptedByShutdown(ctx, err) {
+		err = errWatchServerStopped
+	}
+	return watchCallerError(err)
 }
 
 // watchCallerError maps membership conflicts to the generated transport error.

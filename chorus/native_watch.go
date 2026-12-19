@@ -19,9 +19,10 @@ func (w *watchService) ClaimWake(
 	ctx context.Context, p *genwatch.ClaimWakePayload,
 ) (_ *genwatch.ClaimWakeResult, err error) {
 	ctx, span := startToolSpan(ctx, w.svc.tracer, "watch.claim_wake", "", p.Agent)
+	var lease watchLease
 	defer func() {
 		finishSpan(span, err)
-		err = watchCallerError(err)
+		err = watchWaitError(ctx, &lease, err)
 	}()
 
 	from := ""
@@ -34,7 +35,6 @@ func (w *watchService) ClaimWake(
 	}
 	span.SetAttributes(attribute.String("chorus.swarm", sw.name))
 
-	var lease watchLease
 	claim := func(ctx context.Context, agent, from string, _ int, _ bool) (unreadBatch, error) {
 		return w.collectWakeOffer(ctx, lease, agent, from, p.ThreadID, registrationID)
 	}
