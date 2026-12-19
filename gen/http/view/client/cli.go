@@ -86,7 +86,7 @@ func BuildPostMessagePayload(viewPostMessageBody *string, viewPostMessageSwarm *
 		}
 		err = json.Unmarshal([]byte(*viewPostMessageBody), &body)
 		if err != nil {
-			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }'")
+			return nil, fmt.Errorf("invalid JSON for body, \nerror: %s, \nexample of valid JSON:\n%s", err, "'{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_position\": {\n         \"anchor\": \"9-0\",\n         \"generation\": \"1\"\n      },\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }'")
 		}
 		err = goa.MergeErrors(err, goa.ValidatePattern("body.sender", body.Sender, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"))
 		if !(body.Kind == "human" || body.Kind == "service") {
@@ -107,6 +107,11 @@ func BuildPostMessagePayload(viewPostMessageBody *string, viewPostMessageSwarm *
 		if body.ReplyTo != nil {
 			if *body.ReplyTo < 1 {
 				err = goa.MergeErrors(err, goa.InvalidRangeError("body.reply_to", *body.ReplyTo, 1, true))
+			}
+		}
+		if body.ReplyPosition != nil {
+			if err2 := validateMessagePositionRequestBody(body.ReplyPosition, "body.reply_position"); err2 != nil {
+				err = goa.MergeErrors(err, err2)
 			}
 		}
 		if err != nil {
@@ -132,6 +137,9 @@ func BuildPostMessagePayload(viewPostMessageBody *string, viewPostMessageSwarm *
 		Text:    body.Text,
 		ReplyTo: body.ReplyTo,
 		Pin:     body.Pin,
+	}
+	if body.ReplyPosition != nil {
+		v.ReplyPosition = marshalMessagePositionRequestBodyToViewMessagePosition(body.ReplyPosition)
 	}
 	{
 		var zero bool

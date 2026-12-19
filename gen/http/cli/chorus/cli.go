@@ -324,7 +324,7 @@ func viewPostMessageUsage() {
 
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Example:")
-	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view post-message --body '{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }' --swarm \"v\"")
+	fmt.Fprintf(os.Stderr, "    %s %s\n", os.Args[0], "view post-message --body '{\n      \"kind\": \"service\",\n      \"pin\": true,\n      \"reply_position\": {\n         \"anchor\": \"9-0\",\n         \"generation\": \"1\"\n      },\n      \"reply_to\": 5201900765074847246,\n      \"role\": \"nbb\",\n      \"sender\": \"HA\",\n      \"text\": \"16\",\n      \"to\": \"@u\"\n   }' --swarm \"v\"")
 }
 
 func viewSeenUsage() {

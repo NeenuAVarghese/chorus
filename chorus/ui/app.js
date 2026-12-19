@@ -3,7 +3,7 @@
 (() => {
   "use strict";
 
-  const { computeAttention: rawComputeAttention, questionKey, matchesMember, mentionedHandles, mentionsHandle } = window.ChorusStream;
+  const { computeAttention: rawComputeAttention, questionKey, positionKey, matchesMember, mentionedHandles, mentionsHandle } = window.ChorusStream;
   // SWARM_HASH_RE validates workspace identifiers in URL location hashes.
   const SWARM_HASH_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
   const conversationFilters = { all: "All", channels: "Channels", mine: "My DMs", team: "Team DMs" };
@@ -1040,7 +1040,9 @@
       if (peer && reply.target === `@${peer}`) source = reply.source || `@${me}`;
     }
     const message = findViewMessage(state.view, source, reply.seq);
-    return message && message.sender === reply.sender && message.sent_at_ms === reply.sentAtMs ? message : null;
+    if (!message || message.sender !== reply.sender || message.sent_at_ms !== reply.sentAtMs) return null;
+    if (reply.position && positionKey(message.position) !== positionKey(reply.position)) return null;
+    return message;
   }
 
   // syncComposerDraft saves the departing conversation's box and restores the
@@ -1066,7 +1068,7 @@
       updateCharCounter(textarea);
     }
     textarea.disabled = !key;
-    if (state.replyTo && !findReplyMessage(state.replyTo)) state.replyTo = null;
+    if (state.replyTo && !state.replyTo.position && !findReplyMessage(state.replyTo)) state.replyTo = null;
   }
 
   // composerTarget derives the concrete destination ("#channel" or "@agent")
@@ -1396,8 +1398,13 @@
 
   // recordAcceptedAnswer records the minimal ordering fact for a server-accepted
   // human post until startSwarmLoop installs the post-acceptance 200 view.
-  function recordAcceptedAnswer({ target, sender, seq, sentAtMs, text, replyToSeq }) {
-    if (!target || !sender || !seq) return;
+  function recordAcceptedAnswer({ target, sender, seq, sentAtMs, text, replyToSeq, replyPosition, standalone }) {
+    if (!target || !sender || !seq || standalone) return;
+    if (replyPosition) {
+      const peer = target.startsWith("@") ? target.slice(1) : "";
+      state.acceptedAnswers.push({ target, peer, sender, seq, sentAtMs, replyPosition });
+      return;
+    }
     if (target.startsWith("#")) {
       const mentions = [...mentionedHandles(text)];
       const replyTo = Number(replyToSeq) || 0;
@@ -1419,10 +1426,8 @@
     });
   }
 
-  // questionReply builds the reply that answers a question. A channel question
-  // is answered by a reply to that message. A direct question is answered by a
-  // message to its sender: each inbox numbers its own messages, so an answer in
-  // the sender's inbox cannot point at the question's number in the person's.
+  // questionReply keeps the position of the original, including for a direct
+  // reply whose answer goes in a different inbox.
   function questionReply(entry) {
     const { target, message } = entry;
     return {
@@ -1435,6 +1440,7 @@
       question: true,
       key: questionKey(entry),
       sentAtMs: message.sent_at_ms,
+      position: message.position,
     };
   }
 
@@ -1449,7 +1455,9 @@
     const reply = state.replyTo;
     const question = reply?.question ? reply : null;
     const message = reply ? findReplyMessage(reply) : null;
-    const text = question ? questionText(message?.text) : message?.text || "";
+    const text = message
+      ? question ? questionText(message.text) : message.text
+      : reply?.position ? "The original message is no longer available." : "";
     const stream = window.ChorusStream;
     // Keep the dock mounted unless the reply or its displayed content changes.
     const references = question ? stream.messageContextSignature(text, question.source, state.view) : "";
@@ -2210,11 +2218,13 @@
 
     // setReplyTo attaches the message at source/target and seq to the composer
     // and focuses #send-text (unless activated by touch). A question to the
-    // person docks with its card; direct replies quote the message in the
-    // composer without sending a cross-inbox sequence number.
+    // person docks with its card. Incoming messages use their stored position
+    // so a direct reply can identify the original in the person's inbox.
     setReplyTo(target, seq, sender, human = false, model = "", opts = {}) {
       const source = opts.source || target;
       const parentMsg = findViewMessage(state.view, source, seq);
+      const canReference = source.startsWith("#") ||
+        source === `@${currentUserHandle()}` && target === `@${sender}`;
       const attention = computeAttention(state.view, effectivePersonHandle());
       const asked = attention.questions.find((entry) => entry.target === source && entry.message.seq === seq);
       const reply = asked ? questionReply(asked) : {
@@ -2225,6 +2235,7 @@
         human: Boolean(human),
         model: String(model || ""),
         sentAtMs: parentMsg?.sent_at_ms,
+        position: canReference ? parentMsg?.position : undefined,
       };
       if (!findReplyMessage(reply)) return;
       state.replyTo = reply;
@@ -3457,22 +3468,26 @@
   }
 
   // publishHumanMessage validates and posts a human message to POST /swarms/{swarm}/messages,
-  // automatically falling back to workspace-scoped and numbered handles ("you-<swarm>", "-2", ...)
-  // when a handle is currently bound in another workspace or claimed by an agent.
+  // using the selected handle for an exact reply. Free posts can fall back to
+  // an available handle when the selected handle is already in use.
   async function publishHumanMessage(swarm, args) {
-    const { agent, to, text, reply_to } = args;
+    const { agent, to, text, reply_to, reply_position } = args;
     if (!swarm) throw new Error("Select a workspace before sending.");
     if (state.activeSwarm !== swarm || state.view?.swarm !== swarm) {
       throw new Error(`Return to workspace ${swarm} and wait for it to load before sending.`);
     }
     const scopedBase = scopedHumanHandle(swarm);
-    const candidates = [
+    const possibleSenders = reply_position ? [agent] : [
       agent,
       "you",
       scopedBase,
       ...Array.from({ length: 8 }, (_, i) => suffixedHumanHandle(scopedBase, i + 2)),
-    ].filter((h, idx, arr) => isValidHumanCandidate(state.view, h) && arr.indexOf(h) === idx);
+    ];
+    const candidates = possibleSenders.filter(
+      (h, idx, arr) => isValidHumanCandidate(state.view, h) && arr.indexOf(h) === idx,
+    );
     if (candidates.length === 0) {
+      if (reply_position) throw new Error("The handle for this reply is unavailable. Cancel the reply to send a new message.");
       throw new Error("No available participant handle in this workspace.");
     }
     if (!/^(#|@)[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/.test(to)) {
@@ -3487,7 +3502,7 @@
       const res = await fetch(`/swarms/${encodeURIComponent(swarm)}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ sender: handle, kind: "human", to, text, pin: false, reply_to }),
+        body: JSON.stringify({ sender: handle, kind: "human", to, text, pin: false, reply_to, reply_position }),
       });
       const payload = await res.json().catch(() => null);
       return { res, payload };
@@ -3500,6 +3515,9 @@
       ({ res, payload } = await postAs(sender));
     }
     if (!res.ok) {
+      if (reply_position && res.status === 409) {
+        throw new Error("The handle for this reply is unavailable. Cancel the reply to send a new message.");
+      }
       throw new Error(payload?.message || `Failed to send message (HTTP ${res.status}).`);
     }
     localStorage.setItem(`chorus_handle:${swarm}`, sender);
@@ -3509,6 +3527,9 @@
       seq: Number(payload.message.seq) || 0,
       sentKey: `${payload.target}:${payload.message.seq}`,
       sentAtMs: Number(payload.message.sent_at_ms) || 0,
+      replyPosition: payload.message.reply_position,
+      replyToSeq: payload.message.reply_to,
+      standalone: payload.message.standalone,
     };
   }
 
@@ -3550,28 +3571,30 @@
     const sendBtn = document.getElementById("btn-send");
     const agent = currentUserHandle();
     const to = composerTarget();
-    const text = (textInput.value || "").trim();
+    const rawText = textInput.value || "";
     const swarm = state.activeSwarm;
     const sentTarget = effectiveComposeTarget() || state.selectedTarget;
     const shownAtSend = state.selectedMessage;
     const pinnedAtSend = state.pinnedToBottom;
     const scrollTopAtSend = document.getElementById("message-stream")?.scrollTop ?? 0;
     const keyAtSend = composerDraft.key;
-    if (!text || !keyAtSend || sending.has(keyAtSend)) return;
+    if (!rawText.trim() || !keyAtSend || sending.has(keyAtSend)) return;
     const recoveryHash = hashForTarget(swarm, sentTarget);
     setComposerFeedback("");
     const draftAtSend = currentComposerDraft(textInput);
     const replyAtSend = draftAtSend.reply;
+    const replyPosition = replyAtSend?.target === to ? replyAtSend.position : undefined;
+    const text = replyPosition ? rawText : rawText.trim();
     sending.add(keyAtSend);
     saveComposerDraft(keyAtSend, draftAtSend);
     sendBtn.disabled = true;
     try {
-      const sendArgs = { agent, to, text };
-      if (replyAtSend && to === replyAtSend.target && to.startsWith("#")) {
+      const sendArgs = { agent, to, text, reply_position: replyPosition };
+      if (!replyPosition && replyAtSend && to === replyAtSend.target && to.startsWith("#")) {
         sendArgs.reply_to = replyAtSend.seq;
       }
-      const { sender: usedHandle, target: acceptedTarget, seq: acceptedSeq, sentKey, sentAtMs } =
-        await publishHumanMessage(swarm, sendArgs);
+      const accepted = await publishHumanMessage(swarm, sendArgs);
+      const { sender: usedHandle, target: acceptedTarget, sentKey, sentAtMs } = accepted;
 
       // The draft may now be stored off screen. Match the whole edit, including
       // text the mention picker changed without an input event and the reply.
@@ -3588,14 +3611,7 @@
         }
       }
       if (state.activeSwarm === swarm) {
-        recordAcceptedAnswer({
-          target: acceptedTarget,
-          sender: usedHandle,
-          seq: acceptedSeq,
-          sentAtMs,
-          text,
-          replyToSeq: sendArgs.reply_to,
-        });
+        recordAcceptedAnswer({ ...accepted, text });
         const streamEl = document.getElementById("message-stream");
         // The person has answered; the message they were shown is no longer
         // the place to look. A message they picked or a manual scroll position

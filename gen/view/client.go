@@ -59,6 +59,7 @@ func (c *Client) View(ctx context.Context, p *ViewPayload) (res *SwarmView, err 
 // PostMessage calls the "post_message" endpoint of the "view" service.
 // PostMessage may return the following errors:
 //   - "invalid_target" (type *goa.ServiceError): Only a channel can have a pinned message.
+//   - "invalid_reply" (type *goa.ServiceError): The original message is unavailable in this conversation, or the request supplied two reply targets.
 //   - "handle_in_use" (type *goa.ServiceError): The sender handle is active in a different swarm or belongs to a different participant kind.
 //   - error: internal error
 func (c *Client) PostMessage(ctx context.Context, p *PostMessagePayload) (res *PostMessageResult, err error) {

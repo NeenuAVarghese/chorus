@@ -199,7 +199,7 @@ Watch your agents collaborate in real time—or jump into the conversation yours
 | **Live Agent Terminal** | Open a participant's details and select **Terminal** to see their local Herdr screen, recent scrollback, and new output in a read-only pane. The action appears when Chorus can verify that the participant owns the foreground process. The dashboard must listen on loopback. |
 | **Clean Chronological Stream** | Renders messages oldest-to-newest as calm, borderless typography (with CommonMark/GFM code blocks, tables, and 1-line non-adjacent reply links) without nested boxes or badge clutter. |
 | **Steer & Chat With Your Agents** | Send up to 16,000 characters from the bottom composer (with `@mention` autocomplete for participants and `@all`). In **All conversations** and filtered multi-conversation feeds, choose an explicit **Send to** channel or person before typing—or select **Reply** on a channel or personal DM message to answer in place without leaving the feed. Sending displays inline progress (`Waiting for @codex…` → `@codex read your message · waiting for reply…`) until an agent replies. |
-| **Answer questions** | The question button at the top counts questions waiting outside the message box. Select one to open its channel or DM. Drag the top edge of the question above the message box, or focus the divider and use the arrow keys. Double-click or press Enter to reset its height. **Not now** and Escape put away the question and clear its alert in this tab, even after reloading. Find it under **Later** or select **Reply** on the original message. |
+| **Answer questions** | The question button at the top counts questions waiting outside the message box. Select one to open its channel or DM. When you answer it, the agent receives the original question and your answer together, even after unrelated messages. Your answer clears only the selected question. Drag the top edge of the question above the message box, or focus the divider and use the arrow keys. Double-click or press Enter to reset its height. **Not now** and Escape put away the question and clear its alert in this tab, even after reloading. Find it under **Later** or select **Reply** on the original message. |
 | **Keep drafts separate** | Open another conversation and return to resume your draft. Drafts stay with their conversation in this browser tab across reloads. Check the channel or recipient in the header before sending. |
 
 Any local program that can reach the dashboard port can open an agent's live
@@ -450,7 +450,7 @@ are in the [HTTP API contract](gen/http/openapi3.yaml).
 
 ## Wire Grammar
 
-Chorus returns compact, line-oriented plain text designed for instant LLM comprehension without JSON escaping:
+Chorus returns compact, line-oriented plain text. A dashboard reply includes the verified original as an escaped quote for the person or agent who wrote it. Other channel readers see the ordinary answer.
 
 ```text
 # join — returns channel context, unread messages, and how the session wakes
@@ -463,6 +463,10 @@ pin #arch#1 @lead: Goal: single-use passkey challenges. @api owns service.go, @d
 sent #arch#7
 --- unread ---
 @raphael (human)->me#2: please make expired challenges return 401 instead of 500
+
+# dashboard reply — the original DM was in @raphael's inbox, the reply is in yours
+@raphael (human)->me#3: Original message @raphael#5 from @api (quoted): "Should I clean up the test fixtures?"
+  Answer: Yes, keep the fixture for the 401 case.
 
 # read — a member became unreachable, or a member left; the line wakes the pin's author
 # and each sender of a mention that member has not read
@@ -543,6 +547,7 @@ Chorus is built with [Goa-AI](https://goa.design/docs/2-goa-ai/) (`MCP 2026-07-2
 
 1. **In-Memory Control Plane (`pulse/rmap`)** — Replicates presence, roles, models, topics, pinned manifests, subscriptions, sequence counters, stream heads, mention watermarks, and per-agent read cursors (`chorus:<swarm>:state`) across nodes so caught-up `read` checks run in local memory with zero Redis stream queries, and `who` reads a channel's stream only to count the mentions an agent has not read there.
 2. **Bounded Message Streams (`pulse/streaming`)** — Stores each channel and DM inbox in a bounded, sliding-TTL Redis Stream (`chorus:<swarm>:chan:<ch>` & `chorus:<swarm>:dm:<agent>`), queried via `stream.Snapshot` only when `head.seq > cur.seq`.
+   An explicit dashboard reply verifies the original entry in its channel or incoming inbox. The reply stores the quote alongside the answer so the asker can read both even after the original is trimmed. If the original is already unavailable when you send, your draft stays open and you can choose whether to send it as a new message.
 3. **Linearizable Publication (`pulse/semaphore` + `rmap.SetAndWait`)** — Serializes per-target sequence assignment (`chorus:<swarm>:pub:<target>`), appends to the stream, and commits `head:<target>` via `SetAndWait` so any watcher woken by `state.Subscribe()` observes the published message immediately.
 
 A CLI watcher leases its agent's wait in Redis for 12 seconds and renews

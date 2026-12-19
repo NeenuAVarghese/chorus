@@ -268,6 +268,21 @@ var _ = Service("chorus", func() {
 	})
 })
 
+// MessagePosition identifies one published entry within an already selected
+// channel or inbox, even if that stream is replaced.
+var MessagePosition = Type("MessagePosition", func() {
+	Description("Exact entry the dashboard displays in a channel or inbox.")
+	Attribute("generation", String, "Stream incarnation that owns the entry.", func() {
+		MinLength(1)
+		MaxLength(128)
+		Example("1")
+	})
+	Attribute("anchor", String, "Exact stored entry identifier.", func() {
+		Pattern(`^[1-9][0-9]{0,19}-(0|[1-9][0-9]{0,19})$`)
+	})
+	Required("generation", "anchor")
+})
+
 // MessageType is one retained channel post or direct message as stored in its
 // Pulse stream.
 var MessageType = Type("Message", func() {
@@ -282,7 +297,10 @@ var MessageType = Type("Message", func() {
 	Attribute("text", String, "Message body exactly as sent.", func() {
 		Example("migration 004 applied")
 	})
-	Attribute("reply_to", Int, "Sequence number the sender passed as reply_to. Absent when the message is not a reply. In a direct-message inbox the number is not guaranteed to refer to this inbox.", func() {
+	Attribute("position", MessagePosition, "Position of this published message in the displayed channel or inbox.")
+	Attribute("reply_position", MessagePosition, "Position of the original message the person answered. A direct reply names an entry in the person's incoming inbox.")
+	Attribute("standalone", Boolean, "True when the dashboard published this post without an explicit reply.")
+	Attribute("reply_to", Int, "Number of the channel post being answered, or a legacy sequence supplied by the sender. A legacy direct-message number does not identify its inbox.", func() {
 		Minimum(1)
 		Example(12)
 	})
@@ -307,7 +325,7 @@ var MessageType = Type("Message", func() {
 	Attribute("last_seen_unix", Int64, "On a departure line, the Unix time in seconds of the departed member's last call to Chorus.", func() {
 		Example(1793467312)
 	})
-	Required("seq", "sender", "text", "sent_at_ms")
+	Required("seq", "sender", "text", "sent_at_ms", "position")
 })
 
 // Pin is a channel's active pinned message. Chorus stores the pinned message
@@ -659,6 +677,7 @@ var _ = Service("view", func() {
 			Attribute("reply_to", Int, "Sequence number of the message being replied to.", func() {
 				Minimum(1)
 			})
+			Attribute("reply_position", MessagePosition, "Exact message selected as a reply. Omit reply_to. For a direct reply, select an incoming message from the recipient.")
 			Attribute("pin", Boolean, "When true, replace the target channel's active pin.", func() {
 				Default(false)
 			})
@@ -666,11 +685,13 @@ var _ = Service("view", func() {
 		})
 		Result(PostMessageResult)
 		Error("invalid_target", ErrorResult, "Only a channel can have a pinned message.")
+		Error("invalid_reply", ErrorResult, "The original message is unavailable in this conversation, or the request supplied two reply targets.")
 		Error("handle_in_use", ErrorResult, "The sender handle is active in a different swarm or belongs to a different participant kind.")
 		HTTP(func() {
 			POST("/swarms/{swarm}/messages")
 			Response(StatusCreated)
 			Response("invalid_target", StatusBadRequest)
+			Response("invalid_reply", StatusUnprocessableEntity)
 			Response("handle_in_use", StatusConflict)
 		})
 	})

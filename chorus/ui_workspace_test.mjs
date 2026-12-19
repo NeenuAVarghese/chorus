@@ -631,10 +631,13 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
       // Use a server clock intentionally far earlier than Date.now() to verify
       // awaiting compares Redis sent_at_ms to Redis sent_at_ms without skew.
       const serverSentAtMs = 10000 + posted.length * 100;
+      const msg = {
+        seq, sender: body.sender, human: true, sent_at_ms: serverSentAtMs, text: body.text,
+        reply_position: body.reply_position, reply_to: body.reply_to,
+      };
       if (body.to.startsWith('#')) {
         const ch = currentView.channels.find((c) => c.name === body.to);
         if (ch) {
-          const msg = { seq, sender: body.sender, human: true, sent_at_ms: serverSentAtMs, text: body.text, reply_to: body.reply_to };
           ch.messages.push(msg);
           if (body.pin) ch.pin = msg;
         }
@@ -646,14 +649,14 @@ function createWorkspaceHarness({ initialView, swarms = ['passkey-rollout'], vie
           currentView.inboxes.push(ib);
         }
         ib.head_seq = seq;
-        ib.messages.push({ seq, sender: body.sender, human: true, sent_at_ms: serverSentAtMs, text: body.text });
+        ib.messages.push(msg);
       }
       currentEtag = `"v${1 + posted.length}"`;
       return {
         ok: true,
         status: 200,
         headers: new Map(),
-        async json() { return { target: body.to, message: { seq, sent_at_ms: serverSentAtMs } }; },
+        async json() { return { target: body.to, message: msg }; },
       };
     }
     viewRequests.push(url);
@@ -1285,7 +1288,9 @@ test('an agent\'s question docks in the empty message box, waits behind "Not now
   h.window.ChorusUI.state.pollAbort?.abort();
 });
 
-test('a direct question docks in its conversation and the answer goes to the asker', async () => {
+test('a delayed direct answer addresses only the selected question', async () => {
+  const position = { generation: 'incoming', anchor: '1000-0' };
+  const question = { seq: 4, sender: 'codex', sent_at_ms: 1000, position, text: 'Should I merge?' };
   const h = createWorkspaceHarness({
     handle: 'dana',
     swarms: ['release'],
@@ -1300,7 +1305,7 @@ test('a direct question docks in its conversation and the answer goes to the ask
         recipient: 'dana',
         head_seq: 4,
         read_seq: 0,
-        messages: [{ seq: 4, sender: 'codex', sent_at_ms: 1000, text: 'Should I merge?' }],
+        messages: [question],
       }],
     },
   });
@@ -1355,14 +1360,12 @@ test('a direct question docks in its conversation and the answer goes to the ask
   assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I merge?');
   assert.equal(textarea.placeholder, 'Answer @codex…');
 
-  // The answer goes to codex's inbox, whose numbers differ from dana's, so it
-  // names no parent. If a newer question from @codex arrives in a view before
-  // the delayed POST response returns (accepted at sent_at_ms 10100), older
-  // and equal-time questions clear while the newer question at 10200 stays
-  // navigable from the header and ?-marked DM row.
+  // The answer goes to codex's inbox, whose numbers differ from dana's. It
+  // names the exact original, so intervening questions stay unanswered.
   const holdDMViews = h.holdViews();
   const releaseDMPost = h.holdPosts();
-  textarea.value = 'Yes, merge it.';
+  const answer = '  Yes, merge it.\n';
+  textarea.value = answer;
   await textarea.dispatch('input');
   await textarea.dispatch('keydown', { key: 'Enter' });
   h.pushLiveView({
@@ -1372,9 +1375,9 @@ test('a direct question docks in its conversation and the answer goes to the ask
       head_seq: 6,
       read_seq: 6,
       messages: [
-        { seq: 4, sender: 'codex', sent_at_ms: 1000, text: 'Should I merge?' },
+        question,
         { seq: 5, sender: 'codex', sent_at_ms: 10100, text: 'Include the equal-millisecond check?' },
-        { seq: 6, sender: 'codex', sent_at_ms: 10200, text: 'Should I tag v1.13.0 next?' },
+        { seq: 6, sender: 'codex', sent_at_ms: 10200, text: 'Should I tag the release next?' },
       ],
     }],
   }, '"dm-newer-while-post-delayed"');
@@ -1383,19 +1386,27 @@ test('a direct question docks in its conversation and the answer goes to the ask
   await h.flush();
   releaseDMPost();
   await h.flush();
-  assert.deepEqual(h.posted.map(({ to, reply_to }) => ({ to, reply_to })), [{ to: '@codex', reply_to: undefined }]);
+  assert.deepEqual(h.posted.map(({ to, text, reply_to, reply_position }) => ({ to, text, reply_to, reply_position })), [
+    { to: '@codex', text: answer, reply_to: undefined, reply_position: position },
+  ]);
   assert.equal(h.byId.get('question-links').hidden, false, 'newer same-peer DM question must stay in header chooser');
-  assert.equal(link.getAttribute('aria-label'), 'Question from @codex · DM');
+  assert.equal(link.getAttribute('aria-label'), '2 questions');
   const codexDMNav = () => h.byId.get('dm-nav').querySelector('[data-nav-key="dm:codex↔dana"]');
   assert.equal(codexDMNav().querySelector('.question-pill')?.textContent, '?');
   await codexDMNav().click();
-  assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Should I tag v1.13.0 next?');
+  assert.equal(bar.querySelector('.question-dock-text')?.textContent, 'Include the equal-millisecond check?');
 
   // The first non-aborted 200 view installed after the restarted poll loop
   // begins retires the temporary accepted-answer facts.
   holdDMViews();
   await h.flush();
   assert.equal(h.window.ChorusUI.state.acceptedAnswers.length, 0);
+  const reloaded = structuredClone(h.window.ChorusUI.state.view);
+  reloaded.inboxes.find(ib => ib.recipient === 'codex').messages.push({
+    seq: 101, sender: 'dana', sent_at_ms: 10300, text: 'Catch me up on progress.', standalone: true,
+  });
+  const reopened = h.window.ChorusStream.computeAttention(reloaded, 'dana');
+  assert.deepEqual([...reopened.unansweredKeys].sort(), ['@dana:5', '@dana:6']);
   h.window.ChorusUI.state.pollAbort?.abort();
 });
 

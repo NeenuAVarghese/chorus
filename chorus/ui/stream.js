@@ -17,6 +17,7 @@
     render,
     computeAttention,
     questionKey,
+    positionKey,
     mentionedHandles,
     mentionsHandle,
     syncPlanToggle,
@@ -1197,11 +1198,9 @@
   // computeAttention finds the questions addressed to the person that are still
   // unanswered, and the newest one per conversation to choose an initial view.
   // It also supplies the tab count, the inline reply cues and the question the
-  // message box offers to answer. Each question is answered on its own: in a
-  // channel, by a later reply of the person's to it, or by a later post of
-  // theirs that mentions whoever asked; in a direct conversation, by any later
-  // message of theirs to the asker, since every such message is addressed to
-  // the asker.
+  // message box offers to answer. An explicit dashboard reply answers its one
+  // original. Only older posts without an exact reply or a standalone marker
+  // use a sequence, mention or send time to find the question.
   function computeAttention(view, me, acceptedAnswers = null, deferredQuestions = new Set()) {
     const byChannel = new Map();
     const byDMPair = new Map();
@@ -1219,9 +1218,15 @@
       // The person's own posts in this channel answer the questions they reply
       // to and every earlier question from each handle they mention.
       const repliedSeqs = new Set();
+      const repliedPositions = new Set();
       const lastMentionSeq = new Map();
       for (const m of ch.messages || []) {
-        if (m.sender !== me) continue;
+        if (m.sender !== me || m.gone || m.standalone) continue;
+        if (m.reply_position) {
+          const position = positionKey(m.reply_position);
+          if (position) repliedPositions.add(position);
+          continue;
+        }
         // A reply names an earlier message. One that names a number no
         // message had yet answers nothing: the message stored later under
         // that number is not what it replied to.
@@ -1232,6 +1237,11 @@
       }
       for (const a of acceptedAnswers || []) {
         if (a.target !== ch.name || a.sender !== me) continue;
+        if (a.replyPosition) {
+          const position = positionKey(a.replyPosition);
+          if (position) repliedPositions.add(position);
+          continue;
+        }
         if (a.replyTo && a.replyTo < a.seq) repliedSeqs.add(a.replyTo);
         for (const handle of a.mentions || []) {
           lastMentionSeq.set(handle, Math.max(lastMentionSeq.get(handle) || 0, a.seq));
@@ -1247,7 +1257,8 @@
           ? m.reply_to_sender === me
           : ALL_MENTION.test(m.text) || mentionsHandle(m, me);
         if (!addressed) continue;
-        const answered = repliedSeqs.has(m.seq) || (lastMentionSeq.get(m.sender.toLowerCase()) || 0) > m.seq;
+        const answered = repliedPositions.has(positionKey(m.position)) || repliedSeqs.has(m.seq) ||
+          (lastMentionSeq.get(m.sender.toLowerCase()) || 0) > m.seq;
         if (!answered && messageAsksForReply(m.text) && addQuestion(ch.name, m)) {
           newestUnansweredMs = Math.max(newestUnansweredMs ?? 0, m.sent_at_ms);
         }
@@ -1260,15 +1271,24 @@
     // Handles that differ only by case are different agents, so a direct
     // message answers only the exact handle it went to.
     const lastMineDMByPeer = new Map();
+    const repliedDMPositions = new Set();
     for (const ib of view.inboxes || []) {
       for (const m of ib.messages || []) {
-        if (isMine(m)) {
+        if (!isMine(m) || m.gone || m.standalone) continue;
+        if (m.reply_position) {
+          const position = positionKey(m.reply_position, ib.recipient);
+          if (position) repliedDMPositions.add(position);
+        } else {
           lastMineDMByPeer.set(ib.recipient, Math.max(lastMineDMByPeer.get(ib.recipient) || 0, m.sent_at_ms));
         }
       }
     }
     for (const a of acceptedAnswers || []) {
-      if (a.peer && a.sender === me) {
+      if (!a.peer || a.sender !== me) continue;
+      if (a.replyPosition) {
+        const position = positionKey(a.replyPosition, a.peer);
+        if (position) repliedDMPositions.add(position);
+      } else {
         lastMineDMByPeer.set(a.peer, Math.max(lastMineDMByPeer.get(a.peer) || 0, a.sentAtMs));
       }
     }
@@ -1277,7 +1297,8 @@
       for (const m of ib.messages || []) {
         if (isMine(m)) continue;
         const repliedAt = lastMineDMByPeer.get(m.sender) || 0;
-        if (m.sent_at_ms > repliedAt && messageAsksForReply(m.text) && addQuestion(`@${ib.recipient}`, m)) {
+        const answered = repliedDMPositions.has(positionKey(m.position, m.sender)) || m.sent_at_ms <= repliedAt;
+        if (!answered && messageAsksForReply(m.text) && addQuestion(`@${ib.recipient}`, m)) {
           const [a, b] = m.sender <= ib.recipient ? [m.sender, ib.recipient] : [ib.recipient, m.sender];
           const pairKey = `${a}↔${b}`;
           const entry = byDMPair.get(pairKey) || { newestMs: 0, a, b };
@@ -1300,6 +1321,13 @@
       if (!deferred) waitingKeys.add(key);
       return !deferred;
     }
+  }
+
+  // positionKey compares entries within one channel or exact DM peer.
+  function positionKey(position, peer = "") {
+    return position?.generation && position?.anchor
+      ? JSON.stringify([peer, position.generation, position.anchor])
+      : "";
   }
 
   // questionKey includes the storage time so a recreated conversation can reuse

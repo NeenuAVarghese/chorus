@@ -321,6 +321,7 @@ func EncodePostMessageRequest(encoder func(*http.Request) goahttp.Encoder) func(
 // should be restored after having been read.
 // DecodePostMessageResponse may return the following errors:
 //   - "invalid_target" (type *goa.ServiceError): http.StatusBadRequest
+//   - "invalid_reply" (type *goa.ServiceError): http.StatusUnprocessableEntity
 //   - "handle_in_use" (type *goa.ServiceError): http.StatusConflict
 //   - error: internal error
 func DecodePostMessageResponse(decoder func(*http.Response) goahttp.Decoder, restoreBody bool) func(*http.Response) (any, error) {
@@ -373,6 +374,20 @@ func DecodePostMessageResponse(decoder func(*http.Response) goahttp.Decoder, res
 				return nil, goahttp.ErrValidationError("view", "post_message", err)
 			}
 			return nil, NewPostMessageInvalidTarget(&body)
+		case http.StatusUnprocessableEntity:
+			var (
+				body PostMessageInvalidReplyResponseBody
+				err  error
+			)
+			err = decoder(resp).Decode(&body)
+			if err != nil {
+				return nil, goahttp.ErrDecodingError("view", "post_message", err)
+			}
+			err = ValidatePostMessageInvalidReplyResponseBody(&body)
+			if err != nil {
+				return nil, goahttp.ErrValidationError("view", "post_message", err)
+			}
+			return nil, NewPostMessageInvalidReply(&body)
 		case http.StatusConflict:
 			var (
 				body PostMessageHandleInUseResponseBody
@@ -726,6 +741,7 @@ func unmarshalMessageResponseBodyToViewMessage(v *MessageResponseBody) *view.Mes
 		Seq:           *v.Seq,
 		Sender:        *v.Sender,
 		Text:          *v.Text,
+		Standalone:    v.Standalone,
 		ReplyTo:       v.ReplyTo,
 		ReplyToSender: v.ReplyToSender,
 		SentAtMs:      *v.SentAtMs,
@@ -733,6 +749,21 @@ func unmarshalMessageResponseBodyToViewMessage(v *MessageResponseBody) *view.Mes
 		Model:         v.Model,
 		Gone:          v.Gone,
 		LastSeenUnix:  v.LastSeenUnix,
+	}
+	res.Position = unmarshalMessagePositionResponseBodyToViewMessagePosition(v.Position)
+	if v.ReplyPosition != nil {
+		res.ReplyPosition = unmarshalMessagePositionResponseBodyToViewMessagePosition(v.ReplyPosition)
+	}
+
+	return res
+}
+
+// unmarshalMessagePositionResponseBodyToViewMessagePosition builds a value of
+// type *view.MessagePosition from a value of type *MessagePositionResponseBody.
+func unmarshalMessagePositionResponseBodyToViewMessagePosition(v *MessagePositionResponseBody) *view.MessagePosition {
+	res := &view.MessagePosition{
+		Generation: *v.Generation,
+		Anchor:     *v.Anchor,
 	}
 
 	return res
@@ -818,6 +849,28 @@ func unmarshalDashboardMessageResponseBodyToViewDashboardMessage(v *DashboardMes
 	res := &view.DashboardMessage{
 		Seq:    *v.Seq,
 		Anchor: *v.Anchor,
+	}
+
+	return res
+}
+
+// marshalViewMessagePositionToMessagePositionRequestBody builds a value of
+// type *MessagePositionRequestBody from a value of type *view.MessagePosition.
+func marshalViewMessagePositionToMessagePositionRequestBody(v *view.MessagePosition) *MessagePositionRequestBody {
+	res := &MessagePositionRequestBody{
+		Generation: v.Generation,
+		Anchor:     v.Anchor,
+	}
+
+	return res
+}
+
+// marshalMessagePositionRequestBodyToViewMessagePosition builds a value of
+// type *view.MessagePosition from a value of type *MessagePositionRequestBody.
+func marshalMessagePositionRequestBodyToViewMessagePosition(v *MessagePositionRequestBody) *view.MessagePosition {
+	res := &view.MessagePosition{
+		Generation: v.Generation,
+		Anchor:     v.Anchor,
 	}
 
 	return res

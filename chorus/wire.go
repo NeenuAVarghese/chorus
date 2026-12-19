@@ -58,6 +58,11 @@ type (
 		// departure line or to a message that was already trimmed, and on
 		// replies published before this field was recorded.
 		ReplyToSender string `json:"reply_to_sender,omitempty"`
+		// Reply keeps the verified original for the recipient of a dashboard
+		// reply, including after the original is trimmed from its stream.
+		Reply *messageReply `json:"reply,omitempty"`
+		// Standalone records a deliberate dashboard post without a reply.
+		Standalone bool `json:"standalone,omitempty"`
 		// Gone is goneExpired or goneLeft on a departure line: the message
 		// Chorus itself appends to a channel when Sender became unreachable
 		// while staying subscribed, or left the channel. The line records
@@ -69,6 +74,27 @@ type (
 		// LastSeenUnix is, on a departure line, the Unix time in seconds of
 		// the departed handle's last call. Readers render it as an age.
 		LastSeenUnix int64 `json:"last_seen_unix,omitempty"`
+	}
+
+	// messagePosition identifies an entry in the selected stream generation.
+	messagePosition struct {
+		// Generation distinguishes a stream from any later stream at its address.
+		Generation string `json:"generation"`
+		// Anchor identifies one of that stream's entries.
+		Anchor string `json:"anchor"`
+	}
+
+	// messageReply carries only the verified identity and words of the
+	// original. The answer's destination and sender identify its source.
+	messageReply struct {
+		// Position identifies the original entry for the dashboard.
+		Position messagePosition `json:"position"`
+		// Seq is its display number in the original stream.
+		Seq int `json:"seq"`
+		// Sender authored the original and is the only agent shown its quote.
+		Sender string `json:"sender"`
+		// Text holds the original words exactly as published.
+		Text string `json:"text"`
 	}
 
 	// agentRecord is the presence record stored under "agent:<handle>" in a
@@ -129,6 +155,8 @@ type (
 		messageEvent
 		// entryID distinguishes messages even when a swarm expires and reuses a sequence number.
 		entryID string
+		// generation identifies the stream that supplied entryID.
+		generation string
 		// sentAtMs is when the message was stored, in Unix milliseconds.
 		sentAtMs int64
 	}
@@ -379,7 +407,7 @@ func formatChannelMembers(
 // send result report a member's current state. An unreachable line is worded
 // from its handle, so a line stored by an older server, whose text says "api
 // expired", reads the same way.
-func formatMessageLine(now time.Time, target string, msg messageEvent) string {
+func formatMessageLine(target, reader string, msg messageEvent) string {
 	var b strings.Builder
 	if msg.Gone != "" {
 		if msg.Gone == goneExpired {
@@ -403,7 +431,7 @@ func formatMessageLine(now time.Time, target string, msg messageEvent) string {
 			b.WriteString(" (human)")
 		}
 		b.WriteString(": ")
-		b.WriteString(msg.Text)
+		writeReplyBody(&b, target, reader, msg)
 		return b.String()
 	}
 	b.WriteByte('@')
@@ -418,8 +446,28 @@ func formatMessageLine(now time.Time, target string, msg messageEvent) string {
 		b.WriteString(strconv.Itoa(msg.ReplyTo))
 	}
 	b.WriteString(": ")
-	b.WriteString(msg.Text)
+	writeReplyBody(&b, target, reader, msg)
 	return b.String()
+}
+
+// writeReplyBody quotes the verified original only for its exact author. The
+// escaped quote cannot add delivery lines, trigger mentions or join the answer.
+func writeReplyBody(b *strings.Builder, target, reader string, msg messageEvent) {
+	if reply := msg.Reply; reply.complete() && reply.Sender == reader {
+		source := target
+		if strings.HasPrefix(target, "@") {
+			source = "@" + msg.Sender
+		}
+		fmt.Fprintf(b, "Original message %s#%d from @%s (quoted): %s\n  Answer: ",
+			source, reply.Seq, reply.Sender, strconv.Quote(reply.Text))
+	}
+	b.WriteString(msg.Text)
+}
+
+// complete reports whether a stored reply contains its verified original.
+func (r *messageReply) complete() bool {
+	return r != nil && r.Seq > 0 && r.Sender != "" && r.Text != "" &&
+		r.Position.Generation != "" && r.Position.Anchor != ""
 }
 
 // formatDepartureText returns the plain sentence stored as the text of a
@@ -981,7 +1029,9 @@ func storedMessages(
 		if err != nil {
 			return nil, 0, err
 		}
-		msgs = append(msgs, storedMessage{messageEvent: msg, entryID: ev.ID(), sentAtMs: sent})
+		msgs = append(msgs, storedMessage{
+			messageEvent: msg, entryID: ev.ID(), generation: ev.StreamGeneration(), sentAtMs: sent,
+		})
 	}
 	return msgs, undecoded, nil
 }
@@ -1079,7 +1129,6 @@ func deltaMessages(
 // delivery lines, with the new read position and whether there are more.
 func formatDeltaLines(
 	ctx context.Context,
-	now time.Time,
 	agent, target string,
 	afterSeq, headSeq, maxMessages int,
 	events []streaming.SnapshotEvent,
@@ -1087,7 +1136,7 @@ func formatDeltaLines(
 	msgs, lastSeq, more := deltaMessages(ctx, agent, target, afterSeq, headSeq, 0, maxMessages, events)
 	lines := make([]string, len(msgs))
 	for i, msg := range msgs {
-		lines[i] = formatMessageLine(now, target, msg)
+		lines[i] = formatMessageLine(target, agent, msg)
 	}
 	return lines, lastSeq, more
 }
@@ -1118,8 +1167,7 @@ func messageAddresses(msg messageEvent, target, handle string) bool {
 // does not keep an agent from joining the channel.
 func formatTailLines(
 	ctx context.Context,
-	now time.Time,
-	target string,
+	target, agent string,
 	tail int,
 	rawHead string,
 	rawPin string,
@@ -1150,7 +1198,7 @@ func formatTailLines(
 	}
 
 	if hasPin {
-		lines = append(lines, "pin "+formatMessageLine(now, target, pinMsg))
+		lines = append(lines, "pin "+formatMessageLine(target, agent, pinMsg))
 	}
 	if tail <= 0 || len(decoded) == 0 {
 		return lines, headSeq, undecoded
@@ -1162,7 +1210,7 @@ func formatTailLines(
 		if hasPin && msg.Seq == pinMsg.Seq {
 			continue
 		}
-		lines = append(lines, formatMessageLine(now, target, msg))
+		lines = append(lines, formatMessageLine(target, agent, msg))
 	}
 	return lines, headSeq, undecoded
 }

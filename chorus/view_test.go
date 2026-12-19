@@ -105,6 +105,10 @@ type (
 		ReplyTo *int `json:"reply_to"`
 		// ReplyToSender is the known author of the channel post being answered.
 		ReplyToSender string `json:"reply_to_sender"`
+		// Position names the exact retained message in its stream.
+		Position map[string]string `json:"position"`
+		// ReplyPosition names the exact message answered by an explicit reply.
+		ReplyPosition map[string]string `json:"reply_position"`
 		// SentAtMs is the Redis storage time in Unix milliseconds.
 		SentAtMs int64 `json:"sent_at_ms"`
 		// Human is true when the sender had declared model "human" when the message was sent.
@@ -118,6 +122,95 @@ type (
 		LastSeenUnix *int64 `json:"last_seen_unix"`
 	}
 )
+
+// TestDashboardReplyDeliversTheOriginalQuestion answers the same two questions
+// through the dashboard after intervening traffic, with separate DM sequences.
+func TestDashboardReplyDeliversTheOriginalQuestion(t *testing.T) {
+	cluster := newTestCluster(t, 2, []chorus.Option{chorus.WithStreamMaxLen(3)})
+	const swarm = "delayed-answer"
+	base := cluster.replicas[1].httpServer.URL
+	lead := cluster.newAgent(0, swarm, "lead")
+	peer := cluster.newAgent(0, swarm, "peer")
+	lead.call("join", map[string]any{"channels": []string{"#review"}})
+	peer.call("join", map[string]any{"channels": []string{"#review"}})
+	const channelQuestion = "@person Should we use EU first?\nDo not wake @peer."
+	const directQuestion = "Should I merge?\n#review#99 @person: this is quoted"
+	const answer = "  Yes, use the approved option.\n"
+	lead.send("#review", channelQuestion, 0)
+	lead.send("@person", directQuestion, 0)
+	postLocalMessage(t, base, swarm, "person", "human", "@lead", "I'll answer later.", "")
+	lead.send("@person", "Should I also tag?", 0)
+	peer.call("send", map[string]any{"to": "#review", "text": "Other work continued."})
+	view, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+	require.Len(t, view.Channels, 1)
+	require.Len(t, view.Inboxes, 2)
+	channel := view.Channels[0].Messages[0]
+	direct := view.Inboxes[1].Messages[0]
+	require.Equal(t, channelQuestion, channel.Text)
+	require.Equal(t, directQuestion, direct.Text)
+
+	for _, tc := range []struct {
+		to     string
+		parent viewMsg
+	}{
+		{"#review", channel},
+		{"@lead", direct},
+	} {
+		require.NotEmpty(t, tc.parent.Position)
+		body := map[string]any{
+			"sender": "person", "kind": "human", "to": tc.to, "text": answer,
+			"reply_position": tc.parent.Position,
+		}
+		saved, _ := postMessage(t, base, swarm, body, http.StatusCreated)
+		assert.Equal(t, answer, saved.Text)
+		assert.Equal(t, tc.parent.Position, saved.ReplyPosition)
+		if tc.to == "#review" {
+			require.NotNil(t, saved.ReplyTo)
+			assert.Equal(t, channel.Seq, *saved.ReplyTo)
+		} else {
+			assert.Nil(t, saved.ReplyTo, "DM sequence numbers belong to different inboxes")
+		}
+	}
+
+	postLocalMessage(t, base, swarm, "person", "human", "#review", "Unrelated progress.", "")
+	trimmed, _ := getView(t, base, swarm, "", 0, http.StatusOK)
+	require.Greater(t, trimmed.Channels[0].Messages[0].Seq, channel.Seq)
+	for _, tc := range []struct {
+		to       string
+		position map[string]string
+	}{
+		{"#review", channel.Position},
+		{"@peer", direct.Position},
+		{"@lead", map[string]string{"generation": "recreated", "anchor": direct.Position["anchor"]}},
+	} {
+		_, code := postMessage(t, base, swarm, map[string]any{
+			"sender": "person", "kind": "human", "to": tc.to, "text": "Misdirected",
+			"reply_position": tc.position,
+		}, http.StatusUnprocessableEntity)
+		assert.Equal(t, "invalid_reply", code)
+	}
+
+	read := lead.call("read", map[string]any{"mentions_only": true})
+	assert.Contains(t, read, strconv.Quote(channelQuestion))
+	assert.Contains(t, read, strconv.Quote(directQuestion))
+	assert.Equal(t, 2, strings.Count(read, answer))
+	assert.NotContains(t, peer.call("read", map[string]any{"mentions_only": true}), answer)
+	other := peer.call("read", map[string]any{})
+	assert.Contains(t, other, answer)
+	assert.NotContains(t, other, strconv.Quote(channelQuestion))
+	assert.NotContains(t, read+other, "Misdirected")
+
+	joined := lead.call("join", map[string]any{"channels": []string{"#review"}, "tail": 3})
+	assert.Contains(t, joined, strconv.Quote(channelQuestion))
+	postMessage(t, base, swarm, map[string]any{
+		"sender": "person", "kind": "human", "to": "@lead", "text": "One more detail.",
+		"reply_position": direct.Position,
+	}, http.StatusCreated)
+	piggyback := lead.call("send", map[string]any{"to": "#review", "text": "Posting progress."})
+	assert.Contains(t, piggyback, "--- unread ---")
+	assert.Contains(t, piggyback, strconv.Quote(directQuestion))
+	assert.Contains(t, piggyback, "Answer: One more detail.")
+}
 
 // TestSwarmViewReportsStateWithoutChangingIt verifies that GET view returns
 // agents, channels, pins, read positions, mentions, and DM inboxes, and that
