@@ -483,12 +483,10 @@ func TestMembersReadAndSendPastADamagedStoredMessage(t *testing.T) {
 }
 
 // TestUndecodableEntryCannotMoveAReadPastARecreatedChannel verifies that a
-// read position only moves to the number of a message the read decoded. A
-// read takes the channel's head (5) and then fetches the stored entries. In
-// between, the channel is removed and created again, and its new history
-// holds message 1 and an entry that cannot be decoded. Treating the entry as
-// the reason why nothing up to the old head was found would put the position
-// at 5, and the member would never be given message 2 of the new channel.
+// stale read cannot advance the replacement subscription. The old read takes
+// the channel's head of 5. Before fetching entries, the channel and membership
+// are recreated with a valid first message and an undecodable entry. The
+// replacement must still read the valid first message and the next publish.
 func TestUndecodableEntryCannotMoveAReadPastARecreatedChannel(t *testing.T) {
 	const swarm = "recreated-history"
 	c := newTestCluster(t, 1, nil)
@@ -513,10 +511,13 @@ func TestUndecodableEntryCannotMoveAReadPastARecreatedChannel(t *testing.T) {
 		_, err = stream.Add(context.Background(), "msg", []byte("{"))
 		require.NoError(t, err)
 	})
-	api.call("read", map[string]any{"from": "#work"})
+	api.callExpectingError("read", map[string]any{"from": "#work"})
 	require.True(t, replaced, "the channel must be replaced after the read took its head")
 	assert.Equal(t, 2, lead.send("#work", "second in the recreated channel", 0).seq)
-	assert.Equal(t, "#work#2 @lead: second in the recreated channel", api.call("read", map[string]any{"from": "#work"}))
+	assert.Equal(t,
+		"#work#1 @lead: first in the recreated channel\n#work#2 @lead: second in the recreated channel",
+		api.call("read", map[string]any{"from": "#work"}),
+	)
 }
 
 // TestDamagedPinDoesNotStopADeparture verifies that a stored pin that cannot

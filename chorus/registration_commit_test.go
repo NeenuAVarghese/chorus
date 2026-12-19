@@ -176,11 +176,9 @@ func TestCrossedSendsAndChannelLeaveComplete(t *testing.T) {
 
 	left := make(chan string, 1)
 	go func() { left <- alice.call("leave", map[string]any{"channels": []string{"#work"}}) }()
-	select {
-	case out := <-left:
-		t.Fatalf("Leave completed before Alice's publication finished: %s", out)
-	case <-time.After(100 * time.Millisecond):
-	}
+	require.Eventually(t, func() bool {
+		return c.rdb.ZCard(t.Context(), "semaphore:chorus:participant:alice:waiters").Val() == 1
+	}, 3*time.Second, 10*time.Millisecond, "Leave waits for the sender's registration lease")
 	release()
 	for _, receipt := range []struct {
 		from <-chan string
