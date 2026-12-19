@@ -3920,12 +3920,11 @@
   // a channel, keyed by "<registration_id>:<#channel>". A registration ID
   // names one session of one agent in one swarm, so nothing carries over to
   // another swarm, to another agent with the same handle, or to a later
-  // session of the agent. confirming is the open confirmation, calls holds a
-  // token for each call in flight, which only that call clears, and refusals
-  // the last refusal of each. Which requests are pending comes from the view
-  // and the calls Chorus accepted since (state.acceptedLeaveCalls), so a
-  // pending request looks the same after a reload and in every tab.
-  const leaveUI = { confirming: "", calls: new Map(), refusals: new Map() };
+  // session of the agent. confirming is the open confirmation, busy marks
+  // channels with a call in progress, and refusals holds the last refusal for
+  // each. The view and the latest accepted call for a channel determine
+  // whether it has a pending request.
+  const leaveUI = { confirming: "", busy: new Set(), refusals: new Map() };
 
   // LEAVE_WAITING says what a pending request waits for, by the view's
   // waiting_for value.
@@ -4292,21 +4291,18 @@
       const focusKey = `${agent.handle}:${name}`;
       const pending = pendingLeaveRequest(channel, agent, state.acceptedLeaveCalls);
       const refusal = leaveUI.refusals.has(key) ? leaveRefusal(leaveUI.refusals.get(key)) : null;
-      const busy = leaveUI.calls.has(key);
-      // run makes one call for this channel. Its answer changes only this
-      // channel's progress, and only while no later call replaced it.
+      const busy = leaveUI.busy.has(key);
+      // run admits one call at a time for this agent session and channel.
+      // Calls for other channels can proceed while it waits.
       const run = (call, done) => {
-        const token = {};
-        leaveUI.calls.set(key, token);
+        if (leaveUI.busy.has(key)) return;
+        leaveUI.busy.add(key);
         leaveUI.refusals.delete(key);
         rerender();
-        const current = () => leaveUI.calls.get(key) === token;
-        call().then(() => {
-          if (current()) done();
-        }, (err) => {
-          if (current()) leaveUI.refusals.set(key, err.message);
+        call().then(done, (err) => {
+          leaveUI.refusals.set(key, err.message);
         }).finally(() => {
-          if (current()) leaveUI.calls.delete(key);
+          leaveUI.busy.delete(key);
           rerender();
         });
       };
@@ -4376,7 +4372,7 @@
   // withdrawals Chorus accepted since that view was read; the latest for
   // this session and channel stands until the next view replaces them all.
   function pendingLeaveRequest(channel, agent, accepted) {
-    const call = (accepted || []).findLast((c) =>
+    const call = (accepted || []).find((c) =>
       c.registration === agent.registration_id && c.channel === channel.name);
     if (call) return call.request;
     return (channel.departures || []).find((d) => d.handle === agent.handle) || null;

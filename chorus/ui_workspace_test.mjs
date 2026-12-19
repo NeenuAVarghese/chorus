@@ -6449,9 +6449,13 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   await control(both.card, 'leave:nora:#shipping').click();
   let answerAsk = null;
   answer = () => new Promise((resolve) => { answerAsk = () => resolve(created); });
-  await control(both.card, 'leave-confirm:nora:#shipping').click();
+  const shippingConfirm = control(both.card, 'leave-confirm:nora:#shipping');
+  const callsBeforeShipping = calls.length;
+  await shippingConfirm.click();
   await both.page.flush();
   assert.equal(control(both.card, 'leave-confirm:nora:#shipping').disabled, true, 'the #shipping request is being sent');
+  await shippingConfirm.click();
+  assert.equal(calls.length, callsBeforeShipping + 1, 'another activation cannot resend a busy channel action');
   answer = () => ({ ok: true, status: 204 });
   await control(both.card, 'leave-withdraw:nora:#support').click();
   await both.page.flush();
@@ -6468,8 +6472,8 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   assert.deepEqual(status(both.card), ['Asked to leave #shipping · waiting for its handoff report']);
   assert.ok(control(both.card, 'leave:nora:#support'));
 
-  // 11. When the view fails to load after an ask, the card keeps showing the
-  // request Chorus saved and offers no second request.
+  // 11. With the view down, only the latest accepted ask or withdrawal for
+  // this session and channel stands. The recovering view takes over again.
   const failing = await openPage(viewWith([plan, question], []));
   const restoreViews = failing.page.failViews();
   answer = () => created;
@@ -6479,7 +6483,30 @@ test('Ask to leave confirms in place of the card actions, shows what the request
   assert.equal(failing.page.window.ChorusUI.state.connectionState, 'error', 'the view failed to load');
   assert.deepEqual(status(failing.card), ['Asked to leave #shipping · waiting for its handoff report']);
   assert.equal(control(failing.card, 'leave:nora:#shipping'), null, 'no second request while the view fails');
+  answer = () => ({ ok: true, status: 204 });
+  await control(failing.card, 'leave-withdraw:nora:#shipping').click();
+  await failing.page.flush();
+  assert.ok(control(failing.card, 'leave:nora:#shipping'), 'the withdrawal restores the ask action while the view is down');
+  const laterRequest = { ...pending('report'), id: 'q3', seq: 5 };
+  answer = () => ({ ok: true, status: 201, async json() { return laterRequest; } });
+  await control(failing.card, 'leave:nora:#shipping').click();
+  await control(failing.card, 'leave-confirm:nora:#shipping').click();
+  await failing.page.flush();
+  const accepted = () => failing.page.window.ChorusUI.state.acceptedLeaveCalls;
+  assert.equal(accepted().length, 1, 'ask, withdraw, and ask again retain only the latest outcome');
+  assert.equal(accepted()[0].request.id, 'q3');
+  assert.ok(control(failing.card, 'leave-withdraw:nora:#shipping'));
+  assert.equal(control(failing.card, 'leave:nora:#shipping'), null);
   restoreViews();
+  const askedAgain = { ...asked, seq: 5, departure: { ...asked.departure, request_id: 'q3' } };
+  const handoff = { seq: 6, sender: 'nora', model: 'fixture', sent_at_ms: 6000, text: 'Eli will take over.' };
+  failing.page.pushLiveView(viewWith([plan, question, asked, withdrawn, askedAgain, handoff],
+    [{ ...laterRequest, waiting_for: 'new_lead' }]), '"recovered"');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await failing.page.flush();
+  assert.equal(accepted().length, 0, 'the first recovered view clears the saved outcome');
+  assert.deepEqual(status(failing.card),
+    ['Asked to leave #shipping · handoff reported · waiting for a teammate to take over as lead']);
   failing.page.window.ChorusUI.state.pollAbort?.abort();
 
   // 12. An answer that arrives after the person moved on closes nothing it

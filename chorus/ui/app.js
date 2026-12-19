@@ -95,12 +95,10 @@
     // for human posts the server accepted while state.view has not yet caught up,
     // without storing extra copies of message text.
     acceptedAnswers: [],
-    // acceptedLeaveCalls holds the person's requests that an agent leave a
-    // channel, and their withdrawals, that Chorus accepted while state.view
-    // has not caught up: { registration, channel, request }, where request is
-    // the pending request an ask saved, or null after a withdrawal. The first
-    // view fetched after the call replaces them all, so the view alone owns
-    // which requests are pending.
+    // acceptedLeaveCalls holds the latest accepted result for each agent
+    // session and channel while state.view catches up. Each entry is
+    // { registration, channel, request }, where request is null after a
+    // withdrawal. The first fresh view replaces these results.
     acceptedLeaveCalls: [],
     awaiting: null, // null | { swarm, handle, sentKey, sentAtMs }
     pinnedToBottom: true,
@@ -3607,7 +3605,13 @@
   // person left meanwhile loads a fresh view on return.
   function acceptLeaveCall(swarm, call) {
     if (state.activeSwarm !== swarm) return;
-    state.acceptedLeaveCalls.push(call);
+    const previous = state.acceptedLeaveCalls.findIndex((accepted) =>
+      accepted.registration === call.registration && accepted.channel === call.channel);
+    if (previous === -1) {
+      state.acceptedLeaveCalls.push(call);
+    } else {
+      state.acceptedLeaveCalls[previous] = call;
+    }
     void startSwarmLoop(swarm);
   }
 
