@@ -75,7 +75,14 @@ func canonicalThreadID(value string) bool {
 // originRefused leaves the current registration unchanged and names a safe
 // recovery without exposing either thread ID.
 func originRefused(handle string) error {
-	return fmt.Errorf("%w: %w for %q; use the session that joined or release the handle before joining again",
+	return fmt.Errorf("%w: %w for %q; resume the owning Codex conversation or join with a different Chorus handle",
+		errInvalidCallerState, errOriginChanged, handle)
+}
+
+// originJoinRequired tells a conversation how to take over a plain
+// registration before it tries to read, send or leave again.
+func originJoinRequired(handle string) error {
+	return fmt.Errorf("%w: %w for %q; call Chorus join from this Codex conversation before retrying",
 		errInvalidCallerState, errOriginChanged, handle)
 }
 
@@ -93,37 +100,50 @@ func (o *registrationOrigin) checkThread(ctx context.Context, handle string) err
 		return nil
 	}
 	thread := requestCodexThread(ctx)
-	if o.NativeWake && thread == "" || thread != "" && thread != o.ThreadID {
-		return originRefused(handle)
+	if o.NativeWake {
+		if thread == "" || thread != o.ThreadID {
+			return originRefused(handle)
+		}
+	} else if thread != "" && thread != o.ThreadID {
+		return originJoinRequired(handle)
 	}
 	return nil
 }
 
-// prepareRegistrationOrigin records the calling thread only when Join or Who
-// starts a registration or supplies the first origin for an old record. A new
-// client can replace a native owner whose managed process no longer holds the
-// terminal. The caller holds the registration lease before binding Herdr.
+// prepareRegistrationOrigin allows Join or Who to take over a plain
+// registration from another Codex thread. A live managed owner still requires
+// the same terminal. A native owner can be replaced only after its verified
+// process stops or it releases the handle. The caller holds the registration
+// lease before binding Herdr and gives a replacement a fresh registration ID.
 func (s *Service) prepareRegistrationOrigin(
 	ctx context.Context, sw *swarmHandle, handle string, record *agentRecord, registered bool,
 ) (bool, error) {
+	thread := requestCodexThread(ctx)
 	if !registered || record.Origin == nil {
-		record.Origin = &registrationOrigin{ThreadID: requestCodexThread(ctx)}
+		record.Origin = &registrationOrigin{ThreadID: thread}
 		return false, nil
 	}
 	origin := record.Origin
+	changesThread := thread != "" && thread != origin.ThreadID
 	if origin.Owner != "" && localPeer(ctx) {
 		owner, err := s.managedOriginOwner(ctx, sw, handle, origin.Terminal)
 		if err != nil {
 			return false, err
 		}
 		if owner != origin.Owner {
-			record.Origin = &registrationOrigin{ThreadID: requestCodexThread(ctx)}
+			record.Origin = &registrationOrigin{ThreadID: thread}
 			return true, nil
 		}
-		if origin.NativeWake && requestTerminal(ctx) != origin.Terminal {
+		if (origin.NativeWake || changesThread) && requestTerminal(ctx) != origin.Terminal {
 			return false, originRefused(handle)
 		}
-		return false, origin.checkThread(ctx, handle)
+		if origin.NativeWake {
+			return false, origin.checkThread(ctx, handle)
+		}
+	}
+	if !origin.NativeWake && changesThread {
+		record.Origin = &registrationOrigin{ThreadID: thread}
+		return true, nil
 	}
 	return false, s.checkRegistrationOrigin(ctx, sw, handle, origin)
 }
@@ -281,9 +301,14 @@ func nativeOriginRecord(ctx context.Context, sw *swarmHandle, handle, threadID s
 	}
 	raw, _ := sw.state.Get(agentMapKey(handle))
 	record, valid := parseAgentRecord(raw)
-	if !valid || record.ended() || record.RegistrationID == "" || record.Origin == nil ||
-		record.Origin.ThreadID != threadID {
-		return agentRecord{}, "", originRefused(handle)
+	if !valid || record.ended() || record.RegistrationID == "" || record.Origin == nil {
+		return agentRecord{}, "", originJoinRequired(handle)
+	}
+	if record.Origin.ThreadID != threadID {
+		if record.Origin.NativeWake {
+			return agentRecord{}, "", originRefused(handle)
+		}
+		return agentRecord{}, "", originJoinRequired(handle)
 	}
 	return record, raw, nil
 }

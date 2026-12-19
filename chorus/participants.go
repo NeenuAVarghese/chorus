@@ -150,8 +150,9 @@ func (s *Service) claimParticipant(
 	if registered && participantKind(current) != participantKind(model) {
 		return nil, terminalClaim{}, fmt.Errorf("%w: %q belongs to a different participant kind in swarm %q", errHandleInUse, handle, swarm)
 	}
-	// A new owner cannot change profile or subscription state until the old
-	// thread has released the registration or its managed process has stopped.
+	// Resolve the calling conversation before it can update the profile and
+	// subscriptions. Replacements get a new registration without dropping
+	// the same kind of participant's membership or read positions.
 	if !isHTTPParticipant(model) {
 		reclaim, err := s.prepareRegistrationOrigin(ctx, sw, handle, &record, registered)
 		if err != nil {

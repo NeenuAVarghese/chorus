@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/goadesign/chorus/chorus"
 	"github.com/goadesign/chorus/chorus/hcdriver"
@@ -20,9 +21,9 @@ const (
 	codexChild = "2335ce12-188e-43ef-8edb-d284d67b4ed6"
 )
 
-// TestCodexOriginRejectsOtherThreads checks actual tools/call metadata, repeat
-// calls from ordinary clients, and reuse after an explicit release.
-func TestCodexOriginRejectsOtherThreads(t *testing.T) {
+// TestCodexOriginAllowsPlainRejoin checks that a new conversation can take over
+// an ordinary registration without losing unread messages or its subscriptions.
+func TestCodexOriginAllowsPlainRejoin(t *testing.T) {
 	const swarm, handle = "codex-origin", "api"
 	c := newTestCluster(t, 2, nil)
 	api := c.newAgent(0, swarm, handle)
@@ -54,22 +55,30 @@ func TestCodexOriginRejectsOtherThreads(t *testing.T) {
 	assert.Contains(t, joined.Result.Content[0].Text, "joined #work")
 	plain.call("who", nil)
 	plain.call("join", join)
-	peer.send("@api", "Only the original thread should see this", 0)
+	peer.send("@api", "Unread before switching threads", 0)
+	codexCall(t, api, codexChild, "read", nil, true)
+	// Reopening after a crash can first call Who while the handle is dormant.
+	c.advanceClock(6 * time.Minute)
+	who := codexCall(t, api, codexChild, "who", nil, false)
+	assert.Contains(t, who, "#work [sub")
 	for _, op := range []struct {
 		name string
 		args map[string]any
 	}{
-		{"who", nil},
-		{"join", map[string]any{"channels": []string{"#other"}}},
 		{"send", map[string]any{"to": "@lead", "text": "A different thread tried to send"}},
 		{"read", nil},
 		{"leave", join},
 	} {
-		codexCall(t, api, codexChild, op.name, op.args, true)
+		refusal := codexCall(t, api, codexRoot, op.name, op.args, true)
+		assert.Contains(t, refusal, "call Chorus join from this Codex conversation")
 	}
 	assert.Equal(t, "none", peer.call("read", nil))
-	read := codexCall(t, api, codexRoot, "read", nil, false)
-	assert.Contains(t, read, "Only the original thread should see this")
+	read := codexCall(t, api, codexChild, "read", nil, false)
+	assert.Contains(t, read, "Unread before switching threads")
+	peer.send("@api", "Unread before joining from the other thread", 0)
+	joinedAgain := codexCall(t, api, codexRoot, "join", join, false)
+	assert.Contains(t, joinedAgain, "Unread before joining from the other thread")
+	codexCall(t, api, codexChild, "read", nil, true)
 	codexCall(t, api, codexRoot, "leave", join, false)
 	plain.call("join", join)
 	peer.send("@api", "For the ordinary replacement", 0)
@@ -79,6 +88,26 @@ func TestCodexOriginRejectsOtherThreads(t *testing.T) {
 	codexCall(t, api, codexChild, "join", join, false)
 	peer.send("@api", "For the new Codex thread", 0)
 	assert.Contains(t, codexCall(t, api, codexChild, "read", nil, false), "For the new Codex thread")
+}
+
+// TestCodexOriginRejectsEarlierPlainReadAfterSwitchBack verifies that an old
+// read cannot save its selected positions when a new registration has since
+// returned to the same thread.
+func TestCodexOriginRejectsEarlierPlainReadAfterSwitchBack(t *testing.T) {
+	const swarm, handle = "codex-origin-switch-back", "api"
+	c := newTestCluster(t, 2, nil)
+	api := c.newAgent(0, swarm, handle)
+	peer := c.newAgent(1, swarm, "lead")
+	peer.call("who", nil)
+	codexCall(t, api, codexRoot, "join", map[string]any{"channels": []string{"#work"}}, false)
+	peer.send("@api", "Unread across both switches", 0)
+	beforeNextRedisCommand(c, "pulse:stream:chorus:"+swarm+":dm:api:lifecycle", func() {
+		codexCall(t, api, codexChild, "who", nil, false)
+		codexCall(t, api, codexRoot, "who", nil, false)
+	})
+	codexCall(t, api, codexRoot, "read", nil, true)
+	read := codexCall(t, api, codexRoot, "read", nil, false)
+	assert.Contains(t, read, "Unread across both switches")
 }
 
 // TestNativeCodexOriginRejectsEarlierReadAfterRejoin starts from a saved
@@ -97,6 +126,8 @@ func TestNativeCodexOriginRejectsEarlierReadAfterRejoin(t *testing.T) {
 	require.NoError(t, c.replicas[0].svc.Close())
 	api = c.newAgent(1, swarm, handle)
 	codexCall(t, api, "", "read", nil, true)
+	codexCall(t, api, codexChild, "who", nil, true)
+	codexCall(t, api, codexChild, "join", join, true)
 	peer.send("@api", "Unread before the handoff", 0)
 	beforeNextRedisCommand(c, "pulse:stream:chorus:"+swarm+":dm:api:lifecycle", func() {
 		codexCall(t, api, codexRoot, "leave", join, false)
@@ -128,11 +159,13 @@ func TestNativeCodexOriginAllowsReclaimAfterManagedProgramStops(t *testing.T) {
 	replacement := c.newAgent(1, swarm, handle)
 	join := map[string]any{"channels": []string{"#work"}}
 	codexCall(t, api, codexRoot, "join", join, false)
+	codexCall(t, replacement, codexChild, "join", join, true)
+	codexCall(t, api, codexChild, "who", nil, false)
 	owner, matched, err := bindings.OwnerIdentity(t.Context(), "t1", swarm, handle)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.NotEmpty(t, owner)
-	saveNativeOrigin(t, c, swarm, handle, codexRoot, "t1", owner)
+	saveNativeOrigin(t, c, swarm, handle, codexChild, "t1", owner)
 	codexCall(t, replacement, "", "join", join, true)
 
 	inventory.mu.Lock()
@@ -140,7 +173,7 @@ func TestNativeCodexOriginAllowsReclaimAfterManagedProgramStops(t *testing.T) {
 	inventory.mu.Unlock()
 	replacement.call("join", join)
 	assert.Equal(t, "none", replacement.call("read", nil))
-	codexCall(t, api, codexRoot, "read", nil, true)
+	codexCall(t, api, codexChild, "read", nil, true)
 }
 
 // codexCall sends the same tools/call metadata as the stock Codex client and
